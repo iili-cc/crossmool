@@ -2,11 +2,13 @@
 name = "crossmool"
 version = "1.3.1"
 edition = "2021"
-authors = ["crossmool <dev@crossmool>"]
+authors = ["crossmool authors <iilicc@outlook.com>"]
 description = "Rust utilities for SM2/SM3/SM4 compatible with 8-languages-implementation."
-license = "LGPLv3"
+license = "LGPL-3.0-only"
 repository = "https://gitee.com/iilic/crossmool"
-documentation = "https://gitee.com/iilic/crossmool/readme.md"
+readme = "ReadMe.md"
+keywords = ["sm2", "sm3", "sm4", "cryptography", "gm"]
+categories = ["cryptography"]
 
 [lib]
 name = "crossmool"
@@ -16,7 +18,6 @@ path = "src/lib.rs"
 base64 = "0.21"
 hex = "0.4"
 rand = "0.8"
-ckb-crypto = "=1.0.1"
 sm2 = "0.13.3"
 sm3 = "0.4.2"
 sm4 = "0.5.1"
