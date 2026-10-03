@@ -10,8 +10,17 @@
     <Authors>crossmool</Authors>
     <Description>SM2/SM3/SM4 Chinese national cryptographic algorithm library for .NET</Description>
     <PackageTags>SM2;SM3;SM4;国密;cryptography</PackageTags>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageLicenseExpression>LGPL-3.0-only</PackageLicenseExpression>
+    <RepositoryUrl>https://gitee.com/iilic/crossmool</RepositoryUrl>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <PackageReadMeFile>ReadMe.md</PackageReadMeFile>
+    <PackageIcon>crossmool-logo.png</PackageIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="ReadMe.md" Pack="true" PackagePath="\" />
+    <None Include="crossmool-logo.png" Pack="true" PackagePath="\" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
