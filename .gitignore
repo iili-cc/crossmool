@@ -77,3 +77,5 @@ java/crossmool/classpath.txt
 java/crossmool/cp.txt
 java/crossmool/-
 build-vcpkg-test/
+build131/
+build-vcpkg-test/

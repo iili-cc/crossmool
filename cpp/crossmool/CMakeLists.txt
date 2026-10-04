@@ -19,6 +19,7 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib)
 # Option to use system GmSSL or build with bundled implementation
 option(USE_SYSTEM_GMSSL "Use system-installed GmSSL library" ON)
 option(BUILD_SAMPLES "Build sample programs" ON)
+option(BUILD_SHARED_LIBS "Build shared libraries (DLL) instead of static" ON)
 
 # Sibling GmSSL install path (relative to this project - used when GmSSL is not in system path)
 set(GMSSL_SIBLING_DIR "${PROJECT_SOURCE_DIR}/../../c/crossmool/gmssl_install")
@@ -70,6 +71,12 @@ target_include_directories(crossmool PUBLIC
     $<INSTALL_INTERFACE:include>
 )
 
+# DLL export / import wiring: the library itself exports symbols, while
+# consumers (tests, samples linking the target) get dllimport automatically
+if(BUILD_SHARED_LIBS AND MSVC)
+    target_compile_definitions(crossmool PRIVATE CROSSMOOL_BUILD_DLL PUBLIC CROSSMOOL_USE_DLL)
+endif()
+
 if(USE_SYSTEM_GMSSL AND GMSSL_FOUND)
     target_include_directories(crossmool PUBLIC ${GMSSL_INCLUDE_DIRS})
     target_link_libraries(crossmool PRIVATE ${GMSSL_LIBRARIES})
@@ -86,6 +93,15 @@ option(BUILD_TESTS "Build test executables" ON)
 if(BUILD_TESTS)
     add_executable(crossmool_test tests/test_all.cpp)
     target_link_libraries(crossmool_test PRIVATE crossmool)
+    # Copy gmssl.dll next to the test executable so ctest can locate it at runtime
+    set(GMSSL_DLL_PATH "${GMSSL_SIBLING_DIR}/bin/gmssl.dll")
+    if(EXISTS "${GMSSL_DLL_PATH}")
+        add_custom_command(TARGET crossmool_test POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${GMSSL_DLL_PATH}"
+                "$<TARGET_FILE_DIR:crossmool_test>"
+            COMMENT "Copy gmssl.dll for crossmool_test")
+    endif()
 endif()
 
 # User quick-start sample programs
