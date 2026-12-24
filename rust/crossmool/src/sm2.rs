@@ -1,15 +1,16 @@
 //! SM2 helpers
 //!
 //! Provides SM2 key generation, sign and verify helpers compatible with the Java
-//! `SM2Util` conventions used in this repository (DER key encodings, SM2Signer user-id
-//! = "1234567812345678"). SM2 public-key encryption (PKE) producing C1C3C2
-//! format is implemented in this module (C1 = uncompressed SEC1 point, C3 = SM3(Sx||M||Sy), C2 = M xor KDF).
+//! `SM2Util` conventions used in this repository (canonical raw SEC1 keys on generation,
+//! dual-format raw/DER key parsing on input, SM2Signer user-id = "1234567812345678").
+//! SM2 public-key encryption (PKE) producing C1C3C2 format is implemented in this
+//! module (C1 = uncompressed SEC1 point, C3 = SM3(Sx||M||Sy), C2 = M xor KDF).
 
 use rand::rngs::OsRng;
 
 use sm2::dsa::signature::{Signer, Verifier};
 use sm2::dsa::{Signature, SigningKey, VerifyingKey};
-use sm2::elliptic_curve::sec1::FromEncodedPoint;
+use sm2::elliptic_curve::sec1::{EncodedPoint, FromEncodedPoint};
 use sm2::elliptic_curve::sec1::ToEncodedPoint;
 use sm2::elliptic_curve::AffinePoint;
 use sm2::elliptic_curve::ProjectivePoint;
@@ -140,10 +141,35 @@ pub fn generate_keypair_base64() -> Result<(String, String), String> {
     Ok((pub_b64, priv_b64))
 }
 
-/// Sign message bytes using PKCS#8 private key DER, returning signature bytes.
-pub fn sign_bytes(msg: &[u8], private_pkcs8_der: &[u8]) -> Result<Vec<u8>, String> {
-    let sk = SecretKey::from_pkcs8_der(private_pkcs8_der)
-        .map_err(|e| format!("parse sk pkcs8 error: {:?}", e))?;
+/// Parse a private key from either canonical raw 32-byte scalar or PKCS#8 DER.
+fn parse_private_key(key_bytes: &[u8]) -> Result<SecretKey, String> {
+    if key_bytes.len() == 32 && key_bytes[0] != 0x30 {
+        return SecretKey::from_slice(key_bytes)
+            .map_err(|e| format!("invalid raw sm2 private scalar: {:?}", e));
+    }
+    SecretKey::from_pkcs8_der(key_bytes)
+        .map_err(|e| format!("parse sk pkcs8 error: {:?}", e))
+}
+
+/// Parse a public key from either canonical raw SEC1 (65B uncompressed / 33B compressed)
+/// or X.509 SubjectPublicKeyInfo DER.
+fn parse_public_key(key_bytes: &[u8]) -> Result<PublicKey, String> {
+    if (key_bytes.len() == 65 && key_bytes[0] == 0x04)
+        || (key_bytes.len() == 33 && (key_bytes[0] == 0x02 || key_bytes[0] == 0x03))
+    {
+        let ep = EncodedPoint::<Sm2>::from_bytes(key_bytes)
+            .map_err(|e| format!("invalid raw sm2 public key encoding: {:?}", e))?;
+        return PublicKey::from_encoded_point(&ep)
+            .into_option()
+            .ok_or_else(|| "invalid sm2 public key point: not on curve".to_string());
+    }
+    PublicKey::from_public_key_der(key_bytes)
+        .map_err(|e| format!("parse public der error: {:?}", e))
+}
+
+/// Sign message bytes using a raw 32-byte private scalar or PKCS#8 private key DER.
+pub fn sign_bytes(msg: &[u8], private_key: &[u8]) -> Result<Vec<u8>, String> {
+    let sk = parse_private_key(private_key)?;
     let signing_key = SigningKey::new("1234567812345678", &sk)
         .map_err(|e| format!("create signing key error: {:?}", e))?;
     let sig = signing_key
@@ -187,10 +213,9 @@ pub fn verify_with_public_pem(
         .map_err(|e| format!("verify error: {:?}", e))
 }
 
-/// Verify signature bytes using X.509 SubjectPublicKeyInfo DER public key
-pub fn verify_bytes(msg: &[u8], signature: &[u8], public_x509_der: &[u8]) -> Result<bool, String> {
-    let pk = PublicKey::from_public_key_der(public_x509_der)
-        .map_err(|e| format!("parse public der error: {:?}", e))?;
+/// Verify signature bytes using a raw SEC1 public key or X.509 SubjectPublicKeyInfo DER.
+pub fn verify_bytes(msg: &[u8], signature: &[u8], public_key: &[u8]) -> Result<bool, String> {
+    let pk = parse_public_key(public_key)?;
     let verifying_key = VerifyingKey::new("1234567812345678", pk)
         .map_err(|e| format!("create verifying key error: {:?}", e))?;
     if signature.len() != 64 {

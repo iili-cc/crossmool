@@ -2,6 +2,7 @@ package crossmool
 
 import (
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/asn1"
 	"encoding/pem"
@@ -39,31 +40,45 @@ func GenerateKeyPair() (pubDer []byte, privDer []byte, err error) {
 	return pubDER, privDER, nil
 }
 
-// GenerateKeyPairHex is a convenience wrapper around GenerateKeyPair that
-// returns the generated public/private key pair encoded as Hex strings.
+// GenerateKeyPairRaw returns canonical raw SM2 keys: 65-byte uncompressed
+// SEC1 public key (0x04||X||Y) and 32-byte big-endian private scalar.
+// This is the cross-language canonical interchange format.
+func GenerateKeyPairRaw() (pubRaw []byte, privRaw []byte, err error) {
+	priv, err := sm2.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	pubRaw = elliptic.Marshal(sm2.P256(), priv.X, priv.Y)
+	privRaw = make([]byte, 32)
+	priv.D.FillBytes(privRaw)
+	return pubRaw, privRaw, nil
+}
+
+// GenerateKeyPairHex returns canonical raw keys encoded as Hex strings
+// (130 hex chars public, 64 hex chars private), matching all other Crossmool languages.
 func GenerateKeyPairHex() (pubHex string, privHex string, err error) {
-	pub, priv, err := GenerateKeyPair()
+	pub, priv, err := GenerateKeyPairRaw()
 	if err != nil {
 		return "", "", err
 	}
 	return EncodeHex(pub), EncodeHex(priv), nil
 }
 
-// GenerateKeyPairBase64 is a convenience wrapper around GenerateKeyPair that
-// returns the generated public/private key pair encoded as Base64 strings.
+// GenerateKeyPairBase64 returns canonical raw keys encoded as Base64 strings.
 func GenerateKeyPairBase64() (pubB64 string, privB64 string, err error) {
-	pub, priv, err := GenerateKeyPair()
+	pub, priv, err := GenerateKeyPairRaw()
 	if err != nil {
 		return "", "", err
 	}
 	return EncodeBase64(pub), EncodeBase64(priv), nil
 }
 
-// helper to get PublicKey object from encoded bytes (hex or base64 accepted)
-//
-// This function is internal and attempts to parse SM2-aware PKIX public key
-// bytes using `smx509.ParsePKIXPublicKey`.
+// parsePublicKeyFromBytes accepts canonical raw SEC1 uncompressed (65B, 0x04||X||Y)
+// and X.509/PKIX DER public keys.
 func parsePublicKeyFromBytes(b []byte) (*ecdsa.PublicKey, error) {
+	if len(b) == 65 && b[0] == 0x04 {
+		return sm2.ParseUncompressedPublicKey(b)
+	}
 	// try SM2-aware PKIX parse
 	pk, err := smx509.ParsePKIXPublicKey(b)
 	if err == nil {
@@ -74,7 +89,21 @@ func parsePublicKeyFromBytes(b []byte) (*ecdsa.PublicKey, error) {
 	return nil, errors.New("failed to parse sm2 public key")
 }
 
+// parsePrivateKeyFromBytes accepts canonical raw 32-byte private scalar
+// and PKCS#8/SEC1 DER private keys.
 func parsePrivateKeyFromBytes(b []byte) (*sm2.PrivateKey, error) {
+	if len(b) == 32 && b[0] != 0x30 {
+		d := new(big.Int).SetBytes(b)
+		curve := sm2.P256()
+		if d.Sign() <= 0 || d.Cmp(curve.Params().N) >= 0 {
+			return nil, errors.New("invalid sm2 private scalar: out of range [1, n-1]")
+		}
+		x, y := curve.ScalarBaseMult(b)
+		return &sm2.PrivateKey{PrivateKey: ecdsa.PrivateKey{
+			PublicKey: ecdsa.PublicKey{Curve: curve, X: x, Y: y},
+			D:         d,
+		}}, nil
+	}
 	// try SM2-aware PKCS#8 parse
 	key, err := smx509.ParsePKCS8PrivateKey(b)
 	if err == nil {

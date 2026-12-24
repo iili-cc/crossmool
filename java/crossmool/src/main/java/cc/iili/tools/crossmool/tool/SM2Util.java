@@ -76,35 +76,68 @@ public class SM2Util {
         }
     }
     /**
-     * generate a SM2 KeyPair by java.security.KeyPairGenerator
-     * Just provide ASN.1/X.509 mode
-     * 
-     * @return
+     * Generate an SM2 key pair and return canonical raw keys encoded as Base64.
+     * Public key: 65-byte uncompressed SEC1 point (0x04 || X || Y).
+     * Private key: 32-byte big-endian scalar.
+     * Raw is the cross-language canonical interchange format; all SM2 operations
+     * also accept X.509/PKCS#8 DER keys for backward compatibility.
+     *
+     * @return SerialKeyPair(publicKey, privateKey) in Base64
      */
     public static SerialKeyPair generateKeyPairBase64() {
         KeyPair keyPair = generateKeyPair();
-        byte[] publicEncoded = keyPair.getPublic().getEncoded();
-        byte[] privateEncoded = keyPair.getPrivate().getEncoded();
-        String publicKeyStr = Base64.getEncoder().encodeToString(publicEncoded);
-        String privateKeyStr = Base64.getEncoder().encodeToString(privateEncoded);
-        SerialKeyPair serialKeyPair = new SerialKeyPair(publicKeyStr, privateKeyStr);
-        // log.info removed - FIX-017
-        return serialKeyPair;
+        byte[] publicRaw = SM2KeyUtil.publicKeyToRawBytes(
+                SM2KeyUtil.convertX509BytesToECPublicKeyParameters(keyPair.getPublic().getEncoded()));
+        byte[] privateRaw = SM2KeyUtil.privateKeyToRawBytes(
+                SM2KeyUtil.convertPKCS8BytesToECPrivateKeyParameters(keyPair.getPrivate().getEncoded()));
+        return new SerialKeyPair(
+                Base64.getEncoder().encodeToString(publicRaw),
+                Base64.getEncoder().encodeToString(privateRaw));
     }
+
     /**
-     * generate a SM2 KeyPair by java.security.KeyPairGenerator
-     * Just provide ASN.1/X.509 encoded Hex string (particular start with "30" for public key), do not support the-mode-start-with-"04".
-     * @return
+     * Generate an SM2 key pair and return canonical raw keys encoded as Hex.
+     * Public key: 130 hex chars (04 || X(32) || Y(32)).
+     * Private key: 64 hex chars (32-byte big-endian scalar).
+     * Matches the key format used by all other Crossmool language implementations.
+     *
+     * @return SerialKeyPair(publicKey, privateKey) in Hex
      */
     public static SerialKeyPair generateKeyPairHex() {
         KeyPair keyPair = generateKeyPair();
-        byte[] publicEncoded = keyPair.getPublic().getEncoded();
-        byte[] privateEncoded = keyPair.getPrivate().getEncoded();
-        String publicKeyStr = Hex.toHexString(publicEncoded);
-        String privateKeyStr = Hex.toHexString(privateEncoded);
-        SerialKeyPair serialKeyPair = new SerialKeyPair(publicKeyStr, privateKeyStr);
-        // log.info removed - FIX-017
-        return serialKeyPair;
+        byte[] publicRaw = SM2KeyUtil.publicKeyToRawBytes(
+                SM2KeyUtil.convertX509BytesToECPublicKeyParameters(keyPair.getPublic().getEncoded()));
+        byte[] privateRaw = SM2KeyUtil.privateKeyToRawBytes(
+                SM2KeyUtil.convertPKCS8BytesToECPrivateKeyParameters(keyPair.getPrivate().getEncoded()));
+        return new SerialKeyPair(Hex.toHexString(publicRaw), Hex.toHexString(privateRaw));
+    }
+
+    /**
+     * Generate an SM2 key pair and return ASN.1 DER keys encoded as Base64
+     * (X.509 SubjectPublicKeyInfo / PKCS#8 PrivateKeyInfo).
+     * Preserves the pre-1.4.0 Java behavior for callers that require DER export.
+     *
+     * @return SerialKeyPair(publicKey, privateKey) in Base64 DER
+     */
+    public static SerialKeyPair generateKeyPairDerBase64() {
+        KeyPair keyPair = generateKeyPair();
+        return new SerialKeyPair(
+                Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded()),
+                Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded()));
+    }
+
+    /**
+     * Generate an SM2 key pair and return ASN.1 DER keys encoded as Hex
+     * (X.509 SubjectPublicKeyInfo / PKCS#8 PrivateKeyInfo).
+     * Preserves the pre-1.4.0 Java behavior for callers that require DER export.
+     *
+     * @return SerialKeyPair(publicKey, privateKey) in Hex DER
+     */
+    public static SerialKeyPair generateKeyPairDerHex() {
+        KeyPair keyPair = generateKeyPair();
+        return new SerialKeyPair(
+                Hex.toHexString(keyPair.getPublic().getEncoded()),
+                Hex.toHexString(keyPair.getPrivate().getEncoded()));
     }
     /**
      * generate a SM2 KeyPair by BouncyCastle
