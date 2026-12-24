@@ -1,0 +1,180 @@
+package cc.iili.tools.crossmool.tool;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.Base64;
+
+import org.bouncycastle.crypto.params.ECDomainParameters;
+import org.bouncycastle.crypto.params.ECPrivateKeyParameters;
+import org.bouncycastle.crypto.params.ECPublicKeyParameters;
+import org.bouncycastle.crypto.util.PrivateKeyInfoFactory;
+import org.bouncycastle.crypto.util.SubjectPublicKeyInfoFactory;
+import org.bouncycastle.math.ec.ECPoint;
+import org.junit.jupiter.api.Test;
+
+import cc.iili.tools.crossmool.bean.SerialKeyPair;
+import cc.iili.tools.crossmool.util.HexUtil;
+import cc.iili.tools.crossmool.util.SM2KeyUtil;
+
+/**
+ * Self-consistency of keys produced by {@link SM2Util#generateKeyPairHex()}.
+ *
+ * <p>Regression guard for the library-internal defect where a raw 32-byte private scalar whose
+ * first byte happens to be 0x30 (the ASN.1 SEQUENCE tag) was misclassified as PKCS#8 DER and
+ * rejected by {@code signToHex}/{@code verify}/{@code encrypt}/{@code decrypt}.
+ * The defect hit roughly 1 in 256 freshly generated key pairs.
+ */
+class SM2HexKeySelfConsistencyTest {
+
+    private static final String MSG = "Crossmool SM2 hex key self-consistency 国密互通验证";
+
+    @Test
+    void generatedHexKeyPairSignsAndVerifies() {
+        SerialKeyPair kp = SM2Util.generateKeyPairHex();
+        String sig = SM2Util.signToHex(MSG, kp.getPrivateKey());
+        assertTrue(SM2Util.verify(MSG, kp.getPublicKey(), sig), "generated hex key pair must sign+verify");
+    }
+
+    /**
+     * Repeated generation covers the probabilistic 1/256 branch of the old defect:
+     * with the bug present this test fails within a few hundred rounds.
+     */
+    @Test
+    void repeatedGeneratedKeyPairsStaySelfConsistent() {
+        for (int i = 0; i < 300; i++) {
+            SerialKeyPair kp = SM2Util.generateKeyPairHex();
+            String sig = SM2Util.signToHex(MSG, kp.getPrivateKey());
+            assertTrue(SM2Util.verify(MSG, kp.getPublicKey(), sig), "sign/verify failed at round " + i);
+            String ct = SM2Util.encrypt(MSG, kp.getPublicKey());
+            assertEquals(MSG, SM2Util.decrypt(ct, kp.getPrivateKey()), "encrypt/decrypt failed at round " + i);
+        }
+    }
+
+    /**
+     * Deterministic reproduction of the leading-0x30 scalar branch. The raw scalar is a valid
+     * output shape of generateKeyPairHex(), so it must be accepted by every SM2 operation.
+     */
+    @Test
+    void rawPrivateScalarStartingWithSequenceTagByteIsAccepted() {
+        ECDomainParameters domain = SM2KeyUtil.getECDomainParameters();
+        SecureRandom random = new SecureRandom();
+        byte[] raw = new byte[32];
+        random.nextBytes(raw);
+        raw[0] = (byte) 0x30;
+        BigInteger d = new BigInteger(1, raw);
+        assertTrue(d.signum() > 0 && d.compareTo(domain.getN()) < 0);
+
+        ECPrivateKeyParameters priv = new ECPrivateKeyParameters(d, domain);
+        ECPoint q = domain.getG().multiply(d).normalize();
+        ECPublicKeyParameters pub = new ECPublicKeyParameters(q, domain);
+        String privHex = HexUtil.encodeHexStr(SM2KeyUtil.privateKeyToRawBytes(priv));
+        String pubHex = HexUtil.encodeHexStr(SM2KeyUtil.publicKeyToRawBytes(pub));
+        assertTrue(privHex.startsWith("30"), "precondition: raw scalar starts with 0x30");
+
+        String sig = SM2Util.signToHex(MSG, privHex);
+        assertTrue(SM2Util.verify(MSG, pubHex, sig), "0x30-leading raw scalar must sign+verify");
+        String ct = SM2Util.encrypt(MSG, pubHex);
+        assertEquals(MSG, SM2Util.decrypt(ct, privHex), "0x30-leading raw scalar must decrypt");
+    }
+
+    @Test
+    void tamperedSignatureOrContentFailsVerification() {
+        SerialKeyPair kp = SM2Util.generateKeyPairHex();
+        String sig = SM2Util.signToHex(MSG, kp.getPrivateKey());
+        assertTrue(SM2Util.verify(MSG, kp.getPublicKey(), sig));
+
+        byte[] sigBytes = HexUtil.decodeHexStr(sig);
+        sigBytes[sigBytes.length / 2] ^= 0x01;
+        assertFalse(SM2Util.verify(MSG, kp.getPublicKey(), HexUtil.encodeHexStr(sigBytes)),
+                "signature with one flipped byte must not verify");
+
+        assertFalse(SM2Util.verify(MSG + "x", kp.getPublicKey(), sig),
+                "tampered content must not verify");
+    }
+
+    @Test
+    void encryptionRoundTripsAndTamperedCiphertextFails() {
+        SerialKeyPair kp = SM2Util.generateKeyPairHex();
+        String cipherHex = SM2Util.encrypt(MSG, kp.getPublicKey());
+        assertEquals(MSG, SM2Util.decrypt(cipherHex, kp.getPrivateKey()));
+
+        byte[] cipherBytes = HexUtil.decodeHexStr(cipherHex);
+        cipherBytes[cipherBytes.length - 1] ^= 0x01;
+        assertThrows(RuntimeException.class,
+                () -> SM2Util.decrypt(HexUtil.encodeHexStr(cipherBytes), kp.getPrivateKey()),
+                "tampered ciphertext must fail (C3 integrity check)");
+    }
+
+    @Test
+    void derAndRawFormsOfTheSameKeyAreInterchangeable() throws Exception {
+        SerialKeyPair raw = SM2Util.generateKeyPairHex();
+        // Derive DER encodings of the very same key material.
+        byte[] derPub = SubjectPublicKeyInfoFactory.createSubjectPublicKeyInfo(
+                SM2KeyUtil.parsePublicKeyParameters(raw.getPublicKey())).getEncoded();
+        byte[] derPriv = PrivateKeyInfoFactory.createPrivateKeyInfo(
+                SM2KeyUtil.parsePrivateKeyParameters(raw.getPrivateKey())).getEncoded();
+        String derPubHex = HexUtil.encodeHexStr(derPub);
+        String derPrivHex = HexUtil.encodeHexStr(derPriv);
+        assertTrue(derPubHex.startsWith("30"), "X.509 SubjectPublicKeyInfo DER starts with SEQUENCE");
+        assertTrue(derPrivHex.startsWith("30"), "PKCS#8 PrivateKeyInfo prefix");
+
+        assertArrayEquals(HexUtil.decodeHexStr(raw.getPublicKey()), SM2KeyUtil.normalizePublicKeyBytes(derPub),
+                "DER public key must normalize to the raw 65-byte point");
+        assertArrayEquals(HexUtil.decodeHexStr(raw.getPrivateKey()), SM2KeyUtil.normalizePrivateKeyBytes(derPriv),
+                "PKCS#8 private key must normalize to the raw 32-byte scalar");
+
+        // Raw private key -> DER public key, and vice versa.
+        String sigFromRawPriv = SM2Util.signToHex(MSG, raw.getPrivateKey());
+        assertTrue(SM2Util.verify(MSG, derPubHex, sigFromRawPriv));
+        String sigFromDerPriv = SM2Util.signToHex(MSG, derPrivHex);
+        assertTrue(SM2Util.verify(MSG, raw.getPublicKey(), sigFromDerPriv));
+
+        // Both key representations drive the same encrypt/decrypt algorithm.
+        assertEquals(MSG, SM2Util.decrypt(SM2Util.encrypt(MSG, derPubHex), raw.getPrivateKey()));
+        assertEquals(MSG, SM2Util.decrypt(SM2Util.encrypt(MSG, raw.getPublicKey()), derPrivHex));
+
+        // Cross-pair must still fail.
+        assertFalse(SM2Util.verify(MSG, SM2Util.generateKeyPairHex().getPublicKey(), sigFromRawPriv));
+    }
+
+    @Test
+    void unprefixedAndBase64FormsAreAccepted() {
+        SerialKeyPair kp = SM2Util.generateKeyPairHex();
+        String sig = SM2Util.signToHex(MSG, kp.getPrivateKey());
+
+        String unprefixedPub = kp.getPublicKey().substring(2); // X||Y, 128 hex chars
+        assertEquals(128, unprefixedPub.length());
+        assertTrue(SM2Util.verify(MSG, unprefixedPub, sig), "unprefixed 64-byte point must verify");
+
+        SerialKeyPair rawB64 = SM2Util.generateKeyPairBase64();
+        String sigB64 = SM2Util.signToBase64(MSG, rawB64.getPrivateKey());
+        assertTrue(SM2Util.verify(MSG, rawB64.getPublicKey(), sigB64), "raw Base64 keys must verify");
+        assertEquals(MSG, SM2Util.decrypt(SM2Util.encryptToBase64(MSG, rawB64.getPublicKey()), rawB64.getPrivateKey()));
+        // Raw private key supplied as Base64 while the public key is supplied as Hex.
+        assertTrue(SM2Util.verify(MSG, kp.getPublicKey(), SM2Util.signToHex(MSG,
+                Base64.getEncoder().encodeToString(HexUtil.decodeHexStr(kp.getPrivateKey())))));
+
+        SerialKeyPair der = SM2Util.generateKeyPairDerHex();
+        String pubPem = SM2Util.exportPublicKeyPem(HexUtil.decodeHexStr(der.getPublicKey()));
+        String privPem = SM2Util.exportPrivateKeyPem(HexUtil.decodeHexStr(der.getPrivateKey()));
+        assertTrue(SM2Util.verify(MSG, pubPem, SM2Util.signToHex(MSG, privPem)), "PEM keys must verify");
+    }
+
+    @Test
+    void invalidRawKeysAreStillRejected() {
+        assertThrows(RuntimeException.class, () -> SM2Util.signToHex(MSG,
+                "0000000000000000000000000000000000000000000000000000000000000000"));
+        assertThrows(RuntimeException.class, () -> SM2Util.encrypt(MSG, "04" + "00".repeat(64)));
+        assertThrows(RuntimeException.class, () -> SM2Util.signToHex(MSG, "0011"));
+        assertThrows(RuntimeException.class, () -> SM2Util.verify(MSG, "00", "00"));
+        assertThrows(RuntimeException.class, () -> SM2Util.decrypt("0011", "00"));
+    }
+}

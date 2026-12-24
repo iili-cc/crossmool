@@ -160,12 +160,14 @@ public class SM2Util {
      */
     private static SM2Engine getSM2Engine(boolean forEncryption, byte[] cryptoKey) {
         SM2Engine sm2Engine = new SM2Engine(SM2Engine.Mode.C1C3C2);
+        // Format normalization entry: raw hex (with/without 04 prefix), DER, Base64 and PEM
+        // key material are all accepted here and resolved to canonical raw SEC1 keys.
         if(forEncryption) {
-            ECPublicKeyParameters publicKeyParameters = SM2KeyUtil.convertX509BytesToECPublicKeyParameters(cryptoKey);
+            ECPublicKeyParameters publicKeyParameters = SM2KeyUtil.parsePublicKeyParameters(cryptoKey);
             sm2Engine.init(true, new ParametersWithRandom(publicKeyParameters, new SecureRandom()));
             return sm2Engine;
         }
-        ECPrivateKeyParameters privateKeyParameters = SM2KeyUtil.convertPKCS8BytesToECPrivateKeyParameters(cryptoKey);
+        ECPrivateKeyParameters privateKeyParameters = SM2KeyUtil.parsePrivateKeyParameters(cryptoKey);
         sm2Engine.init(false, privateKeyParameters);
         return sm2Engine;
     }
@@ -351,13 +353,14 @@ public class SM2Util {
     private static SM2Signer getSM2Signer(boolean forSign, byte[] signKeyBytes, byte[] userIdBytes) {
         byte[] userId = (userIdBytes == null || userIdBytes.length == 0) ? DEFAULT_USER_ID_BYTES : userIdBytes;
         SM2Signer sm2Signer = new SM2Signer();
+        // Format normalization entry: see getSM2Engine(boolean, byte[]).
         if (forSign) {
-            ECPrivateKeyParameters privateKeyParameters = SM2KeyUtil.convertPKCS8BytesToECPrivateKeyParameters(signKeyBytes);
+            ECPrivateKeyParameters privateKeyParameters = SM2KeyUtil.parsePrivateKeyParameters(signKeyBytes);
             ParametersWithID privateParam = new ParametersWithID(privateKeyParameters, userId);
             sm2Signer.init(true, privateParam);
             return sm2Signer;
         }
-        ECPublicKeyParameters publicKeyParameters = SM2KeyUtil.convertX509BytesToECPublicKeyParameters(signKeyBytes);
+        ECPublicKeyParameters publicKeyParameters = SM2KeyUtil.parsePublicKeyParameters(signKeyBytes);
         ParametersWithID publicParam = new ParametersWithID(publicKeyParameters, userId);
         sm2Signer.init(false, publicParam);
         return sm2Signer;

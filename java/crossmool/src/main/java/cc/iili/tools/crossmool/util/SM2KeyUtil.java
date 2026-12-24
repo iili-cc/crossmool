@@ -35,6 +35,8 @@ public class SM2KeyUtil {
 
     /** Uncompressed SEC1 public key: 0x04 || X(32) || Y(32). */
     public static final int RAW_PUBLIC_KEY_LENGTH = 65;
+    /** Unprefixed raw public key coordinates: X(32) || Y(32). */
+    public static final int RAW_PUBLIC_KEY_COORDINATE_LENGTH = 64;
     /** Compressed SEC1 public key: 0x02/0x03 || X(32). */
     public static final int RAW_COMPRESSED_PUBLIC_KEY_LENGTH = 33;
     /** Raw private scalar: 32 bytes, big-endian, in [1, n-1]. */
@@ -89,32 +91,54 @@ public class SM2KeyUtil {
         return Base64.getDecoder().decode(body);
     }
 
-    /** True if the bytes are a raw SEC1 uncompressed (65B) or compressed (33B) SM2 public key. */
+    /**
+     * True if the bytes are a raw SM2 public key: uncompressed (65B 0x04||X||Y),
+     * compressed (33B 0x02/0x03||X) or unprefixed coordinates (64B X||Y).
+     *
+     * <p>Length decides the branch on purpose. A raw point coordinate may start with any
+     * byte value (including 0x04 or 0x30), so tag/prefix heuristics must never disqualify
+     * a 64-byte point.
+     */
     public static boolean isRawPublicKey(byte[] bytes) {
         if (bytes == null) {
             return false;
         }
         return (bytes.length == RAW_PUBLIC_KEY_LENGTH && bytes[0] == 0x04)
-                || (bytes.length == RAW_COMPRESSED_PUBLIC_KEY_LENGTH && (bytes[0] == 0x02 || bytes[0] == 0x03));
-    }
-
-    /** True if the bytes are a raw 32-byte SM2 private scalar (ASN.1 SEQUENCE starts with 0x30). */
-    public static boolean isRawPrivateKey(byte[] bytes) {
-        return bytes != null && bytes.length == RAW_PRIVATE_KEY_LENGTH && bytes[0] != 0x30;
+                || (bytes.length == RAW_COMPRESSED_PUBLIC_KEY_LENGTH && (bytes[0] == 0x02 || bytes[0] == 0x03))
+                || bytes.length == RAW_PUBLIC_KEY_COORDINATE_LENGTH;
     }
 
     /**
-     * Convert a raw SEC1 SM2 public key (uncompressed or compressed) to BC parameters.
-     * The point is decoded against the SM2 curve and validated to be on-curve and non-infinity.
+     * True if the bytes are a raw 32-byte SM2 private scalar.
+     *
+     * <p>Length is the only discriminator: a raw scalar is exactly 32 bytes, while a PKCS#8
+     * PrivateKeyInfo is far longer. The scalar's first byte may legitimately be 0x30 (the DER
+     * SEQUENCE tag), so it must NOT be used to tell raw and DER apart.
+     */
+    public static boolean isRawPrivateKey(byte[] bytes) {
+        return bytes != null && bytes.length == RAW_PRIVATE_KEY_LENGTH;
+    }
+
+    /**
+     * Convert a raw SM2 public key (65B uncompressed / 33B compressed / 64B X||Y coordinates)
+     * to BC parameters. The point is decoded against the SM2 curve and validated to be
+     * on-curve and non-infinity.
      */
     public static ECPublicKeyParameters convertRawBytesToECPublicKeyParameters(byte[] rawPublicKey) {
         if (!isRawPublicKey(rawPublicKey)) {
-            throw new IllegalArgumentException("Invalid raw SM2 public key: expected 65-byte 0x04||X||Y or 33-byte compressed point");
+            throw new IllegalArgumentException("Invalid raw SM2 public key: expected 65-byte 0x04||X||Y, 64-byte X||Y or 33-byte compressed point");
+        }
+        byte[] pointBytes = rawPublicKey;
+        if (rawPublicKey.length == RAW_PUBLIC_KEY_COORDINATE_LENGTH) {
+            // Unprefixed X||Y: restore the SEC1 uncompressed marker.
+            pointBytes = new byte[RAW_PUBLIC_KEY_LENGTH];
+            pointBytes[0] = 0x04;
+            System.arraycopy(rawPublicKey, 0, pointBytes, 1, RAW_PUBLIC_KEY_COORDINATE_LENGTH);
         }
         ECDomainParameters domainParameters = getECDomainParameters();
         ECPoint point;
         try {
-            point = domainParameters.getCurve().decodePoint(rawPublicKey);
+            point = domainParameters.getCurve().decodePoint(pointBytes);
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("Invalid SM2 public key point encoding", e);
         }
@@ -183,7 +207,72 @@ public class SM2KeyUtil {
     }
 
     /**
-     * Convert an X.509 DER or raw SEC1 public key to ECPublicKeyParameters,
+     * Format-normalization entry for public keys: accepts canonical raw SEC1
+     * (65B 0x04||X||Y, 33B compressed, 64B X||Y) and X.509 SubjectPublicKeyInfo DER,
+     * and always returns the canonical raw 65-byte uncompressed form.
+     */
+    public static byte[] normalizePublicKeyBytes(byte[] publicKeyBytes) {
+        if (publicKeyBytes == null || publicKeyBytes.length == 0) {
+            throw new IllegalArgumentException("SM2 public key must not be null or empty");
+        }
+        if (isRawPublicKey(publicKeyBytes)) {
+            return publicKeyToRawBytes(convertRawBytesToECPublicKeyParameters(publicKeyBytes));
+        }
+        if (publicKeyBytes[0] != 0x30) {
+            throw new IllegalArgumentException("Unrecognized SM2 public key format (expected raw 65/64/33 bytes or X.509 DER)");
+        }
+        return publicKeyToRawBytes(convertX509BytesToECPublicKeyParameters(publicKeyBytes));
+    }
+
+    /**
+     * Format-normalizing parse of a public key in any accepted representation.
+     * All SM2 public-key operations must go through this entry point.
+     */
+    public static ECPublicKeyParameters parsePublicKeyParameters(byte[] publicKeyBytes) {
+        return convertRawBytesToECPublicKeyParameters(normalizePublicKeyBytes(publicKeyBytes));
+    }
+
+    /**
+     * Format-normalizing parse of a public key string (Hex / Base64 / PEM in raw or DER form).
+     */
+    public static ECPublicKeyParameters parsePublicKeyParameters(String publicKeyStr) {
+        return parsePublicKeyParameters(convertStringToBytes(publicKeyStr));
+    }
+
+    /**
+     * Format-normalization entry for private keys: accepts raw 32-byte scalar and
+     * PKCS#8 PrivateKeyInfo DER, and always returns the canonical raw 32-byte scalar.
+     */
+    public static byte[] normalizePrivateKeyBytes(byte[] privateKeyBytes) {
+        if (privateKeyBytes == null || privateKeyBytes.length == 0) {
+            throw new IllegalArgumentException("SM2 private key must not be null or empty");
+        }
+        if (isRawPrivateKey(privateKeyBytes)) {
+            return privateKeyToRawBytes(convertRawBytesToECPrivateKeyParameters(privateKeyBytes));
+        }
+        if (privateKeyBytes[0] != 0x30) {
+            throw new IllegalArgumentException("Unrecognized SM2 private key format (expected raw 32 bytes or PKCS#8 DER)");
+        }
+        return privateKeyToRawBytes(convertPKCS8BytesToECPrivateKeyParameters(privateKeyBytes));
+    }
+
+    /**
+     * Format-normalizing parse of a private key in any accepted representation.
+     * All SM2 private-key operations must go through this entry point.
+     */
+    public static ECPrivateKeyParameters parsePrivateKeyParameters(byte[] privateKeyBytes) {
+        return convertRawBytesToECPrivateKeyParameters(normalizePrivateKeyBytes(privateKeyBytes));
+    }
+
+    /**
+     * Format-normalizing parse of a private key string (Hex / Base64 / PEM in raw or DER form).
+     */
+    public static ECPrivateKeyParameters parsePrivateKeyParameters(String privateKeyStr) {
+        return parsePrivateKeyParameters(convertStringToBytes(privateKeyStr));
+    }
+
+    /**
+     * Convert an X.509 DER or raw SM2 public key to ECPublicKeyParameters,
      * using the fixed SM2 domain parameters.
      */
     public static ECPublicKeyParameters convertX509BytesToECPublicKeyParameters(byte[] publicKeyBytes) {
