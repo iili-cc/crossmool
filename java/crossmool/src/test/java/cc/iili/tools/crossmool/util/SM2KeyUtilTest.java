@@ -14,6 +14,8 @@ import java.util.Arrays;
 
 import org.bouncycastle.crypto.params.ECDomainParameters;
 import org.bouncycastle.crypto.params.ECPrivateKeyParameters;
+import org.bouncycastle.crypto.util.PrivateKeyInfoFactory;
+import org.bouncycastle.crypto.util.SubjectPublicKeyInfoFactory;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -57,6 +59,53 @@ class SM2KeyUtilTest {
                     () -> SM2KeyUtil.convertX509BytesToECPublicKeyParameters(derPublic));
             assertThrows(IllegalArgumentException.class, () -> SM2KeyUtil.parsePublicKeyParameters(derPublic));
         }
+    }
+
+    /**
+     * The rejection message must report the OID that was actually found, otherwise a caller
+     * cannot tell a wrong-curve key from a malformed one.
+     */
+    @Test
+    void wrongCurveRejectionReportsTheActualOid() throws Exception {
+        byte[] derPublic = generateNonSm2KeyPair("secp256r1").getPublic().getEncoded();
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> SM2KeyUtil.normalizePublicKeyBytes(derPublic));
+        assertTrue(error.getMessage().contains("1.2.840.10045.3.1.7"),
+                "rejection must report the actual (non-SM2) OID, got: " + error.getMessage());
+    }
+
+    /**
+     * BouncyCastle's SubjectPublicKeyInfo/PrivateKeyInfo factories emit explicit domain
+     * parameters instead of the named-curve OID. Such keys carry a valid SM2 point/scalar but no
+     * interoperable curve identifier, so 1.5.0 policy is: rejected by default, accepted only when
+     * the caller explicitly vouches for the encoding.
+     */
+    @Test
+    void explicitParameterDerIsRejectedByDefaultAndAcceptedOnOptIn() throws Exception {
+        KeyPair keyPair = generateNonSm2KeyPair(SM2Constant.CURVE_NAME_SM2);
+        byte[] derPublic = SubjectPublicKeyInfoFactory.createSubjectPublicKeyInfo(
+                SM2KeyUtil.parsePublicKeyParameters(keyPair.getPublic().getEncoded())).getEncoded();
+        byte[] derPrivate = PrivateKeyInfoFactory.createPrivateKeyInfo(
+                SM2KeyUtil.parsePrivateKeyParameters(keyPair.getPrivate().getEncoded())).getEncoded();
+
+        IllegalArgumentException publicError = assertThrows(IllegalArgumentException.class,
+                () -> SM2KeyUtil.normalizePublicKeyBytes(derPublic),
+                "explicit-parameter DER must be rejected unless the caller opts in");
+        assertTrue(publicError.getMessage().contains("allowExplicitParams"),
+                "rejection must document the opt-in, got: " + publicError.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> SM2KeyUtil.parsePublicKeyParameters(derPublic));
+        assertThrows(IllegalArgumentException.class,
+                () -> SM2KeyUtil.convertX509BytesToPublicKey(derPublic));
+        assertThrows(IllegalArgumentException.class,
+                () -> SM2KeyUtil.convertPKCS8BytesToECPrivateKeyParameters(derPrivate));
+
+        assertEquals(65, SM2KeyUtil.normalizePublicKeyBytes(derPublic, true).length);
+        assertEquals(32, SM2KeyUtil.normalizePrivateKeyBytes(derPrivate, true).length);
+        assertArrayEquals(SM2KeyUtil.normalizePublicKeyBytes(keyPair.getPublic().getEncoded()),
+                SM2KeyUtil.normalizePublicKeyBytes(derPublic, true),
+                "the opt-in path must yield the same point as the named-curve encoding");
+        assertArrayEquals(SM2KeyUtil.normalizePrivateKeyBytes(keyPair.getPrivate().getEncoded()),
+                SM2KeyUtil.normalizePrivateKeyBytes(derPrivate, true));
     }
 
     @Test

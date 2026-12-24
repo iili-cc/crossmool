@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using Crossmool.Crypto.Utils;
 using Org.BouncyCastle.Asn1.GM;
@@ -42,30 +44,60 @@ namespace Crossmool.Crypto
         private static ECPublicKeyParameters ParsePublicKey(byte[] keyBytes)
         {
             if (keyBytes == null || keyBytes.Length == 0)
-                throw new ArgumentException("Public key bytes cannot be empty");
+                throw new InvalidSM2PublicKeyException("SM2 public key bytes cannot be empty");
 
-            if (keyBytes.Length == 65 && keyBytes[0] == 0x04)
-            {
-                var pubPoint = Sm2Domain.Curve.DecodePoint(keyBytes);
-                return new ECPublicKeyParameters(pubPoint, Sm2Domain);
-            }
-
+            // DER / X.509 SubjectPublicKeyInfo. Dispatch is by structure (0x30 SEQUENCE tag),
+            // never by a heuristic on the payload bytes.
             if (keyBytes[0] == 0x30)
             {
-                var info = SubjectPublicKeyInfo.GetInstance(keyBytes);
-                var key = (ECPublicKeyParameters)PublicKeyFactory.CreateKey(info);
-                return key;
+                try
+                {
+                    var info = SubjectPublicKeyInfo.GetInstance(keyBytes);
+                    if (PublicKeyFactory.CreateKey(info) is not ECPublicKeyParameters key)
+                    {
+                        throw new InvalidSM2PublicKeyException(
+                            $"SM2 public key DER does not contain an EC public key (length={keyBytes.Length} bytes)");
+                    }
+                    return key;
+                }
+                catch (InvalidSM2PublicKeyException)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (IsKeyEncodingFailure(ex))
+                {
+                    throw new InvalidSM2PublicKeyException(
+                        $"Cannot parse DER/X.509 SM2 public key (length={keyBytes.Length} bytes): {ex.Message}", ex);
+                }
             }
 
+            // Raw SEC1 point: 65-byte uncompressed (0x04 || X || Y) or 33-byte compressed.
             try
             {
                 var pubPoint = Sm2Domain.Curve.DecodePoint(keyBytes);
                 return new ECPublicKeyParameters(pubPoint, Sm2Domain);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (IsKeyEncodingFailure(ex) || ex is InvalidOperationException)
             {
-                throw new ArgumentException($"Cannot parse public key (length={keyBytes.Length}, first byte=0x{keyBytes[0]:x2}): {ex.Message}", ex);
+                throw new InvalidSM2PublicKeyException(
+                    $"Cannot parse raw SM2 public key (length={keyBytes.Length} bytes, first byte=0x{keyBytes[0]:x2}): {ex.Message}", ex);
             }
+        }
+
+        /// <summary>
+        /// Encoding-level failures that mean "this input is not a key we can read". Fatal
+        /// runtime failures (OutOfMemoryException, StackOverflowException, ...) are never
+        /// swallowed by this predicate.
+        /// </summary>
+        private static bool IsKeyEncodingFailure(Exception ex)
+        {
+            return ex is ArgumentException
+                || ex is FormatException
+                || ex is InvalidCastException
+                || ex is DecoderFallbackException
+                || ex is CryptographicException
+                || ex is IOException
+                || ex is Org.BouncyCastle.Security.SecurityUtilityException;
         }
 
         private static ECPrivateKeyParameters ParsePrivateKey(byte[] keyBytes)
@@ -86,17 +118,21 @@ namespace Crossmool.Crypto
                 try
                 {
                     var info = PrivateKeyInfo.GetInstance(keyBytes);
-                    var key = (ECPrivateKeyParameters)PrivateKeyFactory.CreateKey(info);
+                    if (PrivateKeyFactory.CreateKey(info) is not ECPrivateKeyParameters key)
+                    {
+                        throw new InvalidSM2PrivateKeyException(
+                            $"SM2 private key DER does not contain an EC private key (length={keyBytes.Length} bytes)");
+                    }
                     return CreatePrivateKey(key.D, keyBytes.Length);
                 }
                 catch (InvalidSM2PrivateKeyException)
                 {
                     throw;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (IsKeyEncodingFailure(ex))
                 {
-                    throw new ArgumentException(
-                        $"Cannot parse private key (length={keyBytes.Length}, first byte=0x{keyBytes[0]:x2}): {ex.Message}", ex);
+                    throw new InvalidSM2PrivateKeyException(
+                        $"Cannot parse DER/PKCS#8 SM2 private key (length={keyBytes.Length} bytes): {ex.Message}", ex);
                 }
             }
 
@@ -129,6 +165,10 @@ namespace Crossmool.Crypto
         {
             if (originalTextBytes == null) throw new ArgumentNullException(nameof(originalTextBytes));
             if (publicKeyBytes == null) throw new ArgumentNullException(nameof(publicKeyBytes));
+            // 1.5.0 contract shared by every language: SM2 never encrypts an empty plaintext
+            // (an empty message produces no authenticated payload, only overhead).
+            if (originalTextBytes.Length == 0)
+                throw new ArgumentException("plaintext must not be empty", nameof(originalTextBytes));
 
             var pubKey = ParsePublicKey(publicKeyBytes);
             var engine = new SM2Engine(SM2Engine.Mode.C1C3C2);
@@ -138,7 +178,9 @@ namespace Crossmool.Crypto
 
         public static string encrypt(string originalText, string publicKeyString, bool toBase64 = false)
         {
-            var input = EncodingUtils.Utf8GetBytes(originalText ?? string.Empty);
+            if (string.IsNullOrEmpty(originalText))
+                throw new ArgumentException("plaintext must not be empty", nameof(originalText));
+            var input = EncodingUtils.Utf8GetBytes(originalText);
             var pubBytes = EncodingUtils.ParseBase64OrHex(publicKeyString);
             var output = encrypt(input, pubBytes);
             return toBase64 ? EncodingUtils.ToBase64(output) : EncodingUtils.ToHex(output);
@@ -171,7 +213,23 @@ namespace Crossmool.Crypto
 
         public static string decrypt(string encryptedText, string privateKeyString)
         {
-            var cipherBytes = EncodingUtils.ParseBase64OrHex(encryptedText);
+            return decrypt(encryptedText, privateKeyString, TextFormat.Auto);
+        }
+
+        /// <summary>
+        /// Decrypt an SM2 C1C3C2 ciphertext held in a text record.
+        /// </summary>
+        /// <param name="encryptedText">Ciphertext text: Hex or Base64.</param>
+        /// <param name="privateKeyString">Private key as Hex or Base64.</param>
+        /// <param name="ciphertextFormat">
+        /// Encoding of <paramref name="encryptedText"/>. <see cref="TextFormat.Auto"/> detects it
+        /// from the record structure (see <see cref="TextFormat"/> for the exact rules); an
+        /// explicit <see cref="TextFormat.Hex"/> / <see cref="TextFormat.Base64"/> never falls
+        /// back to the other encoding and fails with <see cref="FormatException"/> on a mismatch.
+        /// </param>
+        public static string decrypt(string encryptedText, string privateKeyString, TextFormat ciphertextFormat)
+        {
+            var cipherBytes = EncodingUtils.DecodeCiphertext(encryptedText, ciphertextFormat, IsWellFormedCiphertext);
             var privBytes = EncodingUtils.ParseBase64OrHex(privateKeyString);
             var plain = decrypt(cipherBytes, privBytes);
             return EncodingUtils.Utf8GetString(plain);
@@ -179,7 +237,7 @@ namespace Crossmool.Crypto
 
         public static string decryptFromHex(string encryptedTextHex, string privateKeyString)
         {
-            var cipherBytes = EncodingUtils.FromHex(encryptedTextHex);
+            var cipherBytes = EncodingUtils.DecodeCiphertext(encryptedTextHex, TextFormat.Hex);
             var privBytes = EncodingUtils.ParseBase64OrHex(privateKeyString);
             var plain = decrypt(cipherBytes, privBytes);
             return EncodingUtils.Utf8GetString(plain);
@@ -283,6 +341,10 @@ namespace Crossmool.Crypto
 
         public static (byte[] ciphertext, byte[] signature) encryptSign(byte[] messageBytes, byte[] publicKeyBytes, byte[] privateKeyBytes)
         {
+            if (messageBytes == null) throw new ArgumentNullException(nameof(messageBytes));
+            if (messageBytes.Length == 0)
+                throw new ArgumentException("plaintext must not be empty", nameof(messageBytes));
+
             var ciphertext = encrypt(messageBytes, publicKeyBytes);
             // Interop contract: the signature covers the ciphertext TEXT record that the
             // caller receives, not the raw ciphertext bytes. This overload has no encoding
@@ -293,7 +355,10 @@ namespace Crossmool.Crypto
 
         public static (string ciphertext, string signature) encryptSign(string message, string publicKeyString, string privateKeyString, bool toBase64 = false)
         {
-            var messageBytes = EncodingUtils.Utf8GetBytes(message ?? string.Empty);
+            if (string.IsNullOrEmpty(message))
+                throw new ArgumentException("plaintext must not be empty", nameof(message));
+
+            var messageBytes = EncodingUtils.Utf8GetBytes(message);
             var pubBytes = EncodingUtils.ParseBase64OrHex(publicKeyString);
             var privBytes = EncodingUtils.ParseBase64OrHex(privateKeyString);
 
@@ -315,6 +380,31 @@ namespace Crossmool.Crypto
 
         public static string verifyDecrypt(string ciphertextString, string signatureString, string signPublicKeyString, string decPrivateKeyString)
         {
+            return verifyDecrypt(ciphertextString, signatureString, signPublicKeyString, decPrivateKeyString, TextFormat.Auto);
+        }
+
+        /// <summary>
+        /// Verify that <paramref name="signatureString"/> authenticates the ciphertext TEXT record,
+        /// then decrypt it.
+        /// </summary>
+        /// <param name="ciphertextString">Ciphertext text: Hex or Base64.</param>
+        /// <param name="signatureString">SM2 signature (DER Hex/Base64) over the ciphertext text.</param>
+        /// <param name="signPublicKeyString">Signer public key.</param>
+        /// <param name="decPrivateKeyString">Recipient private key.</param>
+        /// <param name="ciphertextFormat">
+        /// Encoding of <paramref name="ciphertextString"/>.
+        /// <see cref="TextFormat.Auto"/> keeps the 1.4.2 result for every well formed record but
+        /// decides by ciphertext structure first (C1C3C2 length and 0x04 leading byte) and only
+        /// then by Base64 decodability, instead of "all characters look like hex".
+        /// An explicit <see cref="TextFormat.Hex"/> normalises the signed text to lower-case Hex;
+        /// an explicit <see cref="TextFormat.Base64"/> signs/verifies the received text as-is.
+        /// An explicit format never falls back to the other encoding: a mismatch raises
+        /// <see cref="FormatException"/> (wrong text) or <see cref="SM2AuthenticationException"/>
+        /// (text decodes but does not authenticate) rather than returning a wrong plaintext.
+        /// </param>
+        public static string verifyDecrypt(string ciphertextString, string signatureString, string signPublicKeyString,
+            string decPrivateKeyString, TextFormat ciphertextFormat)
+        {
             if (ciphertextString == null) throw new ArgumentNullException(nameof(ciphertextString));
 
             // Decode the ciphertext once, then reconstruct the text record that was signed:
@@ -324,29 +414,13 @@ namespace Crossmool.Crypto
             // This is the cross-language interop contract shared with Java/Rust/Go/JS: the
             // signature covers the emitted ciphertext STRING, not the raw ciphertext bytes.
             var text = ciphertextString.Trim();
-            byte[] cipherBytes;
-            string signedText;
-
-            if (EncodingUtils.LooksLikeHex(text))
-            {
-                cipherBytes = EncodingUtils.FromHex(text);
-                signedText = EncodingUtils.ToHex(cipherBytes);
-            }
-            else
-            {
-                try
-                {
-                    cipherBytes = Convert.FromBase64String(text);
-                }
-                catch (FormatException ex)
-                {
-                    throw new FormatException("Ciphertext must be a Hex or Base64 string", ex);
-                }
-                signedText = text;
-            }
+            var cipherBytes = EncodingUtils.DecodeCiphertext(text, ciphertextFormat, out var resolvedFormat,
+                IsWellFormedCiphertext);
 
             if (cipherBytes.Length == 0)
                 throw new ArgumentException("Ciphertext cannot be empty", nameof(ciphertextString));
+
+            var signedText = resolvedFormat == TextFormat.Hex ? EncodingUtils.ToHex(cipherBytes) : text;
 
             bool verified = verify(signedText, signatureString, signPublicKeyString);
             if (!verified)
@@ -357,6 +431,18 @@ namespace Crossmool.Crypto
             }
 
             return EncodingUtils.Utf8GetString(decrypt(cipherBytes, EncodingUtils.ParseBase64OrHex(decPrivateKeyString)));
+        }
+
+        /// <summary>
+        /// Structural check for an SM2 C1C3C2 record: <c>C1 (65 bytes, 0x04 || X || Y) ||
+        /// C3 (32-byte SM3 digest) || C2 (plaintext)</c>, so at least 97 bytes starting with an
+        /// uncompressed point marker.
+        /// </summary>
+        private static bool IsWellFormedCiphertext(byte[] bytes)
+        {
+            const int c1Length = 65;
+            const int c3Length = 32;
+            return bytes.Length >= c1Length + c3Length && bytes[0] == 0x04;
         }
 
         #endregion
@@ -571,5 +657,16 @@ namespace Crossmool.Crypto
     {
         public InvalidSM2PrivateKeyException(string message) : base(message) { }
         public InvalidSM2PrivateKeyException(string message, Exception inner) : base(message, inner) { }
+    }
+
+    /// <summary>
+    /// The supplied SM2 public key bytes are not a readable SEC1 point or X.509 DER key.
+    /// Derives from <see cref="ArgumentException"/> (bad input, not an authentication failure)
+    /// and never wraps fatal runtime exceptions such as <see cref="OutOfMemoryException"/>.
+    /// </summary>
+    public class InvalidSM2PublicKeyException : ArgumentException
+    {
+        public InvalidSM2PublicKeyException(string message) : base(message) { }
+        public InvalidSM2PublicKeyException(string message, Exception inner) : base(message, inner) { }
     }
 }

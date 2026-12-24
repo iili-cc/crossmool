@@ -1,6 +1,7 @@
 #include "crossmool_error.h"
 #include "crossmool.h"
 #include <string.h>
+#include <stdlib.h>
 
 // 错误消息定义
 static const char* error_messages[] = {
@@ -41,4 +42,12 @@ const char* crossmool_version(void) {
 #else
     return "1.0.0";
 #endif
+}
+
+/**
+ * 释放本库分配的内存（必须与本库使用同一 CRT 堆）
+ * @param ptr 本库返回的指针，可为 NULL
+ */
+void crossmool_free(void* ptr) {
+    free(ptr);
 }

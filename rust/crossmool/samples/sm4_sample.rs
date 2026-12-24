@@ -1,14 +1,14 @@
-/// SM4 国密对称加密算法示例（GCM 模式）
-///
-/// 快速上手：
-///   1. cd rust/crossmool
-///   2. cargo run --example sm4_sample
-///
-/// 核心能力：
-///   - 生成 SM4 密钥（128-bit）
-///   - SM4-GCM 加密（带认证标签，防篡改）
-///   - SM4-GCM 解密（自动检测 Hex/Base64）
-///   - GCM 防篡改验证
+// SM4 国密对称加密算法示例（GCM 模式）
+//
+// 快速上手：
+//   1. cd rust/crossmool
+//   2. cargo run --example sm4_sample
+//
+// 核心能力：
+//   - 生成 SM4 密钥（128-bit）
+//   - SM4-GCM 加密（带认证标签，防篡改）
+//   - SM4-GCM 解密（自动检测 Hex/Base64）
+//   - GCM 防篡改验证
 
 use crossmool::sm4;
 use crossmool::encoding;

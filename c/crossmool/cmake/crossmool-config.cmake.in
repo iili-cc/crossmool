@@ -1,4 +1,89 @@
+# crossmool CMake package configuration (1.5.1)
+#
+# A downstream project only needs:
+#
+#   find_package(crossmool CONFIG REQUIRED)
+#   target_link_libraries(app PRIVATE crossmool::crossmool)
+#
+# The installed library links GmSSL, so the GmSSL import target has to exist
+# before the exported target is loaded (1.5.0 forgot this and every downstream
+# `find_package(crossmool CONFIG REQUIRED)` failed with
+# "target gmssl::gmssl not found"). GmSSL does not ship a CMake package of its
+# own when built from source, so we reconstruct the same imported target the
+# build tree uses, resolving its location in this order:
+#
+#   1. an already-defined gmssl::gmssl target (vcpkg / Conan / parent project)
+#   2. -DGMSSL_ROOT=<prefix> passed by the consumer
+#   3. $ENV{GMSSL_ROOT}
+#   4. the bundled ../.. layout (prefix/gmssl, prefix/../gmssl)
+#
 @PACKAGE_INIT@
+
+if(NOT TARGET gmssl::gmssl)
+    set(_crossmool_gmssl_root "")
+
+    if(GMSSL_ROOT)
+        set(_crossmool_gmssl_root "${GMSSL_ROOT}")
+    elseif(DEFINED ENV{GMSSL_ROOT})
+        set(_crossmool_gmssl_root "$ENV{GMSSL_ROOT}")
+    endif()
+
+    foreach(_candidate
+            "${_crossmool_gmssl_root}"
+            "${PACKAGE_PREFIX_DIR}/gmssl_install"
+            "${PACKAGE_PREFIX_DIR}/../gmssl_install"
+            "${PACKAGE_PREFIX_DIR}/.."
+    )
+        if(_candidate AND EXISTS "${_candidate}/include/gmssl/sm2.h")
+            set(_crossmool_gmssl_root "${_candidate}")
+            break()
+        endif()
+    endforeach()
+
+    if(NOT _crossmool_gmssl_root OR NOT EXISTS "${_crossmool_gmssl_root}/include/gmssl/sm2.h")
+        set(crossmool_FOUND FALSE)
+        set(crossmool_NOT_FOUND_MESSAGE
+            "crossmool requires GmSSL, but no GmSSL install was found. "
+            "Pass -DGMSSL_ROOT=<prefix> (the directory containing include/gmssl/sm2.h "
+            "and the gmssl shared library) or set the GMSSL_ROOT environment variable.")
+        return()
+    endif()
+
+    set(_crossmool_gmssl_lib "")
+    foreach(_lib
+            "${_crossmool_gmssl_root}/lib/gmssl.lib"
+            "${_crossmool_gmssl_root}/lib/gmssl.dll.a"
+            "${_crossmool_gmssl_root}/lib/libgmssl.dll.a"
+            "${_crossmool_gmssl_root}/lib/libgmssl.so"
+            "${_crossmool_gmssl_root}/lib/libgmssl.a"
+    )
+        if(EXISTS "${_lib}")
+            set(_crossmool_gmssl_lib "${_lib}")
+            break()
+        endif()
+    endforeach()
+
+    if(NOT _crossmool_gmssl_lib)
+        set(crossmool_FOUND FALSE)
+        set(crossmool_NOT_FOUND_MESSAGE
+            "crossmool found GmSSL headers under ${_crossmool_gmssl_root} but no GmSSL library "
+            "in ${_crossmool_gmssl_root}/lib.")
+        return()
+    endif()
+
+    add_library(gmssl::gmssl SHARED IMPORTED)
+    set_target_properties(gmssl::gmssl PROPERTIES
+        IMPORTED_LOCATION "${_crossmool_gmssl_lib}"
+        INTERFACE_INCLUDE_DIRECTORIES "${_crossmool_gmssl_root}/include"
+    )
+    if(WIN32 AND EXISTS "${_crossmool_gmssl_root}/bin/gmssl.dll")
+        set_target_properties(gmssl::gmssl PROPERTIES
+            IMPORTED_IMPLIB "${_crossmool_gmssl_lib}"
+        )
+    endif()
+
+    message(STATUS "crossmool: using GmSSL from ${_crossmool_gmssl_root}")
+endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/crossmool-targets.cmake")
 check_required_components(crossmool)

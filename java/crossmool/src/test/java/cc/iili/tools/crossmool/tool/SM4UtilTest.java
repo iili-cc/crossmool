@@ -115,4 +115,43 @@ class SM4UtilTest {
         assertEquals(PLAIN_TEXT, SM4Util.decryptGcmNativeToString(cipherBase64, FIXED_KEY));
     }
 
+    /**
+     * Deterministic vector entry point: with an explicit IV the Hex output must be reproducible,
+     * must start with the IV, and must be interchangeable with the Base64/native API output.
+     */
+    @Test
+    void explicitIvGcmHexIsDeterministicAndPrefixedWithTheIv() {
+        byte[] plainBytes = PLAIN_TEXT.getBytes(StandardCharsets.UTF_8);
+        String hex = SM4Util.encryptGcmHex(plainBytes, FIXED_KEY, FIXED_IV);
+        assertEquals(hex, SM4Util.encryptGcmHex(plainBytes, FIXED_KEY, FIXED_IV),
+                "an explicit IV must make the output deterministic");
+        assertTrue(hex.startsWith(HexUtil.encodeHexStr(FIXED_IV)),
+                "Hex output must start with the IV so decryption needs no extra state");
+
+        // 12B IV + 16B plaintext + 16B tag = 44 bytes = 88 hex chars.
+        assertEquals((FIXED_IV.length + plainBytes.length + 16) * 2, hex.length());
+        assertArrayEquals(plainBytes, SM4Util.decryptToBytes(hex, FIXED_KEY));
+        assertEquals(PLAIN_TEXT, SM4Util.decrypt(hex, HexUtil.encodeHexStr(FIXED_KEY)));
+
+        // Same wire bytes as the Base64 API for the same key and IV.
+        assertEquals(hex,
+                HexUtil.encodeHexStr(Base64Util.decodeBase64Str(SM4Util.encryptGcmBase64(plainBytes, FIXED_KEY, FIXED_IV))));
+        assertEquals(hex, HexUtil.encodeHexStr(
+                Base64Util.decodeBase64Str(SM4Util.encryptGcmNative(plainBytes, FIXED_KEY, FIXED_IV))));
+
+        // A different IV must produce a different ciphertext.
+        byte[] otherIv = FIXED_IV.clone();
+        otherIv[0] ^= 0x01;
+        assertTrue(!hex.equals(SM4Util.encryptGcmHex(plainBytes, FIXED_KEY, otherIv)),
+                "the IV must actually be used");
+    }
+
+    @Test
+    void explicitIvLengthIsValidated() {
+        byte[] plainBytes = PLAIN_TEXT.getBytes(StandardCharsets.UTF_8);
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> SM4Util.encryptGcmHex(plainBytes, FIXED_KEY, new byte[16]));
+        assertTrue(error.getMessage().contains("12"), error.getMessage());
+    }
+
 }

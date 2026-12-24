@@ -12,6 +12,7 @@ import java.security.spec.ECGenParameterSpec;
 import java.util.Base64;
 
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair;
+import org.bouncycastle.crypto.CryptoException;
 import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.bouncycastle.crypto.engines.SM2Engine;
 import org.bouncycastle.crypto.generators.ECKeyPairGenerator;
@@ -183,6 +184,11 @@ public class SM2Util {
         if(content == null) {
             throw new IllegalArgumentException("SM2 encrypt error: the content is null.");
         }
+        // 1.5.0: every Crossmool language rejects an empty plaintext with the same message.
+        // An empty SM2 ciphertext would be C1||C3 only and is not a useful interchange value.
+        if(content.length == 0) {
+            throw new IllegalArgumentException("plaintext must not be empty");
+        }
         if(publicKey == null) {
             throw new IllegalArgumentException("SM2 encrypt error: the publicKey is null.");
         }
@@ -200,13 +206,18 @@ public class SM2Util {
      * @param content, the charset is specified by charset param
      * @param publicKey Hex text
      * @return Charset default is UTF-8, please input java.nio.charset.StandardCharsets.xxx if necessary
+     * @throws IllegalArgumentException if content is null, or if content is empty
+     *         ("plaintext must not be empty")
      */
     public static byte[] encryptToBytes(String content, String publicKey, Charset charset) {
-        if(content == null || content.isEmpty() || content.trim().isEmpty()) {
-            throw new RuntimeException("SM2 encrypt error: the content is null.");
+        if(content == null) {
+            throw new IllegalArgumentException("SM2 encrypt error: the content is null.");
+        }
+        if(content.isEmpty()) {
+            throw new IllegalArgumentException("plaintext must not be empty");
         }
         if(publicKey == null || publicKey.isEmpty() || publicKey.trim().isEmpty()) {
-            throw new RuntimeException("SM2 encrypt error: the publicKey is null.");
+            throw new IllegalArgumentException("SM2 encrypt error: the publicKey is null.");
         }
         if(charset == null) {
             charset = StandardCharsets.UTF_8;
@@ -398,17 +409,18 @@ public class SM2Util {
      */
     public static byte[] sign(byte[] content, byte[] privateKey, byte[] userId) {
         if(content == null) {
-            throw new RuntimeException("SM2 sign error: the content is null.");
+            throw new IllegalArgumentException("SM2 sign error: the content is null.");
         }
         if(privateKey == null) {
-            throw new RuntimeException("SM2 sign error: the privateKey is null.");
+            throw new IllegalArgumentException("SM2 sign error: the privateKey is null.");
         }
         SM2Signer sm2Signer = getSM2Signer(true, privateKey, userId);
+        // An empty message is a legitimate signing input (SM3 of "") and is deliberately not rejected.
         sm2Signer.update(content, 0, content.length);
         try {
             return sm2Signer.generateSignature();
-        } catch (Exception e) {
-            throw new RuntimeException("SM2 sign error:" + e.getMessage(), e);
+        } catch (CryptoException e) {
+            throw new IllegalStateException("SM2 sign error:" + e.getMessage(), e);
         }
     }
 
@@ -425,8 +437,8 @@ public class SM2Util {
      * @return
      */
     public static byte[] sign(String content, String privateKey, String userId, Charset charset) {
-        if(content == null || content.isEmpty()) {
-            throw new RuntimeException("SM2 sign error: the content is null.");
+        if(content == null) {
+            throw new IllegalArgumentException("SM2 sign error: the content is null.");
         }
         byte[] privateKeyBytes = SM2KeyUtil.convertStringToBytes(privateKey);
         byte[] userIdBytes = (userId == null || userId.isEmpty()) ? DEFAULT_USER_ID_BYTES : userId.getBytes(StandardCharsets.UTF_8);
@@ -490,29 +502,30 @@ public class SM2Util {
      */
     public static boolean verify(byte[] content, byte[] publicKeyBytes, byte[] signature, byte[] userId) {
         if(content == null) {
-            throw new RuntimeException("SM2 verify error: the content is null.");
+            throw new IllegalArgumentException("SM2 verify error: the content is null.");
         }
         if(publicKeyBytes == null) {
-            throw new RuntimeException("SM2 verify error: the publicKeyBytes is null.");
+            throw new IllegalArgumentException("SM2 verify error: the publicKeyBytes is null.");
         }
         if(signature == null) {
-            throw new RuntimeException("SM2 verify error: the signature is null.");
+            throw new IllegalArgumentException("SM2 verify error: the signature is null.");
         }
         SM2Signer sm2Signer = getSM2Signer(false, publicKeyBytes, userId);
+        // An empty message is a legitimate verification input and is deliberately not rejected.
         sm2Signer.update(content, 0, content.length);
         
         return sm2Signer.verifySignature(signature);
     }
     
     public static boolean verify(String content, String publicKey, String signature, Charset charset) {
-        if(content == null || content.isEmpty()) {
-            throw new RuntimeException("SM2 verify error: the content is null.");
+        if(content == null) {
+            throw new IllegalArgumentException("SM2 verify error: the content is null.");
         }
         if(publicKey == null || publicKey.isEmpty()) {
-            throw new RuntimeException("SM2 verify error: the publicKey is null.");
+            throw new IllegalArgumentException("SM2 verify error: the publicKey is null.");
         }
         if(signature == null || signature.isEmpty()) {
-            throw new RuntimeException("SM2 verify error: the signature is null.");
+            throw new IllegalArgumentException("SM2 verify error: the signature is null.");
         }
         byte[] publicKeyBytes = SM2KeyUtil.convertStringToBytes(publicKey);
         byte[] signatureBytes = SM2KeyUtil.convertStringToBytes(signature);
@@ -537,14 +550,14 @@ public class SM2Util {
      * @return
      */
     public static boolean verify(String content, String publicKey, String signature, String userId) {
-        if(content == null || content.isEmpty()) {
-            throw new RuntimeException("SM2 verify error: the content is null.");
+        if(content == null) {
+            throw new IllegalArgumentException("SM2 verify error: the content is null.");
         }
         if(publicKey == null || publicKey.isEmpty()) {
-            throw new RuntimeException("SM2 verify error: the publicKey is null.");
+            throw new IllegalArgumentException("SM2 verify error: the publicKey is null.");
         }
         if(signature == null || signature.isEmpty()) {
-            throw new RuntimeException("SM2 verify error: the signature is null.");
+            throw new IllegalArgumentException("SM2 verify error: the signature is null.");
         }
         byte[] publicKeyBytes = SM2KeyUtil.convertStringToBytes(publicKey);
         byte[] signatureBytes = SM2KeyUtil.convertStringToBytes(signature);

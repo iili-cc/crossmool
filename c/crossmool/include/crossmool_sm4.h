@@ -68,6 +68,27 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_hex(
 );
 
 /**
+ * SM4 GCM 模式加密（使用调用方指定的 IV，返回 HEX 字符串）
+ * 输出格式：Hex(IV[12字节] + 密文 + Tag[16字节])
+ * @param key 密钥（16 字节）
+ * @param iv 调用方指定的 IV（12 字节）
+ * @param plaintext 明文数据
+ * @param plaintext_len 明文长度
+ * @param ciphertext_hex 输出参数，存储 HEX 编码的 IV+密文+Tag
+ * @return 成功返回 0，失败返回负数错误码
+ * @note 调用者需调用 free() 释放 ciphertext_hex 内存。
+ *       该接口用于跨语言互通测试等需要固定 IV 复现密文的场景；
+ *       常规业务请使用 crossmool_sm4_encrypt_gcm_hex() 由库内部生成随机 IV。
+ */
+CROSSMOOL_API int crossmool_sm4_encrypt_gcm_hex_iv(
+    const unsigned char* key,
+    const unsigned char* iv,
+    const unsigned char* plaintext,
+    size_t plaintext_len,
+    char** ciphertext_hex
+);
+
+/**
  * SM4 GCM 模式加密（返回 Base64 字符串）
  * 输出格式：Base64(IV[12字节] + 密文 + Tag[16字节])
  * @param key 密钥（16 字节）

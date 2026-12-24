@@ -215,19 +215,27 @@ public class SM2KeyUtil {
     }
 
     /**
-     * Require that a DER AlgorithmIdentifier identifies the SM2 curve.
+     * Require that a DER AlgorithmIdentifier identifies the SM2 curve by its named-curve OID.
      *
-     * <p>The curve may be referenced by its named-curve OID (the usual form, and the only form
-     * accepted from other languages) or spelled out as explicit EC parameters - BouncyCastle
-     * itself emits the explicit form when a subjectPublicKeyInfo is built from in-memory domain
-     * parameters, so that encoding has to stay supported. Either way the curve must be proven to
-     * be SM2: a key generated on prime256v1 / secp256r1, secp384r1, ... would otherwise be
-     * silently accepted and afterwards used with SM2 domain parameters.
+     * <p>1.5.0 hardening: the curve must be proven to be SM2 by the named-curve OID
+     * {@link SM2Constant#CURVE_OID_SM2}; anything else is rejected. A key generated on
+     * prime256v1 / secp256r1, secp384r1, ... would otherwise be silently accepted and
+     * afterwards used with SM2 domain parameters.
+     *
+     * <p>Keys carrying <em>explicit</em> curve parameters (no OID) are rejected by default,
+     * because their curve identity cannot be established from the encoding alone. BouncyCastle
+     * itself emits that form when a SubjectPublicKeyInfo / PrivateKeyInfo is built from
+     * in-memory domain parameters, so an explicit opt-in overload is available: callers that
+     * know the key was produced from the SM2 domain parameters may pass
+     * {@code allowExplicitParams = true}; the explicit parameters are then still required to be
+     * exactly the SM2 domain.
      *
      * @param algorithmIdentifier the algorithm field of an X.509 SubjectPublicKeyInfo / PKCS#8 PrivateKeyInfo
      * @param keyKind human readable key kind used in the exception message
+     * @param allowExplicitParams true to accept explicit EC parameters that exactly match the SM2 domain
      */
-    private static void requireSm2Curve(AlgorithmIdentifier algorithmIdentifier, String keyKind) {
+    private static void requireSm2Curve(AlgorithmIdentifier algorithmIdentifier, String keyKind,
+            boolean allowExplicitParams) {
         if (algorithmIdentifier == null) {
             throw new IllegalArgumentException("Invalid " + keyKind + " DER: missing algorithm identifier");
         }
@@ -239,17 +247,27 @@ public class SM2KeyUtil {
         ASN1Encodable parameters = algorithmIdentifier.getParameters();
         if (parameters instanceof ASN1ObjectIdentifier) {
             String curveOid = ((ASN1ObjectIdentifier) parameters).getId();
-            if (!SM2Constant.CURVE_OID_SM2.equals(curveOid)) {
+            if (!SM2Constant.CURVE_OID_SM2_ASN1.equals(parameters)) {
                 throw new IllegalArgumentException("Unsupported EC curve in " + keyKind + " DER: expected SM2 OID "
                         + SM2Constant.CURVE_OID_SM2 + " but found " + curveOid);
             }
             return;
         }
+        if (parameters == null) {
+            throw new IllegalArgumentException("Unsupported EC curve in " + keyKind + " DER: the key has no curve "
+                    + "parameters, the SM2 named-curve OID " + SM2Constant.CURVE_OID_SM2 + " is required");
+        }
+        if (!allowExplicitParams) {
+            throw new IllegalArgumentException("Unsupported EC curve in " + keyKind + " DER: the key uses explicit "
+                    + "curve parameters instead of the SM2 named-curve OID " + SM2Constant.CURVE_OID_SM2
+                    + "; encode the key with the named curve, or use the allowExplicitParams=true overload only "
+                    + "after verifying out of band that the parameters are the SM2 domain");
+        }
         if (parameters instanceof ASN1Sequence && isSm2Domain(X9ECParameters.getInstance(parameters))) {
             return;
         }
-        throw new IllegalArgumentException("Unsupported EC curve in " + keyKind + " DER: the curve is neither the SM2 "
-                + "named-curve OID " + SM2Constant.CURVE_OID_SM2 + " nor the SM2 domain parameters");
+        throw new IllegalArgumentException("Unsupported EC curve in " + keyKind + " DER: the explicit parameters are "
+                + "not the SM2 domain and the SM2 named-curve OID " + SM2Constant.CURVE_OID_SM2 + " is required");
     }
 
     /**
@@ -277,13 +295,35 @@ public class SM2KeyUtil {
     /**
      * @param publicKeyBytes, X.509 DER or raw SEC1 encoded
      * @return
+     * @throws IllegalArgumentException if the key is not on the SM2 named curve
      */
     public static PublicKey convertX509BytesToPublicKey(byte[] publicKeyBytes) {
+        return convertX509BytesToPublicKey(publicKeyBytes, false);
+    }
+
+    /**
+     * Same as {@link #convertX509BytesToPublicKey(byte[])}, with an explicit choice about keys
+     * that carry explicit EC parameters instead of the SM2 named-curve OID.
+     *
+     * <p>WARNING: {@code allowExplicitParams = true} weakens a security check. It is only for
+     * keys that are known out of band to have been produced from the SM2 domain parameters
+     * (for example DER emitted by BouncyCastle from in-memory EC parameters). The explicit
+     * parameters are still compared field by field against the SM2 domain, but no
+     * interoperable curve identifier is present in the encoding, so a caller that cannot
+     * prove the provenance of the key should keep the default ({@code false}) and re-encode
+     * the key with the SM2 named-curve OID instead.
+     *
+     * @param publicKeyBytes X.509 SubjectPublicKeyInfo DER
+     * @param allowExplicitParams true to accept explicit EC parameters that exactly match the SM2 domain
+     * @return the JCA public key
+     */
+    public static PublicKey convertX509BytesToPublicKey(byte[] publicKeyBytes, boolean allowExplicitParams) {
         if (publicKeyBytes == null || publicKeyBytes.length == 0) {
             throw new IllegalArgumentException("SM2 public key must not be null or empty");
         }
         // Validate the curve before creating the key: the KeyFactory accepts any named EC curve.
-        requireSm2Curve(SubjectPublicKeyInfo.getInstance(publicKeyBytes).getAlgorithm(), "SM2 public key");
+        requireSm2Curve(SubjectPublicKeyInfo.getInstance(publicKeyBytes).getAlgorithm(), "SM2 public key",
+                allowExplicitParams);
         // Create the public key from X.509 format
         X509EncodedKeySpec keySpec = new X509EncodedKeySpec(publicKeyBytes);
         KeyFactory keyFactory = getKeyFactory();
@@ -299,8 +339,23 @@ public class SM2KeyUtil {
      * Format-normalization entry for public keys: accepts canonical raw SEC1
      * (65B 0x04||X||Y, 33B compressed, 64B X||Y) and X.509 SubjectPublicKeyInfo DER,
      * and always returns the canonical raw 65-byte uncompressed form.
+     *
+     * <p>DER keys must carry the SM2 named-curve OID; keys with explicit curve parameters
+     * are rejected. See {@link #normalizePublicKeyBytes(byte[], boolean)} to opt in.
      */
     public static byte[] normalizePublicKeyBytes(byte[] publicKeyBytes) {
+        return normalizePublicKeyBytes(publicKeyBytes, false);
+    }
+
+    /**
+     * Same as {@link #normalizePublicKeyBytes(byte[])}, with the explicit-parameter policy
+     * described in {@link #convertX509BytesToPublicKey(byte[], boolean)}.
+     *
+     * @param publicKeyBytes raw SEC1 or X.509 SubjectPublicKeyInfo DER
+     * @param allowExplicitParams true to accept explicit EC parameters that exactly match the SM2 domain
+     * @return canonical raw 65-byte uncompressed point
+     */
+    public static byte[] normalizePublicKeyBytes(byte[] publicKeyBytes, boolean allowExplicitParams) {
         if (publicKeyBytes == null || publicKeyBytes.length == 0) {
             throw new IllegalArgumentException("SM2 public key must not be null or empty");
         }
@@ -310,7 +365,7 @@ public class SM2KeyUtil {
         if (publicKeyBytes[0] != 0x30) {
             throw new IllegalArgumentException("Unrecognized SM2 public key format (expected raw 65/64/33 bytes or X.509 DER)");
         }
-        return publicKeyToRawBytes(convertX509BytesToECPublicKeyParameters(publicKeyBytes));
+        return publicKeyToRawBytes(convertX509BytesToECPublicKeyParameters(publicKeyBytes, allowExplicitParams));
     }
 
     /**
@@ -318,7 +373,19 @@ public class SM2KeyUtil {
      * All SM2 public-key operations must go through this entry point.
      */
     public static ECPublicKeyParameters parsePublicKeyParameters(byte[] publicKeyBytes) {
-        return convertRawBytesToECPublicKeyParameters(normalizePublicKeyBytes(publicKeyBytes));
+        return parsePublicKeyParameters(publicKeyBytes, false);
+    }
+
+    /**
+     * Same as {@link #parsePublicKeyParameters(byte[])}, with the explicit-parameter policy
+     * described in {@link #convertX509BytesToPublicKey(byte[], boolean)}.
+     *
+     * @param publicKeyBytes raw SEC1 or X.509 SubjectPublicKeyInfo DER
+     * @param allowExplicitParams true to accept explicit EC parameters that exactly match the SM2 domain
+     * @return SM2 public key parameters
+     */
+    public static ECPublicKeyParameters parsePublicKeyParameters(byte[] publicKeyBytes, boolean allowExplicitParams) {
+        return convertRawBytesToECPublicKeyParameters(normalizePublicKeyBytes(publicKeyBytes, allowExplicitParams));
     }
 
     /**
@@ -331,8 +398,23 @@ public class SM2KeyUtil {
     /**
      * Format-normalization entry for private keys: accepts raw 32-byte scalar and
      * PKCS#8 PrivateKeyInfo DER, and always returns the canonical raw 32-byte scalar.
+     *
+     * <p>DER keys must carry the SM2 named-curve OID; keys with explicit curve parameters
+     * are rejected. See {@link #normalizePrivateKeyBytes(byte[], boolean)} to opt in.
      */
     public static byte[] normalizePrivateKeyBytes(byte[] privateKeyBytes) {
+        return normalizePrivateKeyBytes(privateKeyBytes, false);
+    }
+
+    /**
+     * Same as {@link #normalizePrivateKeyBytes(byte[])}, with the explicit-parameter policy
+     * described in {@link #convertX509BytesToPublicKey(byte[], boolean)}.
+     *
+     * @param privateKeyBytes raw 32-byte scalar or PKCS#8 PrivateKeyInfo DER
+     * @param allowExplicitParams true to accept explicit EC parameters that exactly match the SM2 domain
+     * @return canonical raw 32-byte scalar
+     */
+    public static byte[] normalizePrivateKeyBytes(byte[] privateKeyBytes, boolean allowExplicitParams) {
         if (privateKeyBytes == null || privateKeyBytes.length == 0) {
             throw new IllegalArgumentException("SM2 private key must not be null or empty");
         }
@@ -342,7 +424,7 @@ public class SM2KeyUtil {
         if (privateKeyBytes[0] != 0x30) {
             throw new IllegalArgumentException("Unrecognized SM2 private key format (expected raw 32 bytes or PKCS#8 DER)");
         }
-        return privateKeyToRawBytes(convertPKCS8BytesToECPrivateKeyParameters(privateKeyBytes));
+        return privateKeyToRawBytes(convertPKCS8BytesToECPrivateKeyParameters(privateKeyBytes, allowExplicitParams));
     }
 
     /**
@@ -350,7 +432,19 @@ public class SM2KeyUtil {
      * All SM2 private-key operations must go through this entry point.
      */
     public static ECPrivateKeyParameters parsePrivateKeyParameters(byte[] privateKeyBytes) {
-        return convertRawBytesToECPrivateKeyParameters(normalizePrivateKeyBytes(privateKeyBytes));
+        return parsePrivateKeyParameters(privateKeyBytes, false);
+    }
+
+    /**
+     * Same as {@link #parsePrivateKeyParameters(byte[])}, with the explicit-parameter policy
+     * described in {@link #convertX509BytesToPublicKey(byte[], boolean)}.
+     *
+     * @param privateKeyBytes raw 32-byte scalar or PKCS#8 PrivateKeyInfo DER
+     * @param allowExplicitParams true to accept explicit EC parameters that exactly match the SM2 domain
+     * @return SM2 private key parameters
+     */
+    public static ECPrivateKeyParameters parsePrivateKeyParameters(byte[] privateKeyBytes, boolean allowExplicitParams) {
+        return convertRawBytesToECPrivateKeyParameters(normalizePrivateKeyBytes(privateKeyBytes, allowExplicitParams));
     }
 
     /**
@@ -365,6 +459,19 @@ public class SM2KeyUtil {
      * using the fixed SM2 domain parameters.
      */
     public static ECPublicKeyParameters convertX509BytesToECPublicKeyParameters(byte[] publicKeyBytes) {
+        return convertX509BytesToECPublicKeyParameters(publicKeyBytes, false);
+    }
+
+    /**
+     * Same as {@link #convertX509BytesToECPublicKeyParameters(byte[])}, with the
+     * explicit-parameter policy described in {@link #convertX509BytesToPublicKey(byte[], boolean)}.
+     *
+     * @param publicKeyBytes raw SEC1 or X.509 SubjectPublicKeyInfo DER
+     * @param allowExplicitParams true to accept explicit EC parameters that exactly match the SM2 domain
+     * @return SM2 public key parameters
+     */
+    public static ECPublicKeyParameters convertX509BytesToECPublicKeyParameters(byte[] publicKeyBytes,
+            boolean allowExplicitParams) {
         if (publicKeyBytes == null || publicKeyBytes.length == 0) {
             throw new IllegalArgumentException("SM2 public key must not be null or empty");
         }
@@ -374,7 +481,7 @@ public class SM2KeyUtil {
         if (publicKeyBytes[0] != 0x30) {
             throw new IllegalArgumentException("Unrecognized SM2 public key format (expected X.509 DER 0x30 or raw SEC1 0x04)");
         }
-        PublicKey publicKey = convertX509BytesToPublicKey(publicKeyBytes);
+        PublicKey publicKey = convertX509BytesToPublicKey(publicKeyBytes, allowExplicitParams);
         if (!(publicKey instanceof ECPublicKey)) {
             throw new IllegalArgumentException("Invalid SM2 public key: DER key is not an EC public key");
         }
@@ -407,13 +514,27 @@ public class SM2KeyUtil {
     /**
      * @param privateKeyBytes, PKCS#8 DER or raw 32-byte scalar encoded
      * @return
+     * @throws IllegalArgumentException if the key is not on the SM2 named curve
      */
     public static PrivateKey convertPKCS8BytesToPrivateKey(byte[] privateKeyBytes) {
+        return convertPKCS8BytesToPrivateKey(privateKeyBytes, false);
+    }
+
+    /**
+     * Same as {@link #convertPKCS8BytesToPrivateKey(byte[])}, with the explicit-parameter
+     * policy described in {@link #convertX509BytesToPublicKey(byte[], boolean)}.
+     *
+     * @param privateKeyBytes PKCS#8 PrivateKeyInfo DER
+     * @param allowExplicitParams true to accept explicit EC parameters that exactly match the SM2 domain
+     * @return the JCA private key
+     */
+    public static PrivateKey convertPKCS8BytesToPrivateKey(byte[] privateKeyBytes, boolean allowExplicitParams) {
         if (privateKeyBytes == null || privateKeyBytes.length == 0) {
             throw new IllegalArgumentException("SM2 private key must not be null or empty");
         }
         // Validate the curve before creating the key: the KeyFactory accepts any named EC curve.
-        requireSm2Curve(PrivateKeyInfo.getInstance(privateKeyBytes).getPrivateKeyAlgorithm(), "SM2 private key");
+        requireSm2Curve(PrivateKeyInfo.getInstance(privateKeyBytes).getPrivateKeyAlgorithm(), "SM2 private key",
+                allowExplicitParams);
         // Create the private key from PKCS#8 format
         PKCS8EncodedKeySpec keySpec = new PKCS8EncodedKeySpec(privateKeyBytes);
         KeyFactory keyFactory = getKeyFactory();
@@ -430,6 +551,19 @@ public class SM2KeyUtil {
      * using the fixed SM2 domain parameters.
      */
     public static ECPrivateKeyParameters convertPKCS8BytesToECPrivateKeyParameters(byte[] privateKeyBytes) {
+        return convertPKCS8BytesToECPrivateKeyParameters(privateKeyBytes, false);
+    }
+
+    /**
+     * Same as {@link #convertPKCS8BytesToECPrivateKeyParameters(byte[])}, with the
+     * explicit-parameter policy described in {@link #convertX509BytesToPublicKey(byte[], boolean)}.
+     *
+     * @param privateKeyBytes raw 32-byte scalar or PKCS#8 PrivateKeyInfo DER
+     * @param allowExplicitParams true to accept explicit EC parameters that exactly match the SM2 domain
+     * @return SM2 private key parameters
+     */
+    public static ECPrivateKeyParameters convertPKCS8BytesToECPrivateKeyParameters(byte[] privateKeyBytes,
+            boolean allowExplicitParams) {
         if (privateKeyBytes == null || privateKeyBytes.length == 0) {
             throw new IllegalArgumentException("SM2 private key must not be null or empty");
         }
@@ -439,7 +573,7 @@ public class SM2KeyUtil {
         if (privateKeyBytes[0] != 0x30) {
             throw new IllegalArgumentException("Unrecognized SM2 private key format (expected PKCS#8 DER 0x30 or raw 32-byte scalar)");
         }
-        PrivateKey privateKey = convertPKCS8BytesToPrivateKey(privateKeyBytes);
+        PrivateKey privateKey = convertPKCS8BytesToPrivateKey(privateKeyBytes, allowExplicitParams);
         ECPrivateKey ecPrivateKey = (ECPrivateKey) privateKey;
         BigInteger d = ecPrivateKey.getD();
         BigInteger n = getECDomainParameters().getN();

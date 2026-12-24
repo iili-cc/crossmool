@@ -136,10 +136,15 @@ int crossmool_sm3_hmac(const unsigned char* data, size_t data_len,
     }
     
     SM3_HMAC_CTX ctx;
+    memset(&ctx, 0, sizeof(ctx));
     sm3_hmac_init(&ctx, key, key_len);
     sm3_hmac_update(&ctx, data, data_len);
     sm3_hmac_finish(&ctx, hmac);
-    
+
+    /* The HMAC context holds the padded key block (and therefore the key
+     * material) until it is wiped; do not leave it on the stack. */
+    crossmool_secure_zero(&ctx, sizeof(ctx));
+
     return CROSSMOOL_SUCCESS;
 }
 
@@ -167,6 +172,7 @@ int crossmool_sm3_hmac_hex(const unsigned char* data, size_t data_len, const cha
     
     unsigned char hmac[SM3_DIGEST_SIZE];
     ret = crossmool_sm3_hmac(data, data_len, key, key_len, hmac);
+    crossmool_secure_zero(key, key_len);
     free(key);
     
     if (ret != CROSSMOOL_SUCCESS) {
@@ -221,12 +227,14 @@ int crossmool_sm3_hmac_str(const char* data_str, const char* data_charset,
     
     ret = crossmool_string_to_bytes(data_str, data_charset, &data, &data_len);
     if (ret != CROSSMOOL_SUCCESS) {
+        crossmool_secure_zero(key, key_len);
         free(key);
         return ret;
     }
     
     unsigned char hmac[SM3_DIGEST_SIZE];
     ret = crossmool_sm3_hmac(data, data_len, key, key_len, hmac);
+    crossmool_secure_zero(key, key_len);
     free(key);
     free(data);
     
@@ -283,6 +291,19 @@ int crossmool_sm3_generate_hmac_key(size_t key_length, unsigned char** key) {
 
     *key = buf;
     return CROSSMOOL_SUCCESS;
+}
+
+int crossmool_sm3_generate_hmac_key_hex(size_t key_length, char** key_hex)
+{
+    if (key_hex == NULL) return CROSSMOOL_ERR_INVALID_PARAM;
+
+    unsigned char* raw = NULL;
+    int ret = crossmool_sm3_generate_hmac_key(key_length, &raw);
+    if (ret != CROSSMOOL_SUCCESS) return ret;
+
+    ret = crossmool_hex_encode(raw, key_length, key_hex);
+    free(raw);
+    return ret;
 }
 
 /**

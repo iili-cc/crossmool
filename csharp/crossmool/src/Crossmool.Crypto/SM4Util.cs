@@ -110,30 +110,23 @@ namespace Crossmool.Crypto
         /// </summary>
         public static byte[] DecryptGcm(byte[] key, string ciphertextEncoded)
         {
+            return DecryptGcm(key, ciphertextEncoded, TextFormat.Auto);
+        }
+
+        /// <summary>
+        /// SM4 GCM 解密（显式指定密文编码）。
+        /// <paramref name="ciphertextFormat"/> 为 <see cref="TextFormat.Auto"/> 时按 GCM 记录结构
+        /// （至少 12 字节 IV + 16 字节 Tag）先判定，再以可解码性兜底；显式指定 Hex/Base64 时
+        /// 不做启发式，编码不符直接抛 <see cref="FormatException"/>。
+        /// </summary>
+        public static byte[] DecryptGcm(byte[] key, string ciphertextEncoded, TextFormat ciphertextFormat)
+        {
             if (key == null) throw new ArgumentNullException(nameof(key));
             if (key.Length != 16) throw new ArgumentException("SM4 key must be 16 bytes (128-bit)", nameof(key));
             if (string.IsNullOrEmpty(ciphertextEncoded)) throw new ArgumentNullException(nameof(ciphertextEncoded));
 
-            var data = EncodingUtils.ParseBase64OrHex(ciphertextEncoded);
-            if (data.Length < GcmIvSize + GcmTagSize)
-                throw new ArgumentException("Invalid GCM ciphertext: too short");
-
-            var iv = new byte[GcmIvSize];
-            var cipherText = new byte[data.Length - GcmIvSize];
-            Buffer.BlockCopy(data, 0, iv, 0, GcmIvSize);
-            Buffer.BlockCopy(data, GcmIvSize, cipherText, 0, cipherText.Length);
-
-            var cipher = new GcmBlockCipher(new SM4Engine());
-            var parameters = new AeadParameters(new KeyParameter(key), GcmTagSizeBits, iv);
-            cipher.Init(false, parameters);
-
-            var output = new byte[cipher.GetOutputSize(cipherText.Length)];
-            int len = cipher.ProcessBytes(cipherText, 0, cipherText.Length, output, 0);
-            len += cipher.DoFinal(output, len);
-
-            var result = new byte[len];
-            Buffer.BlockCopy(output, 0, result, 0, len);
-            return result;
+            var data = EncodingUtils.DecodeCiphertext(ciphertextEncoded, ciphertextFormat, IsWellFormedGcmRecord);
+            return DecryptGcmBytes(key, data);
         }
 
         /// <summary>
@@ -145,7 +138,20 @@ namespace Crossmool.Crypto
             if (key.Length != 16) throw new ArgumentException("SM4 key must be 16 bytes (128-bit)", nameof(key));
             if (string.IsNullOrEmpty(ciphertextHex)) throw new ArgumentNullException(nameof(ciphertextHex));
 
-            var data = EncodingUtils.FromHex(ciphertextHex);
+            var data = EncodingUtils.DecodeCiphertext(ciphertextHex, TextFormat.Hex);
+            return DecryptGcmBytes(key, data);
+        }
+
+        /// <summary>
+        /// GCM 线格式结构检查：IV(12) + 密文 + Tag(16)。
+        /// </summary>
+        private static bool IsWellFormedGcmRecord(byte[] data)
+        {
+            return data.Length >= GcmIvSize + GcmTagSize;
+        }
+
+        private static byte[] DecryptGcmBytes(byte[] key, byte[] data)
+        {
             if (data.Length < GcmIvSize + GcmTagSize)
                 throw new ArgumentException("Invalid GCM ciphertext: too short");
 
@@ -181,6 +187,15 @@ namespace Crossmool.Crypto
         public static string DecryptGcmToString(byte[] key, string ciphertextEncoded)
         {
             return EncodingUtils.Utf8GetString(DecryptGcm(key, ciphertextEncoded));
+        }
+
+        /// <summary>
+        /// SM4 GCM 解密返回字符串（显式指定密文编码），语义同
+        /// <see cref="DecryptGcm(byte[], string, TextFormat)"/>。
+        /// </summary>
+        public static string DecryptGcmToString(byte[] key, string ciphertextEncoded, TextFormat ciphertextFormat)
+        {
+            return EncodingUtils.Utf8GetString(DecryptGcm(key, ciphertextEncoded, ciphertextFormat));
         }
     }
 }

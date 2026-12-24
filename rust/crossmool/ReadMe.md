@@ -44,6 +44,28 @@ HMAC-SM3输出原始32字节
 2.GCM-IV为12字节；
 3.
 
+#### 1.5.0 变更（Rust）
+
+1. `sm2::encrypt_with_public_pem*` 系列与 `sm2::encrypt_sign*` 系列拒绝空明文，统一返回
+   `Err("plaintext must not be empty".to_string())`；空消息签名（签名/验签）保持原有行为不变。
+2. `sm2::encrypt_sign` / `sm2::verify_decrypt` 的签名改为 **DER 编码的十六进制串**，与 Java/Python/Go/C#/JS 等实现一致；
+   同时修正签名对象为“密文的小写十六进制文本”（此前错误地对明文签名，导致与其他语言无法互通）。
+3. 新增原始密钥（裸十六进制/裸字节）入口，便于跨语言互操作与不落盘 PEM 的场景：
+   `encrypt_with_raw_public_key`、`encrypt_with_raw_public_key_hex`、
+   `decrypt_with_raw_private_key`、`decrypt_with_raw_private_key_hex`、
+   `sign_bytes_der`、`verify_bytes_der`、`encrypt_sign_with_raw_keys`、`verify_decrypt_with_raw_keys`。
+4. 新增 DER 签名编解码工具：`raw_signature_to_der`、`der_signature_to_raw`（畸形输入返回 `Err`，不 panic）。
+5. 移除未使用的 `hmac = "0.12"` 直接依赖（HMAC-SM3 由库内实现，未受影响）。
+6. 库内无 `println!`/`dbg!` 输出；`SerialKeyPair` 的 `Debug` 只输出 `<redacted>`，私钥不会进入日志或 panic 信息。
+
+#### 1.5.0 互操作探针
+
+```bash
+cd testcase/interop-150/probe_rust
+cargo run --bin probe -- ref_rust.json      # 生成 Rust 参考向量
+cargo run --bin probe -- verify ref_rust.json   # 自校验，退出码 0 表示通过
+```
+
 #### 参与贡献
 just accepts issues & suggestions. (It means does not accept CODE right now, because It will change the LICENSE in the future.)
 

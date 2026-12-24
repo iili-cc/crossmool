@@ -1,5 +1,7 @@
 import hmac
 from os import urandom
+from typing import Optional
+
 from crossmool.encoding import (
     bytes_to_hex, hex_to_bytes, bytes_to_base64, base64_to_bytes,
     is_hex_string, is_base64_string
@@ -105,14 +107,22 @@ class SM4Util:
         return hex_to_bytes(hex_key)
 
     @staticmethod
-    def encrypt_gcm(key: bytes, plaintext: bytes, aad: bytes = b'', to_base64: bool = False) -> str:
+    def encrypt_gcm(key: bytes, plaintext: bytes, aad: bytes = b'',
+                    to_base64: bool = False, iv: Optional[bytes] = None) -> str:
         """
         SM4 GCM encrypt; returns Hex(IV[12] + ciphertext + Tag[16]) or Base64.
+
+        `iv` is optional and exists for known-answer tests and interoperable
+        fixtures. Production callers must omit it: reusing an IV with the same
+        key destroys GCM confidentiality and authenticity.
         """
         if len(key) != 16:
             raise ValueError('SM4 key must be 16 bytes')
 
-        iv = urandom(GCM_IV_SIZE)
+        if iv is None:
+            iv = urandom(GCM_IV_SIZE)
+        elif len(iv) != GCM_IV_SIZE:
+            raise ValueError('SM4 GCM IV must be 12 bytes')
         j0 = iv + b'\x00\x00\x00\x01'
         h = _sm4_ecb_encrypt_block(key, b'\x00' * 16)
         ciphertext = _sm4_ctr_encrypt(key, _inc32(j0), plaintext)
@@ -153,8 +163,9 @@ class SM4Util:
         return _sm4_ctr_encrypt(key, _inc32(j0), ciphertext)
 
     @staticmethod
-    def encrypt_gcm_hex(key: bytes, plaintext: bytes, aad: bytes = b'') -> str:
-        return SM4Util.encrypt_gcm(key, plaintext, aad, to_base64=False)
+    def encrypt_gcm_hex(key: bytes, plaintext: bytes, aad: bytes = b'',
+                        iv: Optional[bytes] = None) -> str:
+        return SM4Util.encrypt_gcm(key, plaintext, aad, to_base64=False, iv=iv)
 
     @staticmethod
     def decrypt_gcm_from_hex(key: bytes, hex_str: str, aad: bytes = b'') -> bytes:

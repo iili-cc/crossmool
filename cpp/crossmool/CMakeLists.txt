@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(crossmool-cpp VERSION 1.4.2 LANGUAGES CXX)
+project(crossmool-cpp VERSION 1.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -64,6 +64,7 @@ add_library(crossmool
     utils/Base64Util.cpp
     utils/HexUtil.cpp
     utils/StringUtil.cpp
+    src/SecureZero.cpp
     src/SM2Util.cpp
     src/SM3Util.cpp
     src/SM4Util.cpp
@@ -82,7 +83,10 @@ if(BUILD_SHARED_LIBS AND MSVC)
 endif()
 
 if(USE_SYSTEM_GMSSL AND GMSSL_FOUND)
-    target_include_directories(crossmool PUBLIC ${GMSSL_INCLUDE_DIRS})
+    # PRIVATE on purpose (1.5.1): no public header includes a GmSSL header, so a
+    # PUBLIC include entry only leaked an absolute build-machine path into the
+    # exported target and made the installed package non-relocatable.
+    target_include_directories(crossmool PRIVATE ${GMSSL_INCLUDE_DIRS})
     target_link_libraries(crossmool PRIVATE ${GMSSL_LIBRARIES})
     target_compile_definitions(crossmool PRIVATE USE_GMSSL=1)
     message(STATUS "crossmool will be compiled with USE_GMSSL=1")
@@ -96,6 +100,8 @@ option(BUILD_TESTS "Build test executables" ON)
 if(BUILD_TESTS)
     add_executable(crossmool_test tests/test_all.cpp)
     target_link_libraries(crossmool_test PRIVATE crossmool)
+    # SecureZero.h lives with the implementation; expose it for the unit tests
+    target_include_directories(crossmool_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
     # Copy gmssl.dll next to the test executable so ctest can locate it at runtime
     set(GMSSL_DLL_PATH "${GMSSL_SIBLING_DIR}/bin/gmssl.dll")
     if(EXISTS "${GMSSL_DLL_PATH}")
@@ -105,6 +111,23 @@ if(BUILD_TESTS)
                 "$<TARGET_FILE_DIR:crossmool_test>"
             COMMENT "Copy gmssl.dll for crossmool_test")
     endif()
+endif()
+
+# Cross-language interop probe (1.5.0 deliverable: testcase/interop-150/probe_cpp.cpp)
+set(INTEROP_PROBE_DIR "${PROJECT_SOURCE_DIR}/../../testcase/interop-150")
+if(EXISTS "${INTEROP_PROBE_DIR}/probe_cpp.cpp")
+    add_executable(probe_cpp "${INTEROP_PROBE_DIR}/probe_cpp.cpp")
+    target_link_libraries(probe_cpp PRIVATE crossmool)
+    target_compile_options(probe_cpp PRIVATE /utf-8)
+    set(PROBE_GMSSL_DLL "${GMSSL_SIBLING_DIR}/bin/gmssl.dll")
+    if(EXISTS "${PROBE_GMSSL_DLL}")
+        add_custom_command(TARGET probe_cpp POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${PROBE_GMSSL_DLL}"
+                "$<TARGET_FILE_DIR:probe_cpp>"
+            COMMENT "Copy gmssl.dll for probe_cpp")
+    endif()
+    message(STATUS "Interop probe enabled: probe_cpp")
 endif()
 
 # User quick-start sample programs

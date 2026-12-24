@@ -1,6 +1,6 @@
 {
   "name": "crossmool",
-  "version": "1.4.2",
+  "version": "1.5.0",
   "description": "Crossmool SM2/SM3/SM4 utilities based on sm-crypto-v2 (Java interoperable)",
   "license": "LGPL-3.0-only",
   "author": "iili <iilicc@outlook.com>",

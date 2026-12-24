@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { sm2 } from 'sm-crypto-v2';
 import { SM2Util } from '../src/SM2Util';
 import { SM3Util } from '../src/SM3Util';
 import { SM4Util } from '../src/SM4Util';
@@ -79,8 +80,11 @@ describe('SM2 decryption integrity', () => {
     expect(() => SM2Util.decrypt(tampered, keyPair.privateKey)).toThrow(/完整性校验未通过/);
   });
 
-  test('empty plaintext decrypts, but a tampered C3 on it throws', () => {
-    const ciphertext = SM2Util.encryptToHex('', keyPair.publicKey);
+  test('legacy empty-plaintext ciphertext decrypts, but a tampered C3 throws', () => {
+    // Since 1.5.0 the library refuses to encrypt empty plaintext, so the
+    // ciphertext is built directly with the underlying primitive to keep
+    // coverage of the empty-C2 decryption path.
+    const ciphertext = '04' + sm2.doEncrypt(new Uint8Array(0), sm2PublicKeyToRawHex(keyPair.publicKey), 1);
     expect(SM2Util.decrypt(ciphertext, keyPair.privateKey)).toBe('');
     const c3Start = 2 + 128;
     const flipped = ciphertext.slice(c3Start, c3Start + 2) === 'aa' ? 'bb' : 'aa';
@@ -193,30 +197,96 @@ describe('SM4 GCM AAD', () => {
 
   test('AAD round-trip keeps the IV||CT||Tag wire format', () => {
     const plain = utf8ToBytes('payload with aad');
-    const ciphertext = SM4Util.encryptGcm(plain, key, iv, false, aad);
+    const ciphertext = SM4Util.encryptGcm(key, plain, iv, false, aad);
     expect(hexToBytes(ciphertext).length).toBe(12 + plain.length + 16);
-    expect(bytesToUtf8(SM4Util.decryptGcm(ciphertext, key, aad))).toBe('payload with aad');
-    expect(bytesToUtf8(SM4Util.decryptGcmFromHex(ciphertext, key, aad))).toBe('payload with aad');
+    expect(bytesToUtf8(SM4Util.decryptGcm(key, ciphertext, aad))).toBe('payload with aad');
+    expect(bytesToUtf8(SM4Util.decryptGcmFromHex(key, ciphertext, aad))).toBe('payload with aad');
   });
 
   test('AAD mismatch is rejected', () => {
-    const ciphertext = SM4Util.encryptGcm(utf8ToBytes('payload'), key, iv, false, aad);
-    expect(() => SM4Util.decryptGcm(ciphertext, key)).toThrow(/authentication failed/);
-    expect(() => SM4Util.decryptGcm(ciphertext, key, utf8ToBytes('tenant=acme;v=2'))).toThrow(/authentication failed/);
-    expect(() => SM4Util.decryptGcmToString(ciphertext, key, new Uint8Array(0))).toThrow(/authentication failed/);
+    const ciphertext = SM4Util.encryptGcm(key, utf8ToBytes('payload'), iv, false, aad);
+    expect(() => SM4Util.decryptGcm(key, ciphertext)).toThrow(/authentication failed/);
+    expect(() => SM4Util.decryptGcm(key, ciphertext, utf8ToBytes('tenant=acme;v=2'))).toThrow(/authentication failed/);
+    expect(() => SM4Util.decryptGcmToString(key, ciphertext, new Uint8Array(0))).toThrow(/authentication failed/);
   });
 
   test('omitted AAD is equivalent to an empty AAD', () => {
     const plain = utf8ToBytes('no aad');
-    expect(SM4Util.encryptGcm(plain, key, iv)).toBe(SM4Util.encryptGcm(plain, key, iv, false, new Uint8Array(0)));
+    expect(SM4Util.encryptGcm(key, plain, iv)).toBe(SM4Util.encryptGcm(key, plain, iv, false, new Uint8Array(0)));
   });
 
   test('AAD does not leak into the ciphertext body', () => {
     const plain = utf8ToBytes('same plaintext');
-    const withAad = SM4Util.encryptGcm(plain, key, iv, false, aad);
-    const withoutAad = SM4Util.encryptGcm(plain, key, iv);
+    const withAad = SM4Util.encryptGcm(key, plain, iv, false, aad);
+    const withoutAad = SM4Util.encryptGcm(key, plain, iv);
     // Same IV/key -> same ciphertext, different tag.
     expect(withAad.slice(0, 12 * 2 + plain.length * 2)).toBe(withoutAad.slice(0, 12 * 2 + plain.length * 2));
     expect(withAad).not.toBe(withoutAad);
+  });
+});
+
+// ────────────────── SM4 parameter order (key first, 1.5.0) ──────────────────
+
+describe('SM4 parameter order (key, plaintext)', () => {
+  const keyHex = '0123456789abcdeffedcba9876543210';
+  const iv = hexToBytes('000102030405060708090a0b');
+
+  test('key-first calls work for every GCM variant', () => {
+    const plain = utf8ToBytes('key first');
+    const asBytes = hexToBytes(keyHex);
+
+    const hex = SM4Util.encryptGcmHex(keyHex, plain, iv);
+    expect(bytesToUtf8(SM4Util.decryptGcm(keyHex, hex))).toBe('key first');
+    expect(bytesToUtf8(SM4Util.decryptGcmFromHex(keyHex, hex))).toBe('key first');
+
+    const b64 = SM4Util.encryptGcmBase64(asBytes, plain, iv);
+    expect(bytesToUtf8(SM4Util.decryptGcm(asBytes, b64))).toBe('key first');
+    expect(bytesToUtf8(SM4Util.decryptGcmFromBase64(asBytes, b64))).toBe('key first');
+
+    const str = SM4Util.encryptGcmString(keyHex, 'key first', iv);
+    expect(SM4Util.decryptGcmToString(keyHex, str)).toBe('key first');
+  });
+
+  test('explicit-IV helper is deterministic and embeds the IV in the wire format', () => {
+    const plain = utf8ToBytes('fixed iv');
+    const ct = SM4Util.encryptGcmWithIv(keyHex, plain, iv);
+    expect(ct).toBe(SM4Util.encryptGcmWithIv(keyHex, plain, iv));
+    expect(ct).toBe(SM4Util.encryptGcmHex(keyHex, plain, iv));
+    expect(ct.startsWith('000102030405060708090a0b')).toBe(true);
+    expect(bytesToUtf8(SM4Util.decryptGcm(keyHex, ct))).toBe('fixed iv');
+  });
+
+  test('reversed argument order fails on the key length instead of encrypting', () => {
+    const plain = utf8ToBytes('wrong order');
+    // Legacy (plaintext, key) order: the first argument is not a 16-byte key.
+    expect(() => (SM4Util.encryptGcmHex as any)(plain, keyHex)).toThrow(/SM4 key must be 16 bytes/);
+    expect(() => (SM4Util.encryptGcm as any)(plain, keyHex)).toThrow(/SM4 key must be 16 bytes/);
+    // A plaintext string as the first argument is rejected by key decoding.
+    expect(() => (SM4Util.encryptGcmString as any)('wrong order', keyHex)).toThrow(
+      /SM4 key must be 16 bytes|Input must be hex or base64 string/
+    );
+    expect(() => (SM4Util.decryptGcm as any)('00'.repeat(40), keyHex)).toThrow(/SM4 key must be 16 bytes/);
+    expect(() => (SM4Util.decryptGcmFromHex as any)('00'.repeat(40), keyHex)).toThrow(/SM4 key must be 16 bytes/);
+  });
+});
+
+// ────────────────── SM2 empty plaintext is rejected ──────────────────
+
+describe('SM2 empty plaintext rejection', () => {
+  const keyPair = SM2Util.generateKeyPairHex();
+
+  test('encryption APIs throw on empty plaintext', () => {
+    expect(() => SM2Util.encryptToHex('', keyPair.publicKey)).toThrow('SM2 plaintext must not be empty');
+    expect(() => SM2Util.encrypt('', keyPair.publicKey)).toThrow('SM2 plaintext must not be empty');
+    expect(() => SM2Util.encryptToBase64('', keyPair.publicKey)).toThrow('SM2 plaintext must not be empty');
+    expect(() => SM2Util.encryptToBytes(new Uint8Array(0), keyPair.publicKey)).toThrow('SM2 plaintext must not be empty');
+    expect(() => SM2Util.encryptSign('', keyPair.publicKey, keyPair.privateKey)).toThrow(
+      'SM2 plaintext must not be empty'
+    );
+  });
+
+  test('signing an empty message is still allowed', () => {
+    const sig = SM2Util.signToHex('', keyPair.privateKey);
+    expect(SM2Util.verify('', keyPair.publicKey, sig)).toBe(true);
   });
 });

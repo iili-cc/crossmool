@@ -1,12 +1,23 @@
 package cc.iili.tools.crossmool.constant;
 
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+
 public class SM2Constant {
     public static final String CURVE_NAME_SM2 = "sm2p256v1";
     /**
      * ASN.1 object identifier of the SM2 elliptic curve (sm2p256v1), as used in
      * X.509 SubjectPublicKeyInfo and PKCS#8 PrivateKeyInfo DER structures.
+     *
+     * <p>This string is the single source of truth for the SM2 curve OID: every curve
+     * check in this library compares against {@link #CURVE_OID_SM2_ASN1} (built from this
+     * string) instead of hard-coding the dotted value again.
      */
     public static final String CURVE_OID_SM2 = "1.2.156.10197.1.301";
+    /**
+     * {@link #CURVE_OID_SM2} in decoded ASN.1 form, the form compared against
+     * AlgorithmIdentifier parameters of X.509 / PKCS#8 DER keys.
+     */
+    public static final ASN1ObjectIdentifier CURVE_OID_SM2_ASN1 = new ASN1ObjectIdentifier(CURVE_OID_SM2);
     public static final String ALGORITHM = "EC";
     public static final String PROVIDER = "BC";
     

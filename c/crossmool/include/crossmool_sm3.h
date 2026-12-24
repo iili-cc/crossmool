@@ -90,6 +90,24 @@ CROSSMOOL_API int crossmool_sm3_generate_hmac_key(
 );
 
 /**
+ * 生成 HMAC-SM3 密钥并直接输出 HEX 字符串（1.5.1 新增）
+ *
+ * 与其它语言一致：其它 7 种语言的 HMAC 接口都直接使用 HEX 密钥字符串，
+ * 而 C 之前只能先生成裸字节密钥、再自己调用 crossmool_hex_encode 转换。
+ * 该函数一步完成，密钥可直接写入数据库/配置文件，也可直接传给
+ * crossmool_sm3_hmac_str / crossmool_sm3_hmac_verify。
+ *
+ * @param key_length 密钥长度（字节，至少 32，推荐 32）
+ * @param key_hex 输出参数，存储 HEX 密钥字符串（小写，长度为 2*key_length）
+ * @return 成功返回 0，失败返回负数错误码
+ * @note 调用者需调用 crossmool_free() 释放 key_hex（或 free()）
+ */
+CROSSMOOL_API int crossmool_sm3_generate_hmac_key_hex(
+    size_t key_length,
+    char** key_hex
+);
+
+/**
  * HMAC-SM3（字节数组输入，返回字节数组）
  * @param data 输入数据
  * @param data_len 数据长度

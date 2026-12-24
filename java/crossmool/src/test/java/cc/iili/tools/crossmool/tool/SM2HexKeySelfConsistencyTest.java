@@ -121,25 +121,46 @@ class SM2HexKeySelfConsistencyTest {
                 SM2KeyUtil.parsePublicKeyParameters(raw.getPublicKey())).getEncoded();
         byte[] derPriv = PrivateKeyInfoFactory.createPrivateKeyInfo(
                 SM2KeyUtil.parsePrivateKeyParameters(raw.getPrivateKey())).getEncoded();
-        String derPubHex = HexUtil.encodeHexStr(derPub);
-        String derPrivHex = HexUtil.encodeHexStr(derPriv);
-        assertTrue(derPubHex.startsWith("30"), "X.509 SubjectPublicKeyInfo DER starts with SEQUENCE");
-        assertTrue(derPrivHex.startsWith("30"), "PKCS#8 PrivateKeyInfo prefix");
+        String explicitPubHex = HexUtil.encodeHexStr(derPub);
+        String explicitPrivHex = HexUtil.encodeHexStr(derPriv);
+        assertTrue(explicitPubHex.startsWith("30"), "X.509 SubjectPublicKeyInfo DER starts with SEQUENCE");
+        assertTrue(explicitPrivHex.startsWith("30"), "PKCS#8 PrivateKeyInfo prefix");
 
-        assertArrayEquals(HexUtil.decodeHexStr(raw.getPublicKey()), SM2KeyUtil.normalizePublicKeyBytes(derPub),
+        // BouncyCastle's DER factories emit explicit EC parameters (no named-curve OID), which
+        // 1.5.0 rejects by default; this test deliberately opts in because the key material is
+        // known to come from the SM2 domain parameters above.
+        assertThrows(IllegalArgumentException.class, () -> SM2KeyUtil.normalizePublicKeyBytes(derPub),
+                "explicit-parameter DER must be rejected by default");
+        assertThrows(IllegalArgumentException.class, () -> SM2KeyUtil.normalizePrivateKeyBytes(derPriv),
+                "explicit-parameter DER must be rejected by default");
+
+        assertArrayEquals(HexUtil.decodeHexStr(raw.getPublicKey()),
+                SM2KeyUtil.normalizePublicKeyBytes(derPub, true),
                 "DER public key must normalize to the raw 65-byte point");
-        assertArrayEquals(HexUtil.decodeHexStr(raw.getPrivateKey()), SM2KeyUtil.normalizePrivateKeyBytes(derPriv),
+        assertArrayEquals(HexUtil.decodeHexStr(raw.getPrivateKey()),
+                SM2KeyUtil.normalizePrivateKeyBytes(derPriv, true),
                 "PKCS#8 private key must normalize to the raw 32-byte scalar");
 
+        // Public API entry points apply the default policy, so the explicit-parameter DER above
+        // must not reach an SM2 operation; a named-curve DER pair is used for the cross-form checks.
+        assertThrows(IllegalArgumentException.class, () -> SM2Util.signToHex(MSG, explicitPrivHex),
+                "SM2Util must refuse explicit-parameter DER by default");
+        assertThrows(IllegalArgumentException.class, () -> SM2Util.encrypt(MSG, explicitPubHex),
+                "SM2Util must refuse explicit-parameter DER by default");
+
+        SerialKeyPair der = SM2Util.generateKeyPairDerHex();
+        String derPubHex = der.getPublicKey();
+        String derPrivHex = der.getPrivateKey();
+
         // Raw private key -> DER public key, and vice versa.
-        String sigFromRawPriv = SM2Util.signToHex(MSG, raw.getPrivateKey());
+        String sigFromRawPriv = SM2Util.signToHex(MSG, der.getPrivateKey());
         assertTrue(SM2Util.verify(MSG, derPubHex, sigFromRawPriv));
         String sigFromDerPriv = SM2Util.signToHex(MSG, derPrivHex);
-        assertTrue(SM2Util.verify(MSG, raw.getPublicKey(), sigFromDerPriv));
+        assertTrue(SM2Util.verify(MSG, der.getPublicKey(), sigFromDerPriv));
 
         // Both key representations drive the same encrypt/decrypt algorithm.
-        assertEquals(MSG, SM2Util.decrypt(SM2Util.encrypt(MSG, derPubHex), raw.getPrivateKey()));
-        assertEquals(MSG, SM2Util.decrypt(SM2Util.encrypt(MSG, raw.getPublicKey()), derPrivHex));
+        assertEquals(MSG, SM2Util.decrypt(SM2Util.encrypt(MSG, derPubHex), der.getPrivateKey()));
+        assertEquals(MSG, SM2Util.decrypt(SM2Util.encrypt(MSG, der.getPublicKey()), derPrivHex));
 
         // Cross-pair must still fail.
         assertFalse(SM2Util.verify(MSG, SM2Util.generateKeyPairHex().getPublicKey(), sigFromRawPriv));

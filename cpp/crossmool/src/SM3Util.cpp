@@ -2,6 +2,7 @@
 #include "StringUtil.h"
 #include "HexUtil.h"
 #include "Base64Util.h"
+#include "SecureZero.h"
 #include <vector>
 #include <string>
 #include <random>
@@ -79,10 +80,6 @@ std::string SM3Util::digestToStr(const std::string& input, const std::string& ch
     return digestToStr(inputBytes, toBase64);
 }
 
-std::string SM3Util::digestToStr(const std::string& input) {
-    return digestToStr(input, "UTF-8", false);
-}
-
 std::vector<unsigned char> SM3Util::generateHmacKey(int keyLengthInBytes) {
     if (keyLengthInBytes < 32) {
         throw std::invalid_argument("keyLengthInBytes must be >= 32");
@@ -141,6 +138,8 @@ std::vector<unsigned char> SM3Util::hmac(const std::string& data, const std::str
     auto keyBytes = isKeyHex ?
         HexUtil::decodeHexStr(key) :
         Base64Util::decodeBase64Str(key);
+    // The decoded HMAC key is secret; wipe our copy on every exit path.
+    crossmool::ScopedZero keyGuard(keyBytes.data(), keyBytes.size());
 
     // Check if data is hex or base64
     bool isDataHex = HexUtil::isHexString(data);

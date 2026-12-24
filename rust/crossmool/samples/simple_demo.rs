@@ -1,5 +1,4 @@
 use base64::{engine::general_purpose, Engine as _};
-use hex;
 use crossmool::sm2::{generate_keypair, sign_with_private_pem, verify_with_public_pem, encrypt_with_public_pem, decrypt_with_private_pem};
 
 fn main() {

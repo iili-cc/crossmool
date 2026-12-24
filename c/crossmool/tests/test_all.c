@@ -572,7 +572,159 @@ static void test_hardening(void) {
     crossmool_sm2_keypair_free(kp);
 }
 
+/* ================================================================
+ * 1.5.0 security tests: secure zeroization and the empty-plaintext contract
+ * ================================================================ */
+static void test_security_150(void) {
+    printf("\n--- Security Tests (1.5.0) ---\n");
+
+    crossmool_sm2_keypair_t* kp = NULL;
+    TEST("sec keypair", crossmool_sm2_generate_keypair(&kp) == CROSSMOOL_SUCCESS);
+
+    /* --- crossmool_secure_zero() really clears the buffer --- */
+    unsigned char scratch[64];
+    memset(scratch, 0xA5, sizeof(scratch));
+    crossmool_secure_zero(scratch, sizeof(scratch));
+    int all_zero = 1;
+    volatile unsigned char* vprobe = scratch;
+    for (size_t i = 0; i < sizeof(scratch); i++) {
+        if (vprobe[i] != 0x00) { all_zero = 0; break; }
+    }
+    TEST("secure_zero clears buffer", all_zero);
+
+    memset(scratch, 0x5A, sizeof(scratch));
+    crossmool_secure_zero(scratch, 8);
+    TEST("secure_zero respects length", scratch[7] == 0x00 && scratch[8] == 0x5A);
+
+    crossmool_secure_zero(NULL, 0);
+    TEST("secure_zero null-safe", 1);
+
+    /* --- every encrypt entry point rejects an empty plaintext --- */
+    char* empty_ct = NULL;
+    TEST("encrypt rejects empty text",
+         crossmool_sm2_encrypt("", NULL, kp->public_key_hex, &empty_ct) == CROSSMOOL_ERR_INVALID_PARAM);
+    TEST("encrypt empty produced no ciphertext", empty_ct == NULL);
+
+    unsigned char zero_len_buf[1] = {0};
+    unsigned char* empty_bytes_ct = NULL;
+    size_t empty_bytes_ct_len = 0;
+    TEST("encrypt_bytes rejects empty",
+         crossmool_sm2_encrypt_bytes(zero_len_buf, 0, kp->public_key_hex,
+                                     &empty_bytes_ct, &empty_bytes_ct_len) == CROSSMOOL_ERR_INVALID_PARAM);
+    TEST("encrypt_bytes empty produced no output",
+         empty_bytes_ct == NULL && empty_bytes_ct_len == 0);
+
+    char* empty_hex = NULL;
+    TEST("encrypt_to_hex rejects empty",
+         crossmool_sm2_encrypt_to_hex(zero_len_buf, 0, NULL, kp->public_key_hex,
+                                      &empty_hex) == CROSSMOOL_ERR_INVALID_PARAM);
+    TEST("encrypt_to_hex empty produced no output", empty_hex == NULL);
+
+    char* empty_b64 = NULL;
+    TEST("encrypt_to_base64 rejects empty",
+         crossmool_sm2_encrypt_to_base64(zero_len_buf, 0, NULL, kp->public_key_hex,
+                                         &empty_b64) == CROSSMOOL_ERR_INVALID_PARAM);
+    TEST("encrypt_to_base64 empty produced no output", empty_b64 == NULL);
+
+    crossmool_sm2_cipher_sig_pair_t* empty_pair = NULL;
+    TEST("encrypt_sign rejects empty",
+         crossmool_sm2_encrypt_sign("", NULL, kp->public_key_hex, kp->private_key_hex,
+                                    &empty_pair) == CROSSMOOL_ERR_INVALID_PARAM);
+    TEST("encrypt_sign empty produced no pair", empty_pair == NULL);
+
+    crossmool_sm2_cipher_sig_pair_t empty_pair_obj;
+    memset(&empty_pair_obj, 0, sizeof(empty_pair_obj));
+    TEST("encrypt_sign_ex rejects empty",
+         crossmool_sm2_encrypt_sign_ex(zero_len_buf, 0, NULL, kp->public_key_hex,
+                                        kp->private_key_hex, 0,
+                                        &empty_pair_obj) == CROSSMOOL_ERR_INVALID_PARAM);
+    TEST("encrypt_sign_ex empty produced no ciphertext", empty_pair_obj.ciphertext == NULL);
+
+    /* --- signing an empty message must stay legal (GB/T 32918.2) --- */
+    char* empty_sig = NULL;
+    TEST("sign empty message still allowed",
+         crossmool_sm2_sign("", NULL, kp->private_key_hex, &empty_sig) == CROSSMOOL_SUCCESS &&
+         empty_sig != NULL);
+    TEST("empty message signature verifies",
+         empty_sig != NULL &&
+         crossmool_sm2_verify("", NULL, empty_sig, kp->public_key_hex) == 1);
+    free(empty_sig);
+
+    /* --- zeroization must not break normal encrypt / decrypt / sign --- */
+    const char* msg = "zeroization regression";
+    char* ct = NULL;
+    TEST("encrypt (non-empty) still works",
+         crossmool_sm2_encrypt(msg, NULL, kp->public_key_hex, &ct) == CROSSMOOL_SUCCESS &&
+         ct != NULL);
+
+    char* pt = NULL;
+    TEST("decrypt still works",
+         ct != NULL &&
+         crossmool_sm2_decrypt_to_string(ct, kp->private_key_hex, NULL, &pt) == CROSSMOOL_SUCCESS &&
+         pt != NULL && strcmp(pt, msg) == 0);
+
+    char* sig = NULL;
+    TEST("sign still works",
+         crossmool_sm2_sign(msg, NULL, kp->private_key_hex, &sig) == CROSSMOOL_SUCCESS &&
+         sig != NULL);
+    TEST("verify still works",
+         sig != NULL && crossmool_sm2_verify(msg, NULL, sig, kp->public_key_hex) == 1);
+    free(ct); free(pt); free(sig);
+
+    /* --- a private scalar buffer is unrecoverable after the wipe --- */
+    unsigned char* priv_raw = NULL;
+    size_t priv_raw_len = 0;
+    int priv_ok = (crossmool_hex_decode(kp->private_key_hex, &priv_raw, &priv_raw_len) == CROSSMOOL_SUCCESS &&
+                   priv_raw != NULL && priv_raw_len == 32);
+    if (priv_ok) {
+        unsigned char priv_copy[32];
+        memcpy(priv_copy, priv_raw, 32);
+        free(priv_raw);
+        crossmool_secure_zero(priv_copy, sizeof(priv_copy));
+        TEST("private scalar wiped", priv_copy[0] == 0x00 && priv_copy[31] == 0x00);
+    } else {
+        free(priv_raw);
+        TEST("private scalar wiped", 0);
+    }
+
+    /* --- caller supplied SM4-GCM IV is reproducible and round-trips --- */
+    unsigned char sm4_key[CROSSMOOL_SM4_KEY_SIZE];
+    unsigned char sm4_iv[CROSSMOOL_SM4_GCM_IV_SIZE];
+    TEST("sm4 key for iv api", crossmool_sm4_generate_key(sm4_key) == CROSSMOOL_SUCCESS);
+    TEST("sm4 iv for iv api", crossmool_sm4_generate_iv(sm4_iv) == CROSSMOOL_SUCCESS);
+
+    size_t msg_len = strlen(msg);
+    char* iv_ct1 = NULL;
+    char* iv_ct2 = NULL;
+    TEST("sm4 encrypt_gcm_hex_iv #1",
+         crossmool_sm4_encrypt_gcm_hex_iv(sm4_key, sm4_iv, (const unsigned char*)msg,
+                                          msg_len, &iv_ct1) == CROSSMOOL_SUCCESS);
+    TEST("sm4 encrypt_gcm_hex_iv #2",
+         crossmool_sm4_encrypt_gcm_hex_iv(sm4_key, sm4_iv, (const unsigned char*)msg,
+                                          msg_len, &iv_ct2) == CROSSMOOL_SUCCESS);
+    TEST("sm4 fixed iv is deterministic",
+         iv_ct1 != NULL && iv_ct2 != NULL && strcmp(iv_ct1, iv_ct2) == 0);
+
+    char iv_hex[2 * CROSSMOOL_SM4_GCM_IV_SIZE + 1];
+    for (int i = 0; i < CROSSMOOL_SM4_GCM_IV_SIZE; i++) {
+        snprintf(iv_hex + i * 2, 3, "%02x", sm4_iv[i]);
+    }
+    TEST("sm4 fixed iv is the wire prefix",
+         iv_ct1 != NULL && strncmp(iv_ct1, iv_hex, 2 * CROSSMOOL_SM4_GCM_IV_SIZE) == 0);
+
+    unsigned char* iv_pt = NULL;
+    size_t iv_pt_len = 0;
+    TEST("sm4 fixed iv decrypts",
+         iv_ct1 != NULL &&
+         crossmool_sm4_decrypt_gcm_hex(sm4_key, iv_ct1, &iv_pt, &iv_pt_len) == CROSSMOOL_SUCCESS &&
+         iv_pt_len == msg_len && iv_pt != NULL && memcmp(iv_pt, msg, msg_len) == 0);
+    free(iv_ct1); free(iv_ct2); free(iv_pt);
+
+    crossmool_sm2_keypair_free(kp);
+}
+
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     printf("╔══════════════════════════════════════╗\n");
     printf("║   crossmool-c  Unit Test Suite       ║\n");
     printf("║   Version: %s                  ║\n", crossmool_version());
@@ -588,6 +740,7 @@ int main(void) {
     test_sm4();
     test_cross_consistency();
     test_hardening();
+    test_security_150();
 
     printf("\n╔══════════════════════════════════════╗\n");
     printf("║  Results: %d / %d passed", passed, total);

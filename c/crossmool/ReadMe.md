@@ -244,13 +244,45 @@ c/crossmool/
 - SM3 杂凑算法
 - 编码格式（HEX/Base64）
 
+## 1.5.0 变更
+
+1. **空明文加密被拒绝**：`crossmool_sm2_encrypt*` / `crossmool_sm2_encrypt_sign*` 对空明文返回 `CROSSMOOL_ERR_INVALID_PARAM`，且**不产生任何输出缓冲**（1.4.2 会返回空/畸形密文）。解密与 `sign("")`（空消息签名）语义不变，GB/T 32918.2 允许空消息签名。
+2. **敏感缓冲零化**：新增 `crossmool_secure_zero()`（Win32 用 `SecureZeroMemory`，其他平台 `volatile` 逐字节写，避免被优化器消除），库内 SM2 私钥/随机数/KDF 缓冲、SM3 HMAC 上下文与解码后的 key、SM4 扩展密钥与解密明文全部擦除。
+3. **新增固定 IV 加密入口**：`crossmool_sm4_encrypt_gcm_hex_iv(key, iv, plaintext, len, &out)`，用于产生可复现向量（跨语言对拍）。随机 IV 仍是默认路径。
+
+### ⚠️ 已知陷阱：`crossmool_sm2_cipher_sig_pair_free()`
+
+该函数会 **`free()` 结构体本身**，而 `crossmool_sm2_encrypt_sign_ex()` 允许传入**栈上**结构体。对栈上结构体调用 `*_pair_free()` 会造成堆破坏（`STATUS_HEAP_CORRUPTION`）。
+
+- 用 `crossmool_sm2_encrypt_sign_ex()`（指针版）时，可以配合 `*_pair_free()`；
+- 传入栈上结构体时，**只能手工 `free` 各字段，不要调用 `*_pair_free()`**。
+
+2.0 会拆出 `crossmool_sm2_cipher_sig_pair_free_fields()` 消除这个陷阱；1.5.0 不改语义是为了不破坏既有调用者（会变成双重释放）。
+
+## 安全边界（1.5.0）
+
+本库保证：
+
+- GB/T 32905（SM3）、GB/T 32907（SM4-GCM）、GB/T 32918（SM2）的正确性，对照标准测试向量与 `testcase/interop-150/` 中另外 7 个语言实现验证（8 生产者 × 8 消费者 = 64 组合全通过）。
+- 密文完整性：SM2 的 C3 摘要、GCM 的 tag 在返回明文前一律校验；篡改密文返回错误码，不会返回部分明文。
+- tag/摘要比较为常量时间（`crossmool` 内部 `constant_time_compare`）。
+- 失败不降级：曲线不支持、认证失败、参数非法都返回错误码，不回退到其他算法或默认值。
+- 库自有敏感缓冲在函数返回前显式擦除。
+
+本库**不保证**：
+
+- 栈上与 GmSSL 内部临时量的残留。我们只能擦除 crossmool 自己分配的缓冲，第三方库内部的临时量不可控，也没有做内存页锁定（`mlock`/`VirtualLock`）。
+- 智能卡级侧信道防护。比较是常量时间；SM2 标量乘与 SM4 查表**不承诺**时间/功耗恒定。
+- 动态内存安全的形式化证明。本轮未在 ASan/UBSan 下运行（构建机只有 MSVC），内存安全结论来自代码审计与测试，见 `report-20261224-150.md` §8。
+- 传输安全、重放防护与密钥管理，这些属于上层协议。
+
 ## 许可证
 
 GPLv3 License
 
 ## 标准发布包结构
 
-crossmool-1.3.1-x64/
+crossmool-1.5.0-x64/
 ├── include/
 │   ├── crossmool.h
 │   ├── crossmool_error.h

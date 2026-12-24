@@ -6,7 +6,7 @@
 
 	<groupId>cc.iili.tools</groupId>
 	<artifactId>crossmool</artifactId>
-	<version>1.4.2</version>
+	<version>1.5.0</version>
 	<packaging>jar</packaging>
 	<name>crossmool</name>
 	<description>crossmool</description>
@@ -39,6 +39,16 @@
 		<maven.compiler.target>17</maven.compiler.target>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 		<project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+		<!--
+			1.5.1: GPG signing is off by default.
+
+			It used to be bound to the default `verify` phase, so `mvn install`,
+			`mvn verify` and `mvn package` all failed on any machine without a
+			configured GPG key ("Could not determine gpg version"): a user who
+			only wants the jar locally could not build the project at all.
+			Release builds turn it back on with `-Prelease` (see <profiles>).
+		-->
+		<gpg.skip>true</gpg.skip>
 	</properties>
 
 	<dependencies>
@@ -123,7 +133,9 @@
 					</execution>
 				</executions>
 				<configuration>
-					<keyname>E8B98391F2BA959F</keyname>
+					<!-- No hardcoded key id: it pinned one maintainer's key into a
+					     public pom, so nobody else could sign a release. Pick the
+					     key with -Dgpg.keyname=... or the default keyring entry. -->
 					<gpgArguments>
 						<arg>--pinentry-mode</arg>
 						<arg>loopback</arg>
@@ -146,5 +158,21 @@
 			</plugin>
 		</plugins>
 	</build>
+
+	<profiles>
+		<!--
+			Release profile: signs the artifacts for Maven Central.
+			Everyday use stays unsigned so `mvn install` works offline with no GPG
+			key. Release a version with:
+
+			    mvn -Prelease deploy -Dgpg.keyname=<your key id>
+		-->
+		<profile>
+			<id>release</id>
+			<properties>
+				<gpg.skip>false</gpg.skip>
+			</properties>
+		</profile>
+	</profiles>
 
 </project>

@@ -34,6 +34,7 @@ const MIN_CIPHERTEXT_HEX_LEN = C1_COORDINATES_HEX_LEN + C3_HEX_LEN;
 
 const DECRYPT_INTEGRITY_ERROR = 'SM2 解密失败：完整性校验未通过';
 const DECRYPT_FORMAT_ERROR = 'SM2 解密失败：密文格式无效或 C1 不在 SM2 曲线上';
+const EMPTY_PLAINTEXT_ERROR = 'SM2 plaintext must not be empty';
 
 interface ParsedCiphertext {
   /** C1 as X||Y hex (128 chars, no 04 tag) — the form sm-crypto-v2 expects. */
@@ -132,6 +133,15 @@ function normalizeSignatureToHex(signature: string): string {
   throw new Error('Signature must be hex or base64');
 }
 
+/**
+ * SM2 encryption rejects empty plaintext since 1.5.0, in line with the other
+ * crossmool languages. Signing an empty message stays allowed: a signature
+ * over a zero-length message is a legitimate use case and is not ambiguous.
+ */
+function assertEncryptPlaintextNotEmpty(content: string | Uint8Array): void {
+  if (content.length === 0) throw new Error(EMPTY_PLAINTEXT_ERROR);
+}
+
 export class SM2Util {
   /**
    * Generate SM2 key pair (hex format).
@@ -175,6 +185,7 @@ export class SM2Util {
   }
 
   static encryptToHex(content: string | Uint8Array, publicKey: KeyInput): string {
+    assertEncryptPlaintextNotEmpty(content);
     const pubHex = sm2PublicKeyToRawHex(publicKey);
     if (!isOnSm2Curve(pubHex)) throw new Error('SM2 加密失败：公钥不在 SM2 曲线上');
     const cipherHex = sm2.doEncrypt(typeof content === 'string' ? utf8ToBytes(content) : content, pubHex, CIPHER_MODE_C1C3C2);
@@ -246,6 +257,7 @@ export class SM2Util {
   }
 
   static encryptSign(content: string, encPublicKey: KeyInput, signPrivateKey: KeyInput, toBase64 = false): CiphertextSignaturePair {
+    assertEncryptPlaintextNotEmpty(content);
     const ciphertext = this.encrypt(content, encPublicKey, toBase64);
     // Java signs the ciphertext string bytes in UTF-8
     const signature = this.sign(ciphertext, signPrivateKey, toBase64);

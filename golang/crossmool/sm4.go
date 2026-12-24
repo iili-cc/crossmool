@@ -3,6 +3,7 @@ package crossmool
 import (
 	"crypto/cipher"
 	"crypto/rand"
+	"errors"
 	"fmt"
 
 	"github.com/emmansun/gmsm/sm4"
@@ -14,6 +15,13 @@ const (
 	sm4KeySize   = 16 // 128 bits
 	sm4BlockSize = 16
 )
+
+// ErrGCMAuth marks a failed SM4-GCM authentication: a wrong key, a tampered
+// IV/ciphertext/tag, or associated data that does not match the sealing side.
+//
+// It mirrors ErrDecrypt in the SM2 surface so callers can tell "not authentic"
+// apart from "malformed input" with errors.Is instead of matching error text.
+var ErrGCMAuth = errors.New("sm4: GCM authentication failed (wrong key, tampered data or AAD mismatch)")
 
 // ========================
 // Key generation
@@ -159,7 +167,7 @@ func openGCM(key, data, aad []byte) ([]byte, error) {
 
 	plain, err := aead.Open(nil, iv, cipherWithTag, aad)
 	if err != nil {
-		return nil, fmt.Errorf("GCM authentication failed: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrGCMAuth, err)
 	}
 	return plain, nil
 }

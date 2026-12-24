@@ -147,61 +147,61 @@ describe('SM4 GCM', () => {
   test('encryptGcm / decryptGcm hex roundtrip', () => {
     const key = SM4Util.generateKeyBytes();
     const plain = utf8ToBytes('Hello SM4 GCM');
-    const ct = SM4Util.encryptGcm(plain, key);
-    const pt = SM4Util.decryptGcm(ct, key);
+    const ct = SM4Util.encryptGcm(key, plain);
+    const pt = SM4Util.decryptGcm(key, ct);
     expect(bytesToUtf8(pt)).toBe('Hello SM4 GCM');
   });
 
   test('encryptGcm / decryptGcm base64 roundtrip', () => {
     const key = SM4Util.generateKeyBytes();
     const plain = utf8ToBytes('Hello Base64');
-    const ct = SM4Util.encryptGcm(plain, key, undefined, true);
-    const pt = SM4Util.decryptGcm(ct, key);
+    const ct = SM4Util.encryptGcm(key, plain, undefined, true);
+    const pt = SM4Util.decryptGcm(key, ct);
     expect(bytesToUtf8(pt)).toBe('Hello Base64');
   });
 
   test('encryptGcmString / decryptGcmToString', () => {
     const key = SM4Util.generateKeyBytes();
-    const ct = SM4Util.encryptGcmString('String test', key);
-    expect(SM4Util.decryptGcmToString(ct, key)).toBe('String test');
+    const ct = SM4Util.encryptGcmString(key, 'String test');
+    expect(SM4Util.decryptGcmToString(key, ct)).toBe('String test');
   });
 
   test('encryptGcmHex / decryptGcm', () => {
     const key = SM4Util.generateKeyBytes();
-    const ct = SM4Util.encryptGcmHex(utf8ToBytes('Hex API'), key);
-    expect(bytesToUtf8(SM4Util.decryptGcm(ct, key))).toBe('Hex API');
+    const ct = SM4Util.encryptGcmHex(key, utf8ToBytes('Hex API'));
+    expect(bytesToUtf8(SM4Util.decryptGcm(key, ct))).toBe('Hex API');
   });
 
   test('encryptGcmBase64 / decryptGcm', () => {
     const key = SM4Util.generateKeyBytes();
-    const ct = SM4Util.encryptGcmBase64(utf8ToBytes('B64 API'), key);
-    expect(bytesToUtf8(SM4Util.decryptGcm(ct, key))).toBe('B64 API');
+    const ct = SM4Util.encryptGcmBase64(key, utf8ToBytes('B64 API'));
+    expect(bytesToUtf8(SM4Util.decryptGcm(key, ct))).toBe('B64 API');
   });
 
   test('random IV produces different ciphertexts', () => {
     const key = SM4Util.generateKeyBytes();
     const plain = utf8ToBytes('test');
-    expect(SM4Util.encryptGcm(plain, key)).not.toBe(SM4Util.encryptGcm(plain, key));
+    expect(SM4Util.encryptGcm(key, plain)).not.toBe(SM4Util.encryptGcm(key, plain));
   });
 
   test('deterministic with same IV', () => {
     const key = hexToBytes('0123456789abcdeffedcba9876543210');
     const iv = new Uint8Array([0,1,2,3,4,5,6,7,8,9,10,11]);
     const plain = utf8ToBytes('test');
-    expect(SM4Util.encryptGcm(plain, key, iv)).toBe(SM4Util.encryptGcm(plain, key, iv));
+    expect(SM4Util.encryptGcm(key, plain, iv)).toBe(SM4Util.encryptGcm(key, plain, iv));
   });
 
   test('tamper detection', () => {
     const key = hexToBytes('0123456789abcdeffedcba9876543210');
-    const ct = SM4Util.encryptGcm(utf8ToBytes('msg'), key);
+    const ct = SM4Util.encryptGcm(key, utf8ToBytes('msg'));
     const tampered = ct.slice(0, -2) + 'XX';
-    expect(() => SM4Util.decryptGcm(tampered, key)).toThrow();
+    expect(() => SM4Util.decryptGcm(key, tampered)).toThrow();
   });
 
   test('hex key string works', () => {
     const keyHex = '0123456789abcdeffedcba9876543210';
-    const ct = SM4Util.encryptGcmString('Hello', keyHex);
-    expect(SM4Util.decryptGcmToString(ct, keyHex)).toBe('Hello');
+    const ct = SM4Util.encryptGcmString(keyHex, 'Hello');
+    expect(SM4Util.decryptGcmToString(keyHex, ct)).toBe('Hello');
   });
 
   test('parseHexKey', () => {

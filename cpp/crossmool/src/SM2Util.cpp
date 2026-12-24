@@ -2,6 +2,7 @@
 #include "StringUtil.h"
 #include "HexUtil.h"
 #include "Base64Util.h"
+#include "SecureZero.h"
 #include <string>
 #include <vector>
 #include <cstring>
@@ -40,7 +41,10 @@ public:
         publicKey.resize(65); // Uncompressed point
 
         std::random_device rd;
-        std::mt::19937 gen(rd());
+        // NOTE: this branch is unreachable: CMake refuses to configure without
+        // GmSSL, so USE_GMSSL is always defined. The name was fixed anyway so a
+        // future no-GmSSL build does not hit a bogus token.
+        std::mt19937 gen(rd());
         std::uniform_int_distribution<> dis(0, 255);
 
         for (auto& byte : privateKey) {
@@ -385,6 +389,9 @@ SM2Util::KeyPair SM2Util::generateKeyPairBase64() {
 #ifdef USE_GMSSL
     SM2_KEY key;
     memset(&key, 0, sizeof(key));
+    // The generated private scalar leaves the scope with the function; wipe it
+    // on every path, including the throws below.
+    crossmool::ScopedZero keyGuard(&key, sizeof(key));
 
     if (sm2_key_generate(&key) != 1) {
         throw std::runtime_error("Failed to generate SM2 key pair");
@@ -412,6 +419,9 @@ SM2Util::KeyPair SM2Util::generateKeyPairHex() {
 #ifdef USE_GMSSL
     SM2_KEY key;
     memset(&key, 0, sizeof(key));
+    // The generated private scalar leaves the scope with the function; wipe it
+    // on every path, including the throws below.
+    crossmool::ScopedZero keyGuard(&key, sizeof(key));
 
     if (sm2_key_generate(&key) != 1) {
         throw std::runtime_error("Failed to generate SM2 key pair");
@@ -439,6 +449,9 @@ SM2Util::KeyPair SM2Util::generateKeyPairRaw() {
 #ifdef USE_GMSSL
     SM2_KEY key;
     memset(&key, 0, sizeof(key));
+    // The generated private scalar leaves the scope with the function; wipe it
+    // on every path, including the throws below.
+    crossmool::ScopedZero keyGuard(&key, sizeof(key));
 
     if (sm2_key_generate(&key) != 1) {
         throw std::runtime_error("Failed to generate SM2 key pair");
@@ -459,6 +472,8 @@ SM2Util::KeyPair SM2Util::generateKeyPairRaw() {
 
     std::vector<unsigned char> pub_der(pub_der_len);
     std::vector<unsigned char> priv_der(priv_der_len);
+    // PKCS#8 DER embeds the raw private scalar; wipe it before the vector dies.
+    crossmool::ScopedZero privDerGuard(priv_der.data(), priv_der.size());
 
     uint8_t* pub_p = pub_der.data();
     uint8_t* priv_p = priv_der.data();
@@ -533,6 +548,12 @@ SM2Util::KeyPair SM2Util::generateKeyPairRaw() {
  * ============================================================ */
 
 std::vector<unsigned char> SM2Util::encryptToBytes(const std::vector<unsigned char>& content, const std::vector<unsigned char>& publicKey) {
+    // 1.5.0 cross-language contract: encrypting an empty plaintext is rejected
+    // everywhere (C, C++, Java, ...) instead of producing a C1C3C2 blob whose
+    // C2 part is empty and that some peers interpret as an error.
+    if (content.empty()) {
+        throw std::invalid_argument("plaintext must not be empty");
+    }
 #ifdef USE_GMSSL
     SM2_KEY key;
     SM2_POINT point;
@@ -571,6 +592,9 @@ std::vector<unsigned char> SM2Util::encryptToBytes(const std::vector<unsigned ch
 }
 
 std::vector<unsigned char> SM2Util::encryptToBytes(const std::string& content, const std::string& publicKey, const std::string& charset) {
+    if (content.empty()) {
+        throw std::invalid_argument("plaintext must not be empty");
+    }
     auto contentBytes = StringUtil::stringToBytes(content, charset);
     auto publicKeyBytes = HexUtil::isHexString(publicKey) ? HexUtil::decodeHexStr(publicKey) : Base64Util::decodeBase64Str(publicKey);
     return encryptToBytes(contentBytes, publicKeyBytes);
@@ -602,6 +626,7 @@ std::string SM2Util::encrypt(const std::string& content, const std::string& publ
 std::vector<unsigned char> SM2Util::decryptToBytes(const std::vector<unsigned char>& content, const std::vector<unsigned char>& privateKey) {
 #ifdef USE_GMSSL
     SM2_KEY key;
+    crossmool::ScopedZero keyGuard(&key, sizeof(key));
     if (!decodePrivateKeyToKey(privateKey.data(), privateKey.size(), &key)) {
         throw std::runtime_error("Failed to parse private key from bytes");
     }
@@ -658,6 +683,7 @@ std::vector<unsigned char> SM2Util::decryptToBytes(const std::string& content, c
         privateKeyBytes = StringUtil::stringToBytes(privateKey);
     }
 
+    crossmool::ScopedZero privateKeyGuard(privateKeyBytes.data(), privateKeyBytes.size());
     return decryptToBytes(contentBytes, privateKeyBytes);
 }
 
@@ -677,11 +703,15 @@ std::string SM2Util::decrypt(const std::string& content, const std::string& priv
 std::vector<unsigned char> SM2Util::sign(const std::vector<unsigned char>& content, const std::vector<unsigned char>& privateKey) {
 #ifdef USE_GMSSL
     SM2_KEY key;
+    // Wipes the parsed private key on every exit path, including throws below.
+    crossmool::ScopedZero keyGuard(&key, sizeof(key));
     if (!decodePrivateKeyToKey(privateKey.data(), privateKey.size(), &key)) {
         throw std::runtime_error("Failed to parse private key from bytes");
     }
 
     SM2_SIGN_CTX ctx;
+    // The signing context carries the key schedule and the running Z value.
+    crossmool::ScopedZero ctxGuard(&ctx, sizeof(ctx));
     uint8_t sig_buf[SM2_SIGNATURE_DER_MAX_SIZE];
     size_t sig_len = sizeof(sig_buf);
 
@@ -724,6 +754,7 @@ std::vector<unsigned char> SM2Util::sign(const std::string& content, const std::
         privateKeyBytes = StringUtil::stringToBytes(privateKey);
     }
 
+    crossmool::ScopedZero privateKeyGuard(privateKeyBytes.data(), privateKeyBytes.size());
     return sign(contentBytes, privateKeyBytes);
 }
 
@@ -740,6 +771,7 @@ std::string SM2Util::signToHex(const std::string& content, const std::string& pr
     } else {
         privateKeyBytes = StringUtil::stringToBytes(privateKey);
     }
+    crossmool::ScopedZero privateKeyGuard(privateKeyBytes.data(), privateKeyBytes.size());
     auto signature = sign(contentBytes, privateKeyBytes);
     return HexUtil::encodeHexStr(signature);
 }
@@ -757,6 +789,7 @@ std::string SM2Util::signToBase64(const std::string& content, const std::string&
     } else {
         privateKeyBytes = StringUtil::stringToBytes(privateKey);
     }
+    crossmool::ScopedZero privateKeyGuard(privateKeyBytes.data(), privateKeyBytes.size());
     auto signature = sign(contentBytes, privateKeyBytes);
     return Base64Util::encodeBase64Str(signature);
 }
@@ -867,6 +900,11 @@ bool SM2Util::verify(const std::string& content, const std::string& publicKey, c
  * ============================================================ */
 
 SM2Util::CiphertextSignaturePair SM2Util::encryptSign(const std::string& content, const std::string& encPublicKey, const std::string& signPrivateKey, bool toBase64) {
+    // 1.5.0 cross-language contract: the combined operation inherits the
+    // empty-plaintext rejection of encrypt().
+    if (content.empty()) {
+        throw std::invalid_argument("plaintext must not be empty");
+    }
     std::string encrypted = encrypt(content, encPublicKey, toBase64);
     std::string signature = sign(encrypted, signPrivateKey, toBase64);
     return {encrypted, signature};

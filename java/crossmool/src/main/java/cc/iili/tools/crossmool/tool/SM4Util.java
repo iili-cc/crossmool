@@ -124,6 +124,24 @@ public class SM4Util {
 		return iv;
 	}
 
+	/**
+	 * Resolve the IV for a GCM operation: a random IV when none is supplied, otherwise a
+	 * defensive copy of the caller's array after checking its length.
+	 *
+	 * @param iv caller-supplied IV, may be null
+	 * @return a 12-byte IV owned by this class
+	 * @throws IllegalArgumentException if iv is supplied but is not 12 bytes long
+	 */
+	private static byte[] resolveGcmIv(byte[] iv) {
+		if (iv == null) {
+			return generateGcmIv();
+		}
+		if (iv.length != GCM_IV_LENGTH_BYTES) {
+			throw new IllegalArgumentException("GCM IV must be " + GCM_IV_LENGTH_BYTES + " bytes");
+		}
+		return iv.clone();
+	}
+
 	// ========================
 	// 2. Native Bouncy Castle API - GCM mode
 	// ========================
@@ -149,19 +167,13 @@ public class SM4Util {
 	 */
 	public static String encryptGcmNative(byte[] input, byte[] key, byte[] iv) {
 		validateKey(key);
+		byte[] ivBytes = resolveGcmIv(iv);
 		try {
-			if (iv == null) {
-				iv = generateGcmIv();
-			}
-			if (iv.length != GCM_IV_LENGTH_BYTES) {
-				throw new IllegalArgumentException("GCM IV must be " + GCM_IV_LENGTH_BYTES + " bytes");
-			}
-
 			GCMModeCipher cipher = GCMBlockCipher.newInstance(new SM4Engine());
 			AEADParameters parameters = new AEADParameters(
 				new KeyParameter(key),
 				GCM_TAG_LENGTH_BITS,
-				iv
+				ivBytes
 			);
 			cipher.init(true, parameters);
 
@@ -172,9 +184,9 @@ public class SM4Util {
 			byte[] cipherText = new byte[len];
 			System.arraycopy(output, 0, cipherText, 0, len);
 
-			byte[] result = new byte[iv.length + cipherText.length];
-			System.arraycopy(iv, 0, result, 0, iv.length);
-			System.arraycopy(cipherText, 0, result, iv.length, cipherText.length);
+			byte[] result = new byte[ivBytes.length + cipherText.length];
+			System.arraycopy(ivBytes, 0, result, 0, ivBytes.length);
+			System.arraycopy(cipherText, 0, result, ivBytes.length, cipherText.length);
 
 			return Base64.getEncoder().encodeToString(result);
 		} catch (Exception e) {
@@ -191,12 +203,10 @@ public class SM4Util {
 	 */
 	public static byte[] decryptGcmNative(String encodedData, byte[] key) {
 		validateKey(key);
+		// Decode and validate outside the catch-all: an IllegalArgumentException about the input
+		// format must stay an IllegalArgumentException, not become a RuntimeException wrapper.
+		byte[] data = decodeGcmData(encodedData);
 		try {
-			byte[] data = decodeCipherData(encodedData);
-			if (data.length < GCM_IV_LENGTH_BYTES) {
-				throw new IllegalArgumentException("Invalid GCM data: too short");
-			}
-
 			byte[] iv = new byte[GCM_IV_LENGTH_BYTES];
 			byte[] cipherText = new byte[data.length - GCM_IV_LENGTH_BYTES];
 			System.arraycopy(data, 0, iv, 0, GCM_IV_LENGTH_BYTES);
@@ -251,24 +261,21 @@ public class SM4Util {
 	 */
 	public static String encryptGcmJca(String plainText, byte[] key, byte[] iv) {
 		validateKey(key);
+		if (plainText == null) {
+			throw new IllegalArgumentException("plaintext must not be null");
+		}
+		byte[] ivBytes = resolveGcmIv(iv);
 		try {
-			if (iv == null) {
-				iv = generateGcmIv();
-			}
-			if (iv.length != GCM_IV_LENGTH_BYTES) {
-				throw new IllegalArgumentException("GCM IV must be " + GCM_IV_LENGTH_BYTES + " bytes");
-			}
-
 			Cipher cipher = Cipher.getInstance("SM4/GCM/NoPadding", "BC");
 			SecretKeySpec keySpec = new SecretKeySpec(key, ALGORITHM_NAME);
-			GCMParameterSpec gcmSpec = new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv);
+			GCMParameterSpec gcmSpec = new GCMParameterSpec(GCM_TAG_LENGTH_BITS, ivBytes);
 			cipher.init(Cipher.ENCRYPT_MODE, keySpec, gcmSpec);
 
 			byte[] cipherText = cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8));
 
-			byte[] result = new byte[iv.length + cipherText.length];
-			System.arraycopy(iv, 0, result, 0, iv.length);
-			System.arraycopy(cipherText, 0, result, iv.length, cipherText.length);
+			byte[] result = new byte[ivBytes.length + cipherText.length];
+			System.arraycopy(ivBytes, 0, result, 0, ivBytes.length);
+			System.arraycopy(cipherText, 0, result, ivBytes.length, cipherText.length);
 
 			return Base64.getEncoder().encodeToString(result);
 		} catch (Exception e) {
@@ -285,12 +292,8 @@ public class SM4Util {
 	 */
 	public static String decryptGcmJca(String encodedData, byte[] key) {
 		validateKey(key);
+		byte[] data = decodeGcmData(encodedData);
 		try {
-			byte[] data = decodeCipherData(encodedData);
-			if (data.length < GCM_IV_LENGTH_BYTES) {
-				throw new IllegalArgumentException("Invalid GCM data: too short");
-			}
-
 			byte[] iv = new byte[GCM_IV_LENGTH_BYTES];
 			byte[] cipherText = new byte[data.length - GCM_IV_LENGTH_BYTES];
 			System.arraycopy(data, 0, iv, 0, GCM_IV_LENGTH_BYTES);
@@ -335,18 +338,61 @@ public class SM4Util {
 	 * @return encryption result (Hex or Base64 format)
 	 */
 	public static String encrypt(byte[] plaintext, byte[] key, boolean toBase64) {
-		validateKey(key);
-		try {
-			byte[] iv = generateGcmIv();
-			if (iv.length != GCM_IV_LENGTH_BYTES) {
-				throw new IllegalArgumentException("GCM IV must be " + GCM_IV_LENGTH_BYTES + " bytes");
-			}
+		return encryptGcm(plaintext, key, null, toBase64);
+	}
 
+	/**
+	 * GCM encryption with a caller-supplied IV, returned as Hex(IV || ciphertext || tag).
+	 *
+	 * <p>This entry point exists for deterministic cross-language test vectors and for callers
+	 * that manage their own IV (for example a counter or a value negotiated by a protocol).
+	 * Reusing an IV with the same key destroys GCM confidentiality and authenticity, so use
+	 * {@link #encrypt(byte[], byte[])} unless the IV lifecycle is handled by the caller.
+	 *
+	 * @param plaintext plaintext byte array
+	 * @param key       16-byte secret key
+	 * @param iv        12-byte IV; null means a random IV is generated
+	 * @return Hex string of IV || ciphertext || tag
+	 * @throws IllegalArgumentException if the key length or the IV length is invalid
+	 */
+	public static String encryptGcmHex(byte[] plaintext, byte[] key, byte[] iv) {
+		return encryptGcm(plaintext, key, iv, false);
+	}
+
+	/**
+	 * GCM encryption with a caller-supplied IV, returned as Base64(IV || ciphertext || tag).
+	 *
+	 * @param plaintext plaintext byte array
+	 * @param key       16-byte secret key
+	 * @param iv        12-byte IV; null means a random IV is generated
+	 * @return Base64 string of IV || ciphertext || tag
+	 * @throws IllegalArgumentException if the key length or the IV length is invalid
+	 */
+	public static String encryptGcmBase64(byte[] plaintext, byte[] key, byte[] iv) {
+		return encryptGcm(plaintext, key, iv, true);
+	}
+
+	/**
+	 * Single GCM encryption implementation shared by every public entry point.
+	 *
+	 * @param plaintext the plaintext bytes
+	 * @param key       16-byte secret key
+	 * @param iv        12-byte IV, or null to generate a random one
+	 * @param toBase64  true for Base64 output, false for Hex output
+	 * @return the encoded IV || ciphertext || tag
+	 */
+	private static String encryptGcm(byte[] plaintext, byte[] key, byte[] iv, boolean toBase64) {
+		validateKey(key);
+		if (plaintext == null) {
+			throw new IllegalArgumentException("plaintext must not be null");
+		}
+		byte[] ivBytes = resolveGcmIv(iv);
+		try {
 			GCMModeCipher cipher = GCMBlockCipher.newInstance(new SM4Engine());
 			AEADParameters parameters = new AEADParameters(
 				new KeyParameter(key),
 				GCM_TAG_LENGTH_BITS,
-				iv
+				ivBytes
 			);
 			cipher.init(true, parameters);
 
@@ -354,12 +400,10 @@ public class SM4Util {
 			int len = cipher.processBytes(plaintext, 0, plaintext.length, output, 0);
 			len += cipher.doFinal(output, len);
 
-			byte[] cipherText = new byte[len];
-			System.arraycopy(output, 0, cipherText, 0, len);
-
-			byte[] result = new byte[iv.length + cipherText.length];
-			System.arraycopy(iv, 0, result, 0, iv.length);
-			System.arraycopy(cipherText, 0, result, iv.length, cipherText.length);
+			// Fresh array: ciphertext and tag are copied out, never aliased into a reusable buffer.
+			byte[] result = new byte[ivBytes.length + len];
+			System.arraycopy(ivBytes, 0, result, 0, ivBytes.length);
+			System.arraycopy(output, 0, result, ivBytes.length, len);
 
 			if (toBase64) {
 				return Base64.getEncoder().encodeToString(result);
@@ -390,6 +434,9 @@ public class SM4Util {
 	 * @return encryption result (Hex or Base64 format)
 	 */
 	public static String encrypt(String plaintext, String key, boolean toBase64) {
+		if (plaintext == null) {
+			throw new IllegalArgumentException("plaintext must not be null");
+		}
 		byte[] keyBytes = parseKey(key);
 		byte[] plaintextBytes = plaintext.getBytes(StandardCharsets.UTF_8);
 		return encrypt(plaintextBytes, keyBytes, toBase64);
@@ -415,13 +462,9 @@ public class SM4Util {
 	 */
 	public static byte[] decryptToBytes(String ciphertext, byte[] key) {
 		validateKey(key);
-		byte[] data = decodeCipherData(ciphertext);
+		byte[] data = decodeGcmData(ciphertext);
 
 		try {
-			if (data.length < GCM_IV_LENGTH_BYTES) {
-				throw new IllegalArgumentException("Invalid GCM data: too short");
-			}
-
 			byte[] iv = new byte[GCM_IV_LENGTH_BYTES];
 			byte[] cipherText = new byte[data.length - GCM_IV_LENGTH_BYTES];
 			System.arraycopy(data, 0, iv, 0, GCM_IV_LENGTH_BYTES);
@@ -497,5 +540,21 @@ public class SM4Util {
 		} else {
 			throw new IllegalArgumentException("ciphertext must be Hex string or Base64 string");
 		}
+	}
+
+	/**
+	 * Decode a GCM wire value (IV || ciphertext || tag) and reject inputs too short to hold an IV.
+	 * Kept outside the crypto try/catch so an input-format problem surfaces as
+	 * IllegalArgumentException instead of being wrapped as a decryption failure.
+	 *
+	 * @param encodedData Hex or Base64 encoded IV || ciphertext || tag
+	 * @return the decoded bytes
+	 */
+	private static byte[] decodeGcmData(String encodedData) {
+		byte[] data = decodeCipherData(encodedData);
+		if (data.length < GCM_IV_LENGTH_BYTES) {
+			throw new IllegalArgumentException("Invalid GCM data: too short");
+		}
+		return data;
 	}
 }

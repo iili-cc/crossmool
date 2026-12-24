@@ -2,6 +2,7 @@
 #include "StringUtil.h"
 #include "HexUtil.h"
 #include "Base64Util.h"
+#include "SecureZero.h"
 #include <vector>
 #include <string>
 #include <random>
@@ -72,11 +73,31 @@ std::string SM4Util::encryptGcm(const std::vector<unsigned char>& key, const std
     std::vector<unsigned char> iv(GCM_IV_SIZE);
     fillSecureRandom(iv.data(), iv.size());
 
+    return encryptGcmWithIv(key, iv, input, toBase64);
+#else
+    return encryptGcmWithIv(key, std::vector<unsigned char>(GCM_IV_SIZE, 0), input, toBase64);
+#endif
+}
+
+std::string SM4Util::encryptGcmWithIv(const std::vector<unsigned char>& key,
+                                      const std::vector<unsigned char>& iv,
+                                      const std::vector<unsigned char>& input,
+                                      bool toBase64) {
+#ifdef USE_GMSSL
+    if (key.size() != 16) {
+        throw std::invalid_argument("SM4 key must be 16 bytes (128 bits)");
+    }
+    if (iv.size() != GCM_IV_SIZE) {
+        throw std::invalid_argument("SM4 GCM IV must be 12 bytes (96 bits)");
+    }
+
     /* GCM 加密 */
     std::vector<unsigned char> ciphertext(input.size());
     unsigned char tag[GCM_TAG_SIZE];
 
     SM4_KEY sm4_key;
+    // The expanded key schedule must not survive the call.
+    crossmool::ScopedZero keyScheduleGuard(&sm4_key, sizeof(sm4_key));
     sm4_set_encrypt_key(&sm4_key, key.data());
 
     int ret = sm4_gcm_encrypt(
@@ -147,6 +168,8 @@ std::vector<unsigned char> SM4Util::decryptGcm(const std::vector<unsigned char>&
     std::vector<unsigned char> plaintext(ciphertextLen > 0 ? ciphertextLen : 1);
 
     SM4_KEY sm4_key;
+    // The expanded key schedule must not survive the call.
+    crossmool::ScopedZero keyScheduleGuard(&sm4_key, sizeof(sm4_key));
     sm4_set_encrypt_key(&sm4_key, key.data());
 
     int ret = sm4_gcm_decrypt(

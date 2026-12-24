@@ -45,6 +45,19 @@ CROSSMOOL_API const char* crossmool_error_string(int error_code);
  */
 CROSSMOOL_API const char* crossmool_version(void);
 
+/**
+ * 释放本库返回的内存（1.5.1 新增）
+ *
+ * 本库所有输出参数（密文、明文、签名、密钥、PEM 等）都由库内部 malloc 分配。
+ * 在 Windows 上直接调用应用侧的 free() 释放，一旦应用与 DLL 使用的 CRT 版本
+ * 不同（/MD、静态 CRT、不同 VS 版本）就会破坏堆——这是跨 DLL 分配/释放的
+ * 经典崩溃。用 crossmool_free() 释放即可，无需关心 CRT 如何链接。
+ *
+ * 对 NULL 安全；对非本库分配的指针行为未定义（与 free 相同）。
+ * @param ptr 本库返回的指针
+ */
+CROSSMOOL_API void crossmool_free(void* ptr);
+
 #ifdef __cplusplus
 }
 #endif

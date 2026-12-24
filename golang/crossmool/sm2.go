@@ -292,19 +292,51 @@ func SignBytes(content []byte, privDer []byte) ([]byte, error) {
 	return asn1.Marshal(struct{ R, S *big.Int }{r, s})
 }
 
-// VerifyBytes verifies an ASN.1-encoded (r,s) signature against `content`
-// using the public key in DER-encoded PKIX form. Verification uses the SM2
-// standard USER_ID "1234567812345678" to match Java BouncyCastle's behavior.
+// VerifyBytes verifies a signature against `content` using the public key
+// given in raw SEC1, compressed or DER-encoded PKIX form.
+//
+// The signature is parsed structurally first: a complete DER SEQUENCE{r,s} is
+// the canonical and only produced form. Inputs that are not a complete DER
+// sequence but are exactly 64 bytes are read as the fixed-width `r||s` form
+// that historical peers emit; that fallback is length-discriminated, so a
+// malformed DER signature of any other length is a format error rather than a
+// silently reinterpreted value.
+//
+// Verification uses the SM2 standard USER_ID "1234567812345678" to match Java
+// BouncyCastle's behavior.
 func VerifyBytes(content []byte, signature []byte, pubDer []byte) (bool, error) {
 	pub, err := parsePublicKeyFromBytes(pubDer)
 	if err != nil {
 		return false, err
 	}
-	var rs struct{ R, S *big.Int }
-	if _, err := asn1.Unmarshal(signature, &rs); err != nil {
+	r, s, err := parseSignature(signature)
+	if err != nil {
 		return false, err
 	}
-	return sm2.VerifyWithSM2(pub, defaultSM2UserID, content, rs.R, rs.S), nil
+	return sm2.VerifyWithSM2(pub, defaultSM2UserID, content, r, s), nil
+}
+
+// parseSignature decodes a signature into its (r,s) scalars.
+//
+// Structure decides first: a full DER SEQUENCE wins, so a 64-byte DER encoding
+// can never be mistaken for the fixed-width form. Only then does an exactly
+// 64-byte input get read as big-endian `r||s`.
+func parseSignature(signature []byte) (*big.Int, *big.Int, error) {
+	if len(signature) == 0 {
+		return nil, nil, errors.New("sm2: signature is empty")
+	}
+	var rs struct{ R, S *big.Int }
+	rest, derErr := asn1.Unmarshal(signature, &rs)
+	if derErr == nil && len(rest) == 0 && rs.R != nil && rs.S != nil {
+		return rs.R, rs.S, nil
+	}
+	if len(signature) == 64 {
+		return new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:]), nil
+	}
+	if derErr != nil {
+		return nil, nil, fmt.Errorf("sm2: invalid signature encoding: %w", derErr)
+	}
+	return nil, nil, errors.New("sm2: invalid signature encoding")
 }
 
 // CiphertextSignaturePair bundles ciphertext and signature strings as returned

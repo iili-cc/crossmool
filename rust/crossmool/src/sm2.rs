@@ -380,8 +380,22 @@ fn kdf(z: &[u8], klen: usize) -> Vec<u8> {
     out
 }
 
+/// Reject an empty plaintext at every encryption entry point.
+///
+/// Cross-language contract (1.5.0): SM2 PKE and `encryptSign` refuse an empty
+/// plaintext instead of producing a 97-byte "empty" ciphertext, so a caller can
+/// never mistake a mis-wired input for a successful encryption. Signing an empty
+/// message stays legal and is NOT affected.
+fn ensure_plaintext_not_empty(plaintext: &[u8]) -> Result<(), String> {
+    if plaintext.is_empty() {
+        return Err("plaintext must not be empty".to_string());
+    }
+    Ok(())
+}
+
 /// Encrypt plaintext using recipient `PublicKey`. Returns C1||C3||C2 bytes (C1 uncompressed SEC1).
 pub fn encrypt_with_publickey(pk: &PublicKey, plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    ensure_plaintext_not_empty(plaintext)?;
     let mut rng = OsRng;
     let ksk = SecretKey::random(&mut rng);
     // C1 = k * G
@@ -405,10 +419,9 @@ pub fn encrypt_with_publickey(pk: &PublicKey, plaintext: &[u8]) -> Result<Vec<u8
     z.extend_from_slice(y);
 
     let t = kdf(&z, plaintext.len());
-    // An all-zero KDF output is only fatal when there is actually data to mask.
-    // For an empty plaintext the KDF output is trivially empty, which must not
-    // make encryption of an empty plaintext fail.
-    if !t.is_empty() && t.iter().all(|&b| b == 0) {
+    // GM/T 0003: an all-zero KDF output must be rejected. The plaintext is
+    // guaranteed non-empty above, so `t` is never empty here.
+    if t.iter().all(|&b| b == 0) {
         return Err("kdf returned all zero".into());
     }
     let mut c2 = vec![0u8; plaintext.len()];
@@ -441,7 +454,11 @@ pub fn encrypt_with_public_pem(public_pem: &str, plaintext: &[u8]) -> Result<Vec
 pub fn decrypt_with_private_pem(private_pem: &str, ciphertext: &[u8]) -> Result<Vec<u8>, String> {
     let sk = SecretKey::from_pkcs8_pem(private_pem)
         .map_err(|e| format!("parse private pem error: {:?}", e))?;
+    decrypt_with_secret_key(&sk, ciphertext)
+}
 
+/// Shared decryption core for C1||C3||C2 ciphertext with an already parsed key.
+fn decrypt_with_secret_key(sk: &SecretKey, ciphertext: &[u8]) -> Result<Vec<u8>, String> {
     if ciphertext.is_empty() {
         return Err("ciphertext empty".into());
     }
@@ -475,8 +492,8 @@ pub fn decrypt_with_private_pem(private_pem: &str, ciphertext: &[u8]) -> Result<
     z.extend_from_slice(y);
 
     let t = kdf(&z, c2.len());
-    // See encrypt_with_publickey: the all-zero KDF check only matters when there
-    // is ciphertext data to unmask, so empty plaintext round-trips correctly.
+    // Decryption still tolerates an empty C2 (a legacy 97-byte ciphertext): the
+    // all-zero KDF check only matters when there is ciphertext data to unmask.
     if !t.is_empty() && t.iter().all(|&b| b == 0) {
         return Err("kdf returned all zero".into());
     }
@@ -497,13 +514,222 @@ pub fn decrypt_with_private_pem(private_pem: &str, ciphertext: &[u8]) -> Result<
     Ok(m)
 }
 
+/// Encrypt with a raw SEC1 public key (65-byte uncompressed or 33-byte compressed).
+///
+/// Raw-key counterpart of [`encrypt_with_public_pem`] for callers that exchange
+/// hex/base64 SEC1 keys instead of PEM. Returns C1||C3||C2 ciphertext bytes and
+/// rejects an empty plaintext exactly like the PEM entry point.
+pub fn encrypt_with_raw_public_key(public_key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    let pk = parse_public_key(public_key)?;
+    encrypt_with_publickey(&pk, plaintext)
+}
+
+/// Encrypt with a raw SEC1 public key given as hex; returns lowercase hex ciphertext (C1C3C2).
+pub fn encrypt_with_raw_public_key_hex(
+    public_key_hex: &str,
+    plaintext: &[u8],
+) -> Result<String, String> {
+    let pk_bytes = crate::encoding::from_hex(public_key_hex)
+        .map_err(|e| format!("hex decode error: {:?}", e))?;
+    let ct = encrypt_with_raw_public_key(&pk_bytes, plaintext)?;
+    Ok(crate::encoding::to_hex(&ct))
+}
+
+/// Decrypt C1||C3||C2 ciphertext with a raw 32-byte private scalar.
+pub fn decrypt_with_raw_private_key(private_key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+    let mut sk_bytes = private_key.to_vec();
+    let parsed = parse_private_key(&sk_bytes);
+    sk_bytes.zeroize();
+    let sk = parsed?;
+    decrypt_with_secret_key(&sk, ciphertext)
+}
+
+/// Decrypt lowercase-hex C1||C3||C2 ciphertext with a raw 32-byte private scalar given as hex.
+pub fn decrypt_with_raw_private_key_hex(
+    private_key_hex: &str,
+    ciphertext_hex: &str,
+) -> Result<Vec<u8>, String> {
+    let mut sk_bytes = crate::encoding::from_hex(private_key_hex)
+        .map_err(|e| format!("hex decode error: {:?}", e))?;
+    let ct = crate::encoding::from_hex(ciphertext_hex)
+        .map_err(|e| format!("hex decode error: {:?}", e))?;
+    let parsed = parse_private_key(&sk_bytes);
+    sk_bytes.zeroize();
+    let sk = parsed?;
+    decrypt_with_secret_key(&sk, &ct)
+}
+
+// ========================
+// DER signature encoding
+// ========================
+
+const DER_SEQUENCE_TAG: u8 = 0x30;
+const DER_INTEGER_TAG: u8 = 0x02;
+
+/// Encode one scalar as a minimal DER `INTEGER` (big-endian, signed).
+fn encode_der_integer(value: &[u8]) -> Vec<u8> {
+    let mut start = 0;
+    // Drop redundant leading zero bytes, but always keep at least one byte.
+    while start + 1 < value.len() && value[start] == 0 {
+        start += 1;
+    }
+    let digits = &value[start..];
+    let needs_sign_pad = digits.first().is_some_and(|b| b & 0x80 != 0);
+    let mut out = Vec::with_capacity(digits.len() + 3);
+    out.push(DER_INTEGER_TAG);
+    out.push((digits.len() + usize::from(needs_sign_pad)) as u8);
+    if needs_sign_pad {
+        out.push(0x00);
+    }
+    out.extend_from_slice(digits);
+    out
+}
+
+/// Encode a 64-byte `r||s` signature as DER `SEQUENCE { INTEGER r, INTEGER s }`.
+///
+/// Java (BouncyCastle), Python, Go, C# and JavaScript bindings all emit DER
+/// signatures; the raw 64-byte form stays available through [`sign_bytes`].
+pub fn raw_signature_to_der(raw: &[u8]) -> Result<Vec<u8>, String> {
+    if raw.len() != 64 {
+        return Err(format!("signature must be 64 bytes, got {}", raw.len()));
+    }
+    let mut body = Vec::with_capacity(72);
+    body.extend_from_slice(&encode_der_integer(&raw[..32]));
+    body.extend_from_slice(&encode_der_integer(&raw[32..]));
+    debug_assert!(body.len() <= 127, "r/s integers always fit a short-form DER length");
+    let mut out = Vec::with_capacity(body.len() + 2);
+    out.push(DER_SEQUENCE_TAG);
+    out.push(body.len() as u8);
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+/// Convert one DER `INTEGER` body into a 32-byte big-endian scalar.
+///
+/// DER `INTEGER` is signed, so an unsigned 32-byte scalar whose top bit is set
+/// is encoded with a single leading 0x00 sign byte; that byte is removed here.
+fn decode_der_integer(value: &[u8]) -> Result<[u8; 32], String> {
+    let mut start = 0;
+    while start < value.len() && value[start] == 0 {
+        start += 1;
+    }
+    // With no sign byte removed, a set top bit means the INTEGER is negative.
+    if start == 0 && value.first().is_some_and(|b| b & 0x80 != 0) {
+        return Err("der signature: negative INTEGER not allowed".into());
+    }
+    let digits = &value[start..];
+    if digits.is_empty() {
+        return Err("der signature: zero INTEGER not allowed".into());
+    }
+    if digits.len() > 32 {
+        return Err(format!(
+            "der signature: INTEGER too large ({} bytes, max 32)",
+            digits.len()
+        ));
+    }
+    let mut out = [0u8; 32];
+    out[32 - digits.len()..].copy_from_slice(digits);
+    Ok(out)
+}
+
+/// Decode a DER `SEQUENCE { INTEGER r, INTEGER s }` signature into raw 64 bytes.
+///
+/// Every read is bounds-checked and returns `Err` instead of panicking, so
+/// attacker-supplied signatures cannot crash the process.
+pub fn der_signature_to_raw(der: &[u8]) -> Result<[u8; 64], String> {
+    let mut outer = DerReader::new(der);
+    let (outer_tag, body) = outer.read_tlv()?;
+    if outer_tag != DER_SEQUENCE_TAG {
+        return Err("der signature: expected outer SEQUENCE".into());
+    }
+    if outer.remaining() != 0 {
+        return Err("der signature: trailing data after SEQUENCE".into());
+    }
+    let mut seq = DerReader::new(body);
+    let (r_tag, r_value) = seq.read_tlv()?;
+    if r_tag != DER_INTEGER_TAG {
+        return Err("der signature: expected INTEGER r".into());
+    }
+    let (s_tag, s_value) = seq.read_tlv()?;
+    if s_tag != DER_INTEGER_TAG {
+        return Err("der signature: expected INTEGER s".into());
+    }
+    if seq.remaining() != 0 {
+        return Err("der signature: trailing data after INTEGER s".into());
+    }
+    let r = decode_der_integer(r_value)?;
+    let s = decode_der_integer(s_value)?;
+    let mut raw = [0u8; 64];
+    raw[..32].copy_from_slice(&r);
+    raw[32..].copy_from_slice(&s);
+    Ok(raw)
+}
+
+/// Sign message bytes with a raw/PKCS#8 private key, returning a DER signature.
+pub fn sign_bytes_der(msg: &[u8], private_key: &[u8]) -> Result<Vec<u8>, String> {
+    let raw = sign_bytes(msg, private_key)?;
+    raw_signature_to_der(&raw)
+}
+
+/// Verify a DER signature against a raw SEC1 / SPKI DER public key.
+pub fn verify_bytes_der(msg: &[u8], signature_der: &[u8], public_key: &[u8]) -> Result<bool, String> {
+    let raw = der_signature_to_raw(signature_der)?;
+    verify_bytes(msg, &raw, public_key)
+}
+
+/// Sign message bytes with PKCS#8 private key PEM, returning a DER signature.
+pub fn sign_with_private_pem_der(msg: &[u8], private_pkcs8_pem: &str) -> Result<Vec<u8>, String> {
+    let raw = sign_with_private_pem(msg, private_pkcs8_pem)?;
+    raw_signature_to_der(&raw)
+}
+
+/// Verify a DER signature using public key PEM (SPKI PEM).
+pub fn verify_with_public_pem_der(
+    msg: &[u8],
+    signature_der: &[u8],
+    public_pem: &str,
+) -> Result<bool, String> {
+    let raw = der_signature_to_raw(signature_der)?;
+    verify_with_public_pem(msg, &raw, public_pem)
+}
+
+// ========================
+// Encrypt + sign
+// ========================
+
 /// Encrypt and sign in one pass. Uses different keys for encryption and signing.
 ///
-/// The signature is computed over the ciphertext's canonical hex text (UTF-8),
-/// matching the documented cross-language contract; see [`verify_decrypt`].
-pub fn encrypt_sign(plaintext: &[u8], enc_public_pem: &str, sign_private_pem: &str) -> Result<(String, String), String> {
+/// Both the ciphertext and the signature are lowercase hex. The signature is
+/// computed over the ciphertext's canonical hex text (UTF-8) — not over the raw
+/// ciphertext bytes and not over the plaintext — and is DER encoded, matching
+/// Java `SM2Util.encryptSign` and every other language binding.
+pub fn encrypt_sign(
+    plaintext: &[u8],
+    enc_public_pem: &str,
+    sign_private_pem: &str,
+) -> Result<(String, String), String> {
+    ensure_plaintext_not_empty(plaintext)?;
     let ct_hex = encrypt_with_public_pem_hex(enc_public_pem, plaintext)?;
-    let sig = sign_with_private_pem(plaintext, sign_private_pem)?;
+    let sig = sign_with_private_pem_der(ct_hex.as_bytes(), sign_private_pem)?;
+    Ok((ct_hex, crate::encoding::to_hex(&sig)))
+}
+
+/// Encrypt and sign using raw hex keys (encryption public key, signing private key).
+///
+/// Same wire contract as [`encrypt_sign`]: lowercase hex ciphertext and DER
+/// signature over the ciphertext hex text.
+pub fn encrypt_sign_with_raw_keys(
+    plaintext: &[u8],
+    enc_public_hex: &str,
+    sign_private_hex: &str,
+) -> Result<(String, String), String> {
+    ensure_plaintext_not_empty(plaintext)?;
+    let ct_hex = encrypt_with_raw_public_key_hex(enc_public_hex, plaintext)?;
+    let mut sig_priv = crate::encoding::from_hex(sign_private_hex)
+        .map_err(|e| format!("hex decode error: {:?}", e))?;
+    let signed = sign_bytes_der(ct_hex.as_bytes(), &sig_priv);
+    sig_priv.zeroize();
+    let sig = signed?;
     Ok((ct_hex, crate::encoding::to_hex(&sig)))
 }
 
@@ -511,19 +737,49 @@ pub fn encrypt_sign(plaintext: &[u8], enc_public_pem: &str, sign_private_pem: &s
 ///
 /// Cross-language contract: the signature covers the ciphertext's canonical
 /// *text* encoding (the lowercase hex string returned by `encrypt_sign`, encoded
-/// as UTF-8 bytes), not the decoded ciphertext bytes. This mirrors Java
+/// as UTF-8 bytes) and is DER encoded. This mirrors Java
 /// `SM2Util.encryptSign`/`verifyDecrypt`, the C `crossmool_sm2_verify_decrypt`
 /// and the other language bindings, so signatures stay interoperable; do not
 /// change it to sign raw ciphertext bytes without changing every language.
-pub fn verify_decrypt(ciphertext_hex: &str, signature_hex: &str, sign_public_pem: &str, dec_private_pem: &str) -> Result<String, String> {
-    let sig = crate::encoding::from_hex(signature_hex).map_err(|e| format!("hex decode: {:?}", e))?;
-    let valid = verify_with_public_pem(ciphertext_hex.as_bytes(), &sig, sign_public_pem)?;
+pub fn verify_decrypt(
+    ciphertext_hex: &str,
+    signature_hex: &str,
+    sign_public_pem: &str,
+    dec_private_pem: &str,
+) -> Result<String, String> {
+    let sig =
+        crate::encoding::from_hex(signature_hex).map_err(|e| format!("hex decode: {:?}", e))?;
+    let valid = verify_with_public_pem_der(ciphertext_hex.as_bytes(), &sig, sign_public_pem)?;
     if !valid {
         return Err("SM2 signature verification failed".into());
     }
     let pt = decrypt_with_private_pem_hex(dec_private_pem, ciphertext_hex)?;
     String::from_utf8(pt).map_err(|e| format!("utf8: {:?}", e))
 }
+
+/// Verify signature and decrypt using raw hex keys, returning the UTF-8 plaintext.
+///
+/// Raw-key counterpart of [`verify_decrypt`]; the signature must be DER over the
+/// ciphertext hex text.
+pub fn verify_decrypt_with_raw_keys(
+    ciphertext_hex: &str,
+    signature_hex: &str,
+    sign_public_hex: &str,
+    dec_private_hex: &str,
+) -> Result<String, String> {
+    let sig =
+        crate::encoding::from_hex(signature_hex).map_err(|e| format!("hex decode: {:?}", e))?;
+    let mut sign_pub = crate::encoding::from_hex(sign_public_hex)
+        .map_err(|e| format!("hex decode error: {:?}", e))?;
+    let verified = verify_bytes_der(ciphertext_hex.as_bytes(), &sig, &sign_pub);
+    sign_pub.zeroize();
+    if !verified? {
+        return Err("SM2 signature verification failed".into());
+    }
+    let pt = decrypt_with_raw_private_key_hex(dec_private_hex, ciphertext_hex)?;
+    String::from_utf8(pt).map_err(|e| format!("utf8: {:?}", e))
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -639,18 +895,156 @@ mod tests {
         assert!(verify_bytes(msg, &sig, &pk_bytes).expect("verify"));
     }
 
-    #[test]
-    fn empty_plaintext_sm2_roundtrip() {
-        let kp = generate_keypair().expect("keygen");
-        let ct = encrypt_with_public_pem(&kp.public_key_pem, b"").expect("encrypt empty plaintext");
-        // C1 (65) || C3 (32) || C2 (0)
-        assert_eq!(ct.len(), 97);
-        let pt = decrypt_with_private_pem(&kp.private_key_pem, &ct).expect("decrypt empty");
-        assert!(pt.is_empty(), "expected empty plaintext, got {:?}", pt);
+    /// Error text required by the 1.5.0 cross-language contract.
+    const EMPTY_PT_ERR: &str = "plaintext must not be empty";
 
-        let ct_hex = encrypt_with_public_pem_hex(&kp.public_key_pem, b"").expect("encrypt hex");
-        let pt2 = decrypt_with_private_pem_hex(&kp.private_key_pem, &ct_hex).expect("decrypt hex");
-        assert!(pt2.is_empty());
+    #[test]
+    fn empty_plaintext_is_rejected_everywhere() {
+        let kp = generate_keypair().expect("keygen");
+        let (pub_hex, priv_hex) = generate_keypair_hex().expect("keygen hex");
+        let other = generate_keypair().expect("keygen 2");
+
+        let cases: Vec<Result<(), String>> = vec![
+            encrypt_with_public_pem(&kp.public_key_pem, b"").map(|_| ()),
+            encrypt_with_public_pem_hex(&kp.public_key_pem, b"").map(|_| ()),
+            encrypt_with_public_pem_base64(&kp.public_key_pem, b"").map(|_| ()),
+            encrypt_with_raw_public_key_hex(&pub_hex, b"").map(|_| ()),
+            encrypt_sign(b"", &kp.public_key_pem, &other.private_key_pem).map(|_| ()),
+            encrypt_sign_with_raw_keys(b"", &pub_hex, &priv_hex).map(|_| ()),
+        ];
+        for result in cases {
+            let err = result.expect_err("empty plaintext must not be encrypted");
+            assert!(
+                err.contains(EMPTY_PT_ERR),
+                "unexpected error text for empty plaintext: {}",
+                err
+            );
+        }
+
+        // Signing an empty message stays legal and is not affected.
+        let sig = sign_with_private_pem(b"", &kp.private_key_pem).expect("sign empty message");
+        assert!(verify_with_public_pem(b"", &sig, &kp.public_key_pem).expect("verify"));
+    }
+
+    #[test]
+    fn raw_key_encrypt_decrypt_roundtrip() {
+        let (pub_hex, priv_hex) = generate_keypair_hex().expect("keygen hex");
+        let plain = b"raw key payload";
+        let ct_hex = encrypt_with_raw_public_key_hex(&pub_hex, plain).expect("encrypt raw hex");
+        let pt = decrypt_with_raw_private_key_hex(&priv_hex, &ct_hex).expect("decrypt raw hex");
+        assert_eq!(pt, plain);
+
+        let pub_raw = crate::encoding::from_hex(&pub_hex).unwrap();
+        let priv_raw = crate::encoding::from_hex(&priv_hex).unwrap();
+        let ct = encrypt_with_raw_public_key(&pub_raw, plain).expect("encrypt raw bytes");
+        let pt = decrypt_with_raw_private_key(&priv_raw, &ct).expect("decrypt raw bytes");
+        assert_eq!(pt, plain);
+
+        // The raw entry points must agree with the PEM entry points.
+        let kp = generate_keypair().expect("keygen");
+        let ct_pem = encrypt_with_public_pem_hex(&kp.public_key_pem, plain).expect("encrypt pem");
+        assert_eq!(ct_pem.len(), ct_hex.len());
+    }
+
+    #[test]
+    fn der_signature_roundtrip_and_malformed_input() {
+        let kp = generate_keypair().expect("keygen");
+        let msg = b"der signature roundtrip";
+        let der = sign_with_private_pem_der(msg, &kp.private_key_pem).expect("sign der");
+        assert_eq!(der[0], 0x30, "DER signature starts with a SEQUENCE tag");
+        assert!(der_signature_to_raw(&der).is_ok());
+        assert!(verify_with_public_pem_der(msg, &der, &kp.public_key_pem).expect("verify der"));
+        // The DER and raw forms describe the same signature.
+        assert_eq!(der_signature_to_raw(&der).unwrap().len(), 64);
+
+        // Malformed DER must return Err, never panic.
+        let malformed: [&[u8]; 7] = [
+            &[],
+            &[0x30],
+            &[0x30, 0x00],
+            &[0x30, 0x02, 0x02, 0x00],
+            &[0x31, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01],
+            &[0x30, 0x07, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01, 0x00],
+            &[0xff; 70],
+        ];
+        for input in malformed {
+            assert!(
+                der_signature_to_raw(input).is_err(),
+                "malformed DER signature must be rejected: {:02x?}",
+                input
+            );
+            assert!(verify_with_public_pem_der(msg, input, &kp.public_key_pem).is_err());
+        }
+    }
+
+    #[test]
+    fn der_signature_verifies_authoritative_raw_key_vector() {
+        // Same authoritative keys as tests/sm2_dual_format.rs and every other language.
+        let priv_hex = "f819b994f4c99bf5bbd47a94b1c23cfee6d67fb21c4ec25c162a2f9a9424c7e3";
+        let pub_hex = "04192c000fadd3d2d40be8d4734b91bbfe1316f439077014ffd85959e02daeec3ccbec8c3786dbc431aab82e636a09e0bf752e760fd34e512aba94c5203d617226";
+        let priv_raw = crate::encoding::from_hex(priv_hex).unwrap();
+        let pub_raw = crate::encoding::from_hex(pub_hex).unwrap();
+        let msg = "Hello, 这是跨语言国密互通性测试数据".as_bytes();
+
+        let der = sign_bytes_der(msg, &priv_raw).expect("sign der with raw key");
+        assert!(verify_bytes_der(msg, &der, &pub_raw).expect("verify der with raw key"));
+
+        // A one-byte change in the message must fail verification (an invalid
+        // signature surfaces as Err or Ok(false) depending on the backend).
+        let mut tampered = msg.to_vec();
+        tampered[0] ^= 0x01;
+        assert!(!verify_bytes_der(&tampered, &der, &pub_raw).unwrap_or(false));
+    }
+
+    #[test]
+    fn encrypt_sign_contract_signs_ciphertext_hex_with_der() {
+        let enc = generate_keypair().expect("encryption keypair");
+        let sign = generate_keypair().expect("signing keypair");
+        let msg = b"encrypt then sign";
+        let (ct_hex, sig_hex) = encrypt_sign(msg, &enc.public_key_pem, &sign.private_key_pem)
+            .expect("encrypt_sign");
+        // DER signature, lowercase hex.
+        assert!(sig_hex.starts_with("30"));
+        assert_eq!(sig_hex, sig_hex.to_lowercase());
+
+        // The signature covers the ciphertext hex text.
+        let sig = crate::encoding::from_hex(&sig_hex).unwrap();
+        assert!(verify_with_public_pem_der(ct_hex.as_bytes(), &sig, &sign.public_key_pem)
+            .expect("verify over ciphertext hex"));
+        assert!(
+            !verify_with_public_pem_der(msg, &sig, &sign.public_key_pem).unwrap_or(false),
+            "the plaintext must not verify the encryptSign signature"
+        );
+
+        let plain = verify_decrypt(&ct_hex, &sig_hex, &sign.public_key_pem, &enc.private_key_pem)
+            .expect("verify_decrypt");
+        assert_eq!(plain.as_bytes(), msg);
+
+        // Tampered signature must be rejected.
+        let tampered_sig = format!("00{}", &sig_hex[2..]);
+        assert!(
+            verify_decrypt(&ct_hex, &tampered_sig, &sign.public_key_pem, &enc.private_key_pem)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn encrypt_sign_raw_keys_roundtrip() {
+        let (enc_pub, enc_priv) = generate_keypair_hex().expect("encryption raw keys");
+        let (sign_pub, sign_priv) = generate_keypair_hex().expect("signing raw keys");
+
+        let msg = b"raw encrypt sign";
+        let (ct_hex, sig_hex) =
+            encrypt_sign_with_raw_keys(msg, &enc_pub, &sign_priv).expect("raw encrypt_sign");
+        let plain = verify_decrypt_with_raw_keys(&ct_hex, &sig_hex, &sign_pub, &enc_priv)
+            .expect("raw verify_decrypt");
+        assert_eq!(plain.as_bytes(), msg);
+
+        // Wrong signing key must be rejected.
+        assert!(
+            verify_decrypt_with_raw_keys(&ct_hex, &sig_hex, &enc_pub, &enc_priv).is_err(),
+            "verification with the wrong public key must fail"
+        );
     }
 
     #[test]

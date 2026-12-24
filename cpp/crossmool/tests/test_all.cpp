@@ -12,6 +12,7 @@
 #include "HexUtil.h"
 #include "Base64Util.h"
 #include "StringUtil.h"
+#include "SecureZero.h"
 
 static int total = 0, passed = 0;
 
@@ -263,6 +264,138 @@ void test_utils() {
     TEST("StringUtil isBase64", StringUtil::isBase64String("SGVsbG8="));
 }
 
+/* Expect the given expression to throw std::invalid_argument with the exact
+ * message from the 1.5.0 cross-language contract. */
+#define CHECK_INVALID_ARGUMENT(name, expr, expected_msg) do { \
+    total++; \
+    bool matched_ = false; \
+    std::string got_; \
+    try { \
+        (void)(expr); \
+        got_ = "<no exception>"; \
+    } catch (const std::invalid_argument& e) { \
+        got_ = e.what(); \
+        matched_ = (got_ == (expected_msg)); \
+    } catch (const std::exception& e) { \
+        got_ = std::string("wrong type: ") + e.what(); \
+    } \
+    std::cout << "  [" << (matched_ ? "PASS" : "FAIL") << "] " << name \
+              << (matched_ ? "" : (" -> got: " + got_)) << std::endl; \
+    if (matched_) passed++; \
+} while (0)
+
+void test_security_150() {
+    std::cout << "\n--- Security (1.5.0) ---\n";
+
+    /* --- secureZero() / ScopedZero really clear the memory --- */
+    unsigned char scratch[64];
+    std::memset(scratch, 0xA5, sizeof(scratch));
+    crossmool::secureZero(scratch, sizeof(scratch));
+    bool all_zero = true;
+    for (size_t i = 0; i < sizeof(scratch); ++i) {
+        if (static_cast<volatile unsigned char*>(scratch)[i] != 0x00) {
+            all_zero = false;
+            break;
+        }
+    }
+    TEST("secureZero clears buffer", all_zero);
+
+    {
+        unsigned char guarded[32];
+        std::memset(guarded, 0x5A, sizeof(guarded));
+        {
+            crossmool::ScopedZero guard(guarded, sizeof(guarded));
+        }
+        bool wiped = true;
+        for (size_t i = 0; i < sizeof(guarded); ++i) {
+            if (static_cast<volatile unsigned char*>(guarded)[i] != 0x00) {
+                wiped = false;
+                break;
+            }
+        }
+        TEST("ScopedZero wipes on scope exit", wiped);
+    }
+
+    /* --- empty plaintext is rejected on every SM2 encrypt entry point --- */
+    auto kp = SM2Util::generateKeyPairHex();
+    const std::string kEmptyMsg = "plaintext must not be empty";
+    std::vector<unsigned char> empty_bytes;
+    std::vector<unsigned char> pub_bytes = HexUtil::decodeHexStr(kp.publicKey);
+
+    CHECK_INVALID_ARGUMENT("encrypt(empty) rejected",
+                           SM2Util::encrypt("", kp.publicKey), kEmptyMsg);
+    CHECK_INVALID_ARGUMENT("encryptToHex(empty) rejected",
+                           SM2Util::encryptToHex("", kp.publicKey), kEmptyMsg);
+    CHECK_INVALID_ARGUMENT("encryptToBase64(empty) rejected",
+                           SM2Util::encryptToBase64("", kp.publicKey), kEmptyMsg);
+    CHECK_INVALID_ARGUMENT("encryptToBytes(empty bytes) rejected",
+                           SM2Util::encryptToBytes(empty_bytes, pub_bytes), kEmptyMsg);
+    CHECK_INVALID_ARGUMENT("encryptSign(empty) rejected",
+                           SM2Util::encryptSign("", kp.publicKey, kp.privateKey, false),
+                           kEmptyMsg);
+
+    /* --- signing an empty message stays legal (GB/T 32918.2) --- */
+    bool empty_sign_ok = false;
+    std::string empty_sig;
+    try {
+        empty_sig = SM2Util::signToHex("", kp.privateKey);
+        empty_sign_ok = !empty_sig.empty() &&
+                        SM2Util::verify("", kp.publicKey, empty_sig);
+    } catch (const std::exception&) {
+        empty_sign_ok = false;
+    }
+    TEST("sign(empty) still allowed and verifies", empty_sign_ok);
+
+    /* --- zeroization must not disturb normal operations --- */
+    const std::string msg = "zeroization regression";
+    bool roundtrip_ok = false;
+    try {
+        std::string ct = SM2Util::encrypt(msg, kp.publicKey);
+        roundtrip_ok = (SM2Util::decrypt(ct, kp.privateKey) == msg);
+    } catch (const std::exception&) {
+        roundtrip_ok = false;
+    }
+    TEST("encrypt/decrypt still works", roundtrip_ok);
+
+    bool sign_ok = false;
+    try {
+        std::string sig = SM2Util::signToHex(msg, kp.privateKey);
+        sign_ok = SM2Util::verify(msg, kp.publicKey, sig);
+    } catch (const std::exception&) {
+        sign_ok = false;
+    }
+    TEST("sign/verify still works", sign_ok);
+
+    /* --- caller supplied SM4-GCM IV is reproducible --- */
+    std::string sm4_key_hex = "0123456789abcdeffedcba9876543210";
+    std::string sm4_iv_hex  = "000102030405060708090a0b";
+    auto sm4_key = SM4Util::parseHexKey(sm4_key_hex);
+    auto sm4_iv  = HexUtil::decodeHexStr(sm4_iv_hex);
+    auto sm4_input = StringUtil::stringToBytes(msg, "UTF-8");
+    std::string iv_ct1 = SM4Util::encryptGcmWithIv(sm4_key, sm4_iv, sm4_input);
+    std::string iv_ct2 = SM4Util::encryptGcmWithIv(sm4_key, sm4_iv, sm4_input);
+    TEST("encryptGcmWithIv deterministic", !iv_ct1.empty() && iv_ct1 == iv_ct2);
+    TEST("encryptGcmWithIv uses caller iv", iv_ct1.rfind(sm4_iv_hex, 0) == 0);
+    auto iv_pt = SM4Util::decryptGcm(sm4_key, iv_ct1);
+    TEST("encryptGcmWithIv roundtrip", iv_pt == sm4_input);
+
+    bool iv_rejected = false;
+    try {
+        SM4Util::encryptGcmWithIv(sm4_key, std::vector<unsigned char>(8, 0), sm4_input);
+    } catch (const std::invalid_argument&) {
+        iv_rejected = true;
+    }
+    TEST("encryptGcmWithIv rejects bad iv length", iv_rejected);
+
+    bool key_rejected = false;
+    try {
+        SM4Util::encryptGcmWithIv(std::vector<unsigned char>(8, 0), sm4_iv, sm4_input);
+    } catch (const std::invalid_argument&) {
+        key_rejected = true;
+    }
+    TEST("encryptGcmWithIv rejects bad key length", key_rejected);
+}
+
 int main() {
     std::cout << "========================================" << std::endl;
     std::cout << "  crossmool-cpp Unit Test Suite" << std::endl;
@@ -277,6 +410,7 @@ int main() {
         test_sm3_digest();
         test_sm3_hmac();
         test_sm4_gcm();
+        test_security_150();
 
         std::cout << "\n========================================" << std::endl;
         std::cout << "  Results: " << passed << " / " << total << " passed";

@@ -4,6 +4,19 @@
 > 涵盖 8 种编程语言实现：C、C++、C#、Java、Python、Go、Rust、JavaScript。
 >
 > **版本**: v1.0 | **文档日期**: 2026-06-29
+>
+> ⚠️ **1.5.0 增量说明（2026-12-24）**：本文件主体仍是 1.0 基线，下列 1.5.0 新增/变更的签名**尚未逐条回填**，以各语言 ReadMe 与 [`contract-1.5.0.md`](contract-1.5.0.md)、[`1.5.0-release-notes.md`](1.5.0-release-notes.md) 为准：
+>
+> | 语言 | 1.5.0 变更 |
+> |---|---|
+> | C | 新增 `crossmool_secure_zero()`、`crossmool_sm4_encrypt_gcm_hex_iv()`；SM2 空明文返回 `CROSSMOOL_ERR_INVALID_PARAM` |
+> | C++ | 新增 `crossmool::secureZero()` / `ScopedZero`、`SM4Util::encryptGcmWithIv()`；SM2 空明文抛 `std::invalid_argument("plaintext must not be empty")` |
+> | C# | 新增 `TextFormat` 枚举与 `decrypt(..., TextFormat)` / `verifyDecrypt(..., TextFormat)` / `SM4Util.DecryptGcm(..., TextFormat)` 重载；密钥异常收敛为 `InvalidSM2PublicKeyException` / `InvalidSM2PrivateKeyException` |
+> | Java | `SM2KeyUtil` 增加 `(byte[], boolean allowExplicitParams)` 重载；曲线 OID 强校验；空明文 `IllegalArgumentException("plaintext must not be empty")` |
+> | Python | `SM4Util.encrypt_gcm(..., iv=None)` / `encrypt_gcm_hex(..., iv=None)` 新增可选 IV |
+> | Go | 新增 `ErrGCMAuth` 哨兵；`VerifyBytes` 兼容 64 字节 `r‖s`；删除 `cmd/interop_test`、`cmd/interop_data`、`cmd/sm2_cross_test` |
+> | JavaScript | SM4 `encryptGcm*` / `decryptGcm*` 参数顺序改为 **key 在前**；新增 `encryptGcmWithIv()`、`decryptGcmFromBase64()` |
+> | Rust | `encrypt_sign` 改为签名「密文 hex 文本」并输出 DER hex；新增 `sign_bytes_der` / `verify_bytes_der` 与裸密钥 API |
 
 ---
 

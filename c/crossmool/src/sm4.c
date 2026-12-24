@@ -47,6 +47,7 @@ int crossmool_sm4_generate_key_hex(char** key_hex) {
 
     ret = crossmool_hex_encode(key, CROSSMOOL_SM4_KEY_SIZE, key_hex);
 
+    crossmool_secure_zero(key, sizeof(key));
     return ret;
 }
 
@@ -56,7 +57,9 @@ int crossmool_sm4_generate_key_base64(char** key_base64) {
     if (key_base64 == NULL) return CROSSMOOL_ERR_INVALID_PARAM;
     ret = crossmool_sm4_generate_key(key);
     if (ret != CROSSMOOL_SUCCESS) return ret;
-    return crossmool_base64_encode(key, CROSSMOOL_SM4_KEY_SIZE, key_base64);
+    ret = crossmool_base64_encode(key, CROSSMOOL_SM4_KEY_SIZE, key_base64);
+    crossmool_secure_zero(key, sizeof(key));
+    return ret;
 }
 
 /**
@@ -77,12 +80,15 @@ int crossmool_sm4_parse_hex_key(const char* hex_key, unsigned char* key) {
     ret = crossmool_hex_decode(hex_key, &decoded_key, &key_len);
     if (ret != CROSSMOOL_SUCCESS || key_len != CROSSMOOL_SM4_KEY_SIZE) {
         if (decoded_key) {
+            crossmool_secure_zero(decoded_key, key_len);
             free(decoded_key);
         }
         return CROSSMOOL_ERR_KEY_INVALID;
     }
 
     memcpy(key, decoded_key, CROSSMOOL_SM4_KEY_SIZE);
+    /* 明文密钥的解析中间缓冲区必须擦除 */
+    crossmool_secure_zero(decoded_key, key_len);
     free(decoded_key);
 
     return CROSSMOOL_SUCCESS;
@@ -106,22 +112,16 @@ int crossmool_sm4_generate_iv(unsigned char* iv) {
 }
 
 /**
- * SM4 GCM 模式加密（返回 HEX 字符串）【优先使用】
+ * 内部：使用调用方提供的 IV 执行 GCM 加密
  * 输出格式：Hex(IV[12字节] + 密文 + Tag[16字节])
- * @param key 密钥（16 字节）
- * @param plaintext 明文数据
- * @param plaintext_len 明文长度
- * @param ciphertext_hex 输出参数，存储 HEX 编码的 IV+密文+Tag
- * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 ciphertext_hex 内存
  */
-int crossmool_sm4_encrypt_gcm_hex(
+static int sm4_gcm_encrypt_hex_with_iv(
     const unsigned char* key,
+    const unsigned char* iv,
     const unsigned char* plaintext,
     size_t plaintext_len,
     char** ciphertext_hex
 ) {
-    unsigned char iv[CROSSMOOL_SM4_GCM_IV_SIZE];
     unsigned char* ciphertext = NULL;
     unsigned char tag[CROSSMOOL_SM4_GCM_TAG_SIZE];
     unsigned char* combined = NULL;
@@ -129,18 +129,8 @@ int crossmool_sm4_encrypt_gcm_hex(
     SM4_KEY sm4_key;
     int ret;
 
-    if (key == NULL || plaintext == NULL || ciphertext_hex == NULL) {
-        return CROSSMOOL_ERR_INVALID_PARAM;
-    }
-
-    /* 生成随机 IV */
-    ret = crossmool_sm4_generate_iv(iv);
-    if (ret != CROSSMOOL_SUCCESS) {
-        return ret;
-    }
-
-    /* 分配密文缓冲区（GCM 密文长度与明文相同，无填充） */
-    ciphertext = (unsigned char*)malloc(plaintext_len);
+    /* 分配密文缓冲区（GCM 密文长度与明文相同，无填充；len == 0 时留 1 字节避免 malloc(0) 歧义） */
+    ciphertext = (unsigned char*)malloc(plaintext_len > 0 ? plaintext_len : 1);
     if (ciphertext == NULL) {
         return CROSSMOOL_ERR_MEMORY_ALLOC;
     }
@@ -150,14 +140,19 @@ int crossmool_sm4_encrypt_gcm_hex(
     if (sm4_gcm_encrypt(&sm4_key, iv, CROSSMOOL_SM4_GCM_IV_SIZE,
             NULL, 0, plaintext, plaintext_len,
             ciphertext, CROSSMOOL_SM4_GCM_TAG_SIZE, tag) != 1) {
+        /* 密钥扩展结果必须擦除后再返回 */
+        crossmool_secure_zero(&sm4_key, sizeof(sm4_key));
+        crossmool_secure_zero(tag, sizeof(tag));
         free(ciphertext);
         return CROSSMOOL_ERR_ENCRYPT_DECRYPT;
     }
+    crossmool_secure_zero(&sm4_key, sizeof(sm4_key));
 
     /* 组合 IV + 密文 + Tag */
     combined_len = CROSSMOOL_SM4_GCM_IV_SIZE + plaintext_len + CROSSMOOL_SM4_GCM_TAG_SIZE;
     combined = (unsigned char*)malloc(combined_len);
     if (combined == NULL) {
+        crossmool_secure_zero(ciphertext, plaintext_len);
         free(ciphertext);
         return CROSSMOOL_ERR_MEMORY_ALLOC;
     }
@@ -174,6 +169,64 @@ int crossmool_sm4_encrypt_gcm_hex(
     free(combined);
 
     return ret;
+}
+
+/**
+ * SM4 GCM 模式加密（返回 HEX 字符串）【优先使用】
+ * 输出格式：Hex(IV[12字节] + 密文 + Tag[16字节])
+ * @param key 密钥（16 字节）
+ * @param plaintext 明文数据
+ * @param plaintext_len 明文长度
+ * @param ciphertext_hex 输出参数，存储 HEX 编码的 IV+密文+Tag
+ * @return 成功返回 0，失败返回负数错误码
+ * @note 调用者需调用 free() 释放 ciphertext_hex 内存
+ */
+int crossmool_sm4_encrypt_gcm_hex(
+    const unsigned char* key,
+    const unsigned char* plaintext,
+    size_t plaintext_len,
+    char** ciphertext_hex
+) {
+    unsigned char iv[CROSSMOOL_SM4_GCM_IV_SIZE];
+    int ret;
+
+    if (key == NULL || plaintext == NULL || ciphertext_hex == NULL) {
+        return CROSSMOOL_ERR_INVALID_PARAM;
+    }
+
+    /* 生成随机 IV */
+    ret = crossmool_sm4_generate_iv(iv);
+    if (ret != CROSSMOOL_SUCCESS) {
+        return ret;
+    }
+
+    return sm4_gcm_encrypt_hex_with_iv(key, iv, plaintext, plaintext_len, ciphertext_hex);
+}
+
+/**
+ * SM4 GCM 模式加密（使用调用方指定的 IV，返回 HEX 字符串）
+ * 输出格式：Hex(IV[12字节] + 密文 + Tag[16字节])
+ * @param key 密钥（16 字节）
+ * @param iv 调用方指定的 IV（12 字节）
+ * @param plaintext 明文数据
+ * @param plaintext_len 明文长度
+ * @param ciphertext_hex 输出参数，存储 HEX 编码的 IV+密文+Tag
+ * @return 成功返回 0，失败返回负数错误码
+ * @note 该接口用于跨语言互通测试等需要固定 IV 复现密文的场景，
+ *       常规业务请使用 crossmool_sm4_encrypt_gcm_hex() 由库内部生成随机 IV。
+ */
+int crossmool_sm4_encrypt_gcm_hex_iv(
+    const unsigned char* key,
+    const unsigned char* iv,
+    const unsigned char* plaintext,
+    size_t plaintext_len,
+    char** ciphertext_hex
+) {
+    if (key == NULL || iv == NULL || plaintext == NULL || ciphertext_hex == NULL) {
+        return CROSSMOOL_ERR_INVALID_PARAM;
+    }
+
+    return sm4_gcm_encrypt_hex_with_iv(key, iv, plaintext, plaintext_len, ciphertext_hex);
 }
 
 /**
@@ -215,9 +268,12 @@ int crossmool_sm4_encrypt_gcm_base64(
     if (sm4_gcm_encrypt(&sm4_key, iv, CROSSMOOL_SM4_GCM_IV_SIZE,
             NULL, 0, plaintext, plaintext_len,
             ciphertext, CROSSMOOL_SM4_GCM_TAG_SIZE, tag) != 1) {
+        crossmool_secure_zero(&sm4_key, sizeof(sm4_key));
+        crossmool_secure_zero(ciphertext, plaintext_len);
         free(ciphertext);
         return CROSSMOOL_ERR_ENCRYPT_DECRYPT;
     }
+    crossmool_secure_zero(&sm4_key, sizeof(sm4_key));
 
     /* 组合 IV + 密文 + Tag */
     combined_len = CROSSMOOL_SM4_GCM_IV_SIZE + plaintext_len + CROSSMOOL_SM4_GCM_TAG_SIZE;
@@ -295,11 +351,14 @@ int crossmool_sm4_decrypt_gcm_hex(
     if (sm4_gcm_decrypt(&sm4_key, iv, CROSSMOOL_SM4_GCM_IV_SIZE,
             NULL, 0, ciphertext, ciphertext_len,
             tag, CROSSMOOL_SM4_GCM_TAG_SIZE, output) != 1) {
+        crossmool_secure_zero(&sm4_key, sizeof(sm4_key));
+        crossmool_secure_zero(output, ciphertext_len);
         free(output);
         free(decoded);
         return CROSSMOOL_ERR_ENCRYPT_DECRYPT;
     }
 
+    crossmool_secure_zero(&sm4_key, sizeof(sm4_key));
     free(decoded);
 
     *plaintext = output;
@@ -362,11 +421,14 @@ int crossmool_sm4_decrypt_gcm_base64(
     if (sm4_gcm_decrypt(&sm4_key, iv, CROSSMOOL_SM4_GCM_IV_SIZE,
             NULL, 0, ciphertext, ciphertext_len,
             tag, CROSSMOOL_SM4_GCM_TAG_SIZE, output) != 1) {
+        crossmool_secure_zero(&sm4_key, sizeof(sm4_key));
+        crossmool_secure_zero(output, ciphertext_len);
         free(output);
         free(decoded);
         return CROSSMOOL_ERR_ENCRYPT_DECRYPT;
     }
 
+    crossmool_secure_zero(&sm4_key, sizeof(sm4_key));
     free(decoded);
 
     *plaintext = output;

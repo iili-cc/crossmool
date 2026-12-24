@@ -95,6 +95,18 @@ CROSSMOOL_API int crossmool_bytes_to_string(
 );
 
 /**
+ * 安全擦除内存（编译器不会优化掉）
+ *
+ * Overwrites len bytes at ptr with zeros using a mechanism the compiler may not
+ * elide (SecureZeroMemory / explicit_bzero / volatile writes). Use it on any
+ * stack or heap copy of private keys, scalar values, key schedules and KDF
+ * intermediate buffers right before the buffer goes out of scope or is freed.
+ * @param ptr 待擦除缓冲区起始地址（NULL 安全跳过）
+ * @param len 待擦除字节数
+ */
+CROSSMOOL_API void crossmool_secure_zero(void* ptr, size_t len);
+
+/**
  * 清理全局资源（可选调用）
  */
 CROSSMOOL_API void crossmool_cleanup(void);

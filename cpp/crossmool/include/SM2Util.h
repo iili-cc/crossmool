@@ -151,4 +151,11 @@ public:
     static std::string importKeyPem(const std::string& pem, const std::string& type);
 };
 
+// 1.5.1: the classes stay in the global namespace for source compatibility, but
+// the documented spelling `crossmool::SM2Util` is provided as an alias so both
+// forms compile. Moving the classes themselves into a namespace is a 2.0 change.
+namespace crossmool {
+using ::SM2Util;
+}
+
 #endif // SM2UTIL_H

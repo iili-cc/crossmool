@@ -76,6 +76,14 @@ dist/
 java/crossmool/classpath.txt
 java/crossmool/cp.txt
 java/crossmool/-
+
+# Native build trees and vendored dependencies
 build-vcpkg-test/
 build131/
-build-vcpkg-test/
+rust/crossmool/target/
+c/crossmool/gmssl_install/
+testcase/
+
+# Local verification logs
+.verify/
+/.qa

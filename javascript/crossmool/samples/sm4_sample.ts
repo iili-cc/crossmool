@@ -45,10 +45,10 @@ function main() {
   // ==================== 2. Hex 输出 GCM 加解密 ====================
   console.log('>>> 2. 使用 Hex 密钥进行 GCM 加解密');
 
-  const encryptedHex = SM4Util.encryptGcmString(originalContent, hexKey);
+  const encryptedHex = SM4Util.encryptGcmString(hexKey, originalContent);
   console.log(`  Encrypted (Hex) ::: ${encryptedHex.substring(0, 150)}...`);
 
-  const decryptedHex = SM4Util.decryptGcmToString(encryptedHex, hexKey);
+  const decryptedHex = SM4Util.decryptGcmToString(hexKey, encryptedHex);
   console.log(`  Decrypted (Hex) ::: ${decryptedHex}`);
   console.log(`  WhetherDecryptEqualsOriginalContent (Hex) ::: ${originalContent === decryptedHex}`);
   console.log();
@@ -56,10 +56,10 @@ function main() {
   // ==================== 3. Base64 输出 GCM 加解密 ====================
   console.log('>>> 3. 使用 Base64 输出进行 GCM 加解密');
 
-  const encryptedB64 = SM4Util.encryptGcmString(originalContent, hexKey, undefined, true);
+  const encryptedB64 = SM4Util.encryptGcmString(hexKey, originalContent, undefined, true);
   console.log(`  Encrypted (Base64) ::: ${encryptedB64.substring(0, 100)}...`);
 
-  const decryptedB64 = SM4Util.decryptGcmToString(encryptedB64, hexKey);
+  const decryptedB64 = SM4Util.decryptGcmToString(hexKey, encryptedB64);
   console.log(`  Decrypted (Base64) ::: ${decryptedB64}`);
   console.log(`  WhetherDecryptEqualsOriginalContent (Base64) ::: ${originalContent === decryptedB64}`);
   console.log();
@@ -67,8 +67,8 @@ function main() {
   // ==================== 4. 随机 IV 验证 ====================
   console.log('>>> 4. 随机 IV 验证（每次 GCM 加密密文不同）');
 
-  const ct1 = SM4Util.encryptGcmString('Same plaintext', hexKey);
-  const ct2 = SM4Util.encryptGcmString('Same plaintext', hexKey);
+  const ct1 = SM4Util.encryptGcmString(hexKey, 'Same plaintext');
+  const ct2 = SM4Util.encryptGcmString(hexKey, 'Same plaintext');
   console.log(`  Ciphertext 1 ::: ${ct1.substring(0, 50)}...`);
   console.log(`  Ciphertext 2 ::: ${ct2.substring(0, 50)}...`);
   console.log(`  IV differs (ciphertexts not equal) ::: ${ct1 !== ct2}`);
@@ -80,7 +80,7 @@ function main() {
 
   const tampered = encryptedHex.substring(0, encryptedHex.length - 2) + 'XX';
   try {
-    const hacked = SM4Util.decryptGcmToString(tampered, hexKey);
+    const hacked = SM4Util.decryptGcmToString(hexKey, tampered);
     console.log(`  Tampered decrypted ::: ${hacked}`);
   } catch (ex: any) {
     console.log(`  GCM detected tampering, decryption failed ::: ${ex.message}`);

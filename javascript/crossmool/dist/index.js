@@ -420,6 +420,7 @@ var C3_HEX_LEN = 64;
 var MIN_CIPHERTEXT_HEX_LEN = C1_COORDINATES_HEX_LEN + C3_HEX_LEN;
 var DECRYPT_INTEGRITY_ERROR = "SM2 \u89E3\u5BC6\u5931\u8D25\uFF1A\u5B8C\u6574\u6027\u6821\u9A8C\u672A\u901A\u8FC7";
 var DECRYPT_FORMAT_ERROR = "SM2 \u89E3\u5BC6\u5931\u8D25\uFF1A\u5BC6\u6587\u683C\u5F0F\u65E0\u6548\u6216 C1 \u4E0D\u5728 SM2 \u66F2\u7EBF\u4E0A";
+var EMPTY_PLAINTEXT_ERROR = "SM2 plaintext must not be empty";
 function isOnSm2Curve(pointHexWithTag) {
   try {
     return import_sm_crypto_v2.sm2.verifyPublicKey(pointHexWithTag) === true;
@@ -480,6 +481,9 @@ function normalizeSignatureToHex(signature) {
   if (enc === "base64") return bytesToHex(decodeHexOrBase64ToBytes(signature));
   throw new Error("Signature must be hex or base64");
 }
+function assertEncryptPlaintextNotEmpty(content) {
+  if (content.length === 0) throw new Error(EMPTY_PLAINTEXT_ERROR);
+}
 var SM2Util = class {
   /**
    * Generate SM2 key pair (hex format).
@@ -519,6 +523,7 @@ var SM2Util = class {
     return hexToBytes(this.encryptToHex(content, publicKey));
   }
   static encryptToHex(content, publicKey) {
+    assertEncryptPlaintextNotEmpty(content);
     const pubHex = sm2PublicKeyToRawHex(publicKey);
     if (!isOnSm2Curve(pubHex)) throw new Error("SM2 \u52A0\u5BC6\u5931\u8D25\uFF1A\u516C\u94A5\u4E0D\u5728 SM2 \u66F2\u7EBF\u4E0A");
     const cipherHex = import_sm_crypto_v2.sm2.doEncrypt(typeof content === "string" ? utf8ToBytes(content) : content, pubHex, CIPHER_MODE_C1C3C2);
@@ -576,6 +581,7 @@ var SM2Util = class {
     });
   }
   static encryptSign(content, encPublicKey, signPrivateKey, toBase64 = false) {
+    assertEncryptPlaintextNotEmpty(content);
     const ciphertext = this.encrypt(content, encPublicKey, toBase64);
     const signature = this.sign(ciphertext, signPrivateKey, toBase64);
     return { ciphertext, signature };
@@ -922,10 +928,18 @@ var SM4Util = class _SM4Util {
   }
   /**
    * SM4 GCM encryption.
+   *
+   * Parameter order is (key, plaintext) since 1.5.0, matching every other
+   * crossmool language implementation.
+   *
    * Returns Hex(IV[12] + ciphertext + Tag[16]) by default, or Base64 if toBase64=true.
+   * @param key 16-byte key, or its Hex/Base64 string form
+   * @param plaintext plaintext bytes
+   * @param iv optional 12-byte IV; a random IV is generated when omitted
+   * @param toBase64 return Base64 instead of Hex
    * @param aad optional additional authenticated data, authenticated but not encrypted
    */
-  static encryptGcm(plaintext, key, iv, toBase64 = false, aad) {
+  static encryptGcm(key, plaintext, iv, toBase64 = false, aad) {
     const k = normalizeKeyBytes(key);
     const actualIv = iv ?? _SM4Util.generateGcmIV();
     if (actualIv.length !== GCM_IV_SIZE) {
@@ -935,24 +949,38 @@ var SM4Util = class _SM4Util {
     return toBase64 ? bytesToBase64(combined) : bytesToHex(combined);
   }
   /**
+   * SM4 GCM encryption with an explicit IV, always returns Hex.
+   * Deterministic for a fixed (key, IV, plaintext) triple; useful for
+   * cross-language test vectors. Never reuse an IV with the same key.
+   */
+  static encryptGcmWithIv(key, plaintext, iv, aad) {
+    if (!iv || iv.length !== GCM_IV_SIZE) {
+      throw new Error(`GCM IV must be ${GCM_IV_SIZE} bytes`);
+    }
+    return this.encryptGcm(key, plaintext, iv, false, aad);
+  }
+  /**
    * SM4 GCM encryption, always returns Hex.
    */
-  static encryptGcmHex(plaintext, key, iv, aad) {
-    return this.encryptGcm(plaintext, key, iv, false, aad);
+  static encryptGcmHex(key, plaintext, iv, aad) {
+    return this.encryptGcm(key, plaintext, iv, false, aad);
   }
   /**
    * SM4 GCM encryption, always returns Base64.
    */
-  static encryptGcmBase64(plaintext, key, iv, aad) {
-    return this.encryptGcm(plaintext, key, iv, true, aad);
+  static encryptGcmBase64(key, plaintext, iv, aad) {
+    return this.encryptGcm(key, plaintext, iv, true, aad);
   }
   /**
    * SM4 GCM decryption.
-   * Input: Hex or Base64 encoded (IV[12] + ciphertext + Tag[16]), auto-detected
+   * Input: Hex or Base64 encoded (IV[12] + ciphertext + Tag[16]), auto-detected.
+   * Parameter order is (key, ciphertext) since 1.5.0.
+   * @param key 16-byte key, or its Hex/Base64 string form
+   * @param ciphertextHexOrBase64 IV||ciphertext||Tag as Hex or Base64
    * @param aad optional additional authenticated data; must match the value used for encryption
-   * Returns plaintext bytes.
+   * @returns plaintext bytes
    */
-  static decryptGcm(ciphertextHexOrBase64, key, aad) {
+  static decryptGcm(key, ciphertextHexOrBase64, aad) {
     const k = normalizeKeyBytes(key);
     const data = decodeHexOrBase64ToBytes(ciphertextHexOrBase64);
     return gcmDecryptCore(data, k, normalizeAad(aad));
@@ -960,23 +988,31 @@ var SM4Util = class _SM4Util {
   /**
    * SM4 GCM decryption from Hex input only.
    */
-  static decryptGcmFromHex(ciphertextHex, key, aad) {
+  static decryptGcmFromHex(key, ciphertextHex, aad) {
     const k = normalizeKeyBytes(key);
     const data = hexToBytes(ciphertextHex);
     return gcmDecryptCore(data, k, normalizeAad(aad));
   }
   /**
+   * SM4 GCM decryption from Base64 input only.
+   */
+  static decryptGcmFromBase64(key, ciphertextBase64, aad) {
+    const k = normalizeKeyBytes(key);
+    const data = base64ToBytes(ciphertextBase64);
+    return gcmDecryptCore(data, k, normalizeAad(aad));
+  }
+  /**
    * SM4 GCM encrypt a UTF-8 string, returns Hex by default or Base64 if toBase64=true
    */
-  static encryptGcmString(plainText, key, iv, toBase64 = false, aad) {
-    return _SM4Util.encryptGcm(utf8ToBytes(plainText), key, iv, toBase64, aad);
+  static encryptGcmString(key, plainText, iv, toBase64 = false, aad) {
+    return _SM4Util.encryptGcm(key, utf8ToBytes(plainText), iv, toBase64, aad);
   }
   /**
    * SM4 GCM decrypt to UTF-8 string
    * Input: Hex or Base64 encoded, auto-detected
    */
-  static decryptGcmToString(ciphertextHexOrBase64, key, aad) {
-    return bytesToUtf8(_SM4Util.decryptGcm(ciphertextHexOrBase64, key, aad));
+  static decryptGcmToString(key, ciphertextHexOrBase64, aad) {
+    return bytesToUtf8(_SM4Util.decryptGcm(key, ciphertextHexOrBase64, aad));
   }
 };
 function tagEquals(a, b) {

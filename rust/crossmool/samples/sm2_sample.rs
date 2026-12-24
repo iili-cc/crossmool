@@ -1,14 +1,14 @@
-/// SM2 国密非对称加密算法示例
-///
-/// 快速上手：
-///   1. cd rust/crossmool
-///   2. cargo run --example sm2_sample
-///
-/// 核心能力：
-///   - 生成 SM2 密钥对（PEM / Hex / Base64）
-///   - 公钥加密 → 私钥解密
-///   - 私钥签名 → 公钥验签
-///   - 先加密再签名 → 先验签再解密（防篡改 + 防抵赖）
+// SM2 国密非对称加密算法示例
+//
+// 快速上手：
+//   1. cd rust/crossmool
+//   2. cargo run --example sm2_sample
+//
+// 核心能力：
+//   - 生成 SM2 密钥对（PEM / Hex / Base64）
+//   - 公钥加密 → 私钥解密
+//   - 私钥签名 → 公钥验签
+//   - 先加密再签名 → 先验签再解密（防篡改 + 防抵赖）
 
 use crossmool::sm2;
 use crossmool::encoding;
@@ -35,9 +35,10 @@ fn main() {
     let (pub2, pri2) = (kp2.public_key_pem.clone(), kp2.private_key_pem.clone());
 
     println!("  Public Key PEM-1  ::: {}...", &pub1[..50.min(pub1.len())]);
-    println!("  Private Key PEM-1 ::: {}...", &pri1[..50.min(pri1.len())]);
+    // 私钥永不打印，只显示占位符（日志/终端回显泄露等同于密钥泄露）
+    println!("  Private Key PEM-1 ::: <redacted>");
     println!("  Public Key PEM-2  ::: {}...", &pub2[..50.min(pub2.len())]);
-    println!("  Private Key PEM-2 ::: {}...", &pri2[..50.min(pri2.len())]);
+    println!("  Private Key PEM-2 ::: <redacted>");
     println!();
 
     // Hex 格式（跨语言交换用）
@@ -49,15 +50,14 @@ fn main() {
     // === 2. 加密并签名 → 验签并解密 ===
     println!(">>> 2. 加密并签名 → 验签并解密（先加密再签名，先验签再解密）");
 
-    let enc_result = sm2::encrypt_with_public_pem_hex(&pub1, original.as_bytes()).unwrap();
-    println!("  CipherText ::: {}...", &enc_result[..150.min(enc_result.len())]);
-
-    let sig_result = sm2::sign_with_private_pem(enc_result.as_bytes(), &pri2).unwrap();
-    let sig_hex = encoding::to_hex(&sig_result);
+    // encrypt_sign 的签名对象是"密文的小写十六进制文本"，签名为 DER 编码，
+    // 与 Java/Python/Go/C#/JS 等实现保持一致。
+    let (ct_hex, sig_hex) = sm2::encrypt_sign(original.as_bytes(), &pub1, &pri2).unwrap();
+    println!("  CipherText ::: {}...", &ct_hex[..150.min(ct_hex.len())]);
     println!("  Signature  ::: {}", sig_hex);
     println!();
 
-    let dec_result = sm2::verify_decrypt(&enc_result, &sig_hex, &pub2, &pri1).unwrap();
+    let dec_result = sm2::verify_decrypt(&ct_hex, &sig_hex, &pub2, &pri1).unwrap();
     println!("  VerifyDecrypt ::: {}", dec_result);
     println!("  WhetherVerifyDecryptEqualsOriginalContent ::: {}", original == dec_result);
     println!();

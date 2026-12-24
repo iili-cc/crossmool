@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(crossmool-c VERSION 1.4.2 LANGUAGES C)
+project(crossmool-c VERSION 1.5.0 LANGUAGES C)
 # 设置 C 语言标准为 C17
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -68,6 +68,7 @@ add_library(crossmool
     src/util_hex.c
     src/util_base64.c
     src/util_string.c
+    src/util_secure.c
     src/sm2.c
     src/sm3.c
     src/sm4.c
@@ -162,6 +163,32 @@ endif()
 # 用户快速上手示例程序
 if(BUILD_SAMPLES)
     add_subdirectory(samples)
+endif()
+
+# 跨语言互通探针（1.5.0 交付物：testcase/interop-150/probe_c.c）
+# 独立可执行程序，不注册到 ctest，不影响既有 target 的编译与测试结果。
+set(INTEROP_PROBE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../testcase/interop-150")
+if(EXISTS "${INTEROP_PROBE_DIR}/probe_c.c")
+    add_executable(probe_c "${INTEROP_PROBE_DIR}/probe_c.c")
+    target_link_libraries(probe_c PRIVATE crossmool::crossmool)
+    # 多配置生成器会再追加配置子目录，因此指向 ${CMAKE_BINARY_DIR}/<Config>，
+    # 与 crossmool.dll 的默认输出目录一致。
+    set_target_properties(probe_c PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    add_custom_command(TARGET probe_c POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:crossmool>"
+            "$<TARGET_FILE_DIR:probe_c>"
+        COMMENT "Copy crossmool.dll for probe_c"
+    )
+    if(EXISTS "${GMSSL_DLL}")
+        add_custom_command(TARGET probe_c POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${GMSSL_DLL}"
+                "$<TARGET_FILE_DIR:probe_c>"
+            COMMENT "Copy gmssl.dll for probe_c"
+        )
+    endif()
+    message(STATUS "Interop probe enabled: probe_c")
 endif()
 message(STATUS "crossmool-c ${PROJECT_VERSION} configured successfully")
 message(STATUS "  Build type: ${CMAKE_BUILD_TYPE}")

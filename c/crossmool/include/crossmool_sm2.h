@@ -75,6 +75,24 @@ CROSSMOOL_API int crossmool_sm2_generate_keypair_hex(crossmool_sm2_keypair_t* ke
  */
 CROSSMOOL_API void crossmool_sm2_keypair_free(crossmool_sm2_keypair_t* keypair);
 
+/**
+ * Release the strings inside a keypair the caller owns (added in 1.5.1)
+ *
+ * crossmool_sm2_generate_keypair_hex(&kp) fills a stack keypair, and there was
+ * no matching cleanup: calling crossmool_sm2_keypair_free(&kp) on it would try
+ * to free a stack address. This function frees the six string members, sets
+ * them to NULL and leaves the struct itself alone, so `keypair_t kp;` works
+ * without leaking:
+ *
+ *     crossmool_sm2_keypair_t kp;
+ *     if (crossmool_sm2_generate_keypair_hex(&kp) == CROSSMOOL_SUCCESS) { ... }
+ *     crossmool_sm2_keypair_cleanup(&kp);
+ *
+ * Safe to call twice; a zeroed keypair is a no-op.
+ * @param keypair Keypair whose members should be released (may be NULL)
+ */
+CROSSMOOL_API void crossmool_sm2_keypair_cleanup(crossmool_sm2_keypair_t* keypair);
+
 /* ====================================================
  * Encryption / Decryption
  * ==================================================== */
@@ -192,6 +210,16 @@ CROSSMOOL_API int crossmool_sm2_sign(
 
 /**
  * SM2 verification
+ *
+ * ⚠️ Return value convention differs from every other function in this library:
+ * this one returns **1 = signature valid, 0 = signature invalid**, and a
+ * negative value only on a real error (bad parameter etc.).
+ *
+ * CROSSMOOL_SUCCESS is 0, so the natural-looking `if (rc == 0) { /* ok *\/ }`
+ * reads an INVALID signature as success - a fail-open. Prefer
+ * crossmool_sm2_verify_ex() (1.5.1+) below, which follows the 0 = success
+ * convention and reports validity through an out-parameter.
+ *
  * @param content Original string (C string)
  * @param charset Character set (can be NULL)
  * @param signature Signature (HEX or Base64)
@@ -203,6 +231,29 @@ CROSSMOOL_API int crossmool_sm2_verify(
     const char* charset,
     const char* signature,
     const char* public_key
+);
+
+/**
+ * SM2 verification, 0 = success convention (added in 1.5.1)
+ *
+ * Same work as crossmool_sm2_verify(), but the return value means what it means
+ * everywhere else in the library: 0 = the operation ran, negative = it did not.
+ * Whether the signature is valid comes back through `signature_valid`:
+ * 1 = valid, 0 = invalid.
+ *
+ * @param content Original string (C string)
+ * @param charset Character set (can be NULL)
+ * @param signature Signature (HEX or Base64)
+ * @param public_key Public key (HEX or Base64)
+ * @param signature_valid Output: 1 = valid, 0 = invalid. Must not be NULL.
+ * @return 0 when verification ran (check *signature_valid), negative on error
+ */
+CROSSMOOL_API int crossmool_sm2_verify_ex(
+    const char* content,
+    const char* charset,
+    const char* signature,
+    const char* public_key,
+    int* signature_valid
 );
 
 /**

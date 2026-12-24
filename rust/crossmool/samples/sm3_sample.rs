@@ -1,13 +1,13 @@
-/// SM3 国密哈希算法示例
-///
-/// 快速上手：
-///   1. cd rust/crossmool
-///   2. cargo run --example sm3_sample
-///
-/// 核心能力：
-///   - SM3 消息摘要（256-bit）
-///   - HMAC-SM3 消息认证码
-///   - 支持 Hex / Base64 输出
+// SM3 国密哈希算法示例
+//
+// 快速上手：
+//   1. cd rust/crossmool
+//   2. cargo run --example sm3_sample
+//
+// 核心能力：
+//   - SM3 消息摘要（256-bit）
+//   - HMAC-SM3 消息认证码
+//   - 支持 Hex / Base64 输出
 
 use crossmool::sm3;
 

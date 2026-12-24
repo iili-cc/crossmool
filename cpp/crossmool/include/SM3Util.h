@@ -23,14 +23,15 @@ public:
     static std::string digestToStr(const std::vector<unsigned char>& input, bool toBase64 = false);
 
     /**
-     * Generate SM3 hash for string with specified charset and return as hex or base64 string
+     * Generate SM3 hash for string with specified charset and return as hex or base64 string.
+     *
+     * 1.5.1: this is the only string overload. A separate
+     * `digestToStr(const std::string&)` used to sit next to it, and because this
+     * one has defaults too, `digestToStr(msg)` was an ambiguous call that failed
+     * to compile - the single most common way to hash a string. The default
+     * arguments already cover that call form.
      */
     static std::string digestToStr(const std::string& input, const std::string& charset = "UTF-8", bool toBase64 = false);
-
-    /**
-     * Generate SM3 hash for string with UTF-8 charset and return as hex string (default)
-     */
-    static std::string digestToStr(const std::string& input);
 
     /**
      * Generate random key for HMAC-SM3 with specified length
@@ -67,5 +68,10 @@ public:
      */
     static bool hmacVerify(const std::string& data, const std::string& key, const std::string& receivedHmac);
 };
+
+// 1.5.1: `crossmool::SM3Util` alias; see the note in SM2Util.h.
+namespace crossmool {
+using ::SM3Util;
+}
 
 #endif // SM3UTIL_H

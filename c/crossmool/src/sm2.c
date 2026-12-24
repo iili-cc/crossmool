@@ -65,6 +65,7 @@ static int decode_public_key_to_point(const char* public_key, SM2_POINT* point)
         if (gmssl_ret == 1) {
             /* 成功从 X.509 DER 提取公钥点 */
             memcpy(point, &sm2_key.public_key, sizeof(SM2_POINT));
+            crossmool_secure_zero(&sm2_key, sizeof(sm2_key));
             free(buf);
             return CROSSMOOL_SUCCESS;
         }
@@ -75,9 +76,11 @@ static int decode_public_key_to_point(const char* public_key, SM2_POINT* point)
         gmssl_ret = sm2_private_key_from_der(&sm2_key, &p, &len);
         if (gmssl_ret == 1) {
             memcpy(point, &sm2_key.public_key, sizeof(SM2_POINT));
+            crossmool_secure_zero(&sm2_key, sizeof(sm2_key));
             free(buf);
             return CROSSMOOL_SUCCESS;
         }
+        crossmool_secure_zero(&sm2_key, sizeof(sm2_key));
         free(buf);
         return CROSSMOOL_ERR_KEY_INVALID;
     } else {
@@ -130,6 +133,7 @@ static int decode_private_key(const char* private_key,
         /* 32 字节原始私钥 */
         memcpy(out_bytes, buf, buf_len);
         *out_len = buf_len;
+        crossmool_secure_zero(buf, buf_len);
         free(buf);
         return CROSSMOOL_SUCCESS;
     } else if (buf_len > 32) {
@@ -145,12 +149,17 @@ static int decode_private_key(const char* private_key,
             /* 成功从 PKCS#8 DER 提取私钥（32 字节） */
             memcpy(out_bytes, sm2_key.private_key, SM2_PRIVATE_KEY_SIZE);
             *out_len = SM2_PRIVATE_KEY_SIZE;
+            crossmool_secure_zero(&sm2_key, sizeof(sm2_key));
+            crossmool_secure_zero(buf, buf_len);
             free(buf);
             return CROSSMOOL_SUCCESS;
         }
+        crossmool_secure_zero(&sm2_key, sizeof(sm2_key));
+        crossmool_secure_zero(buf, buf_len);
         free(buf);
         return CROSSMOOL_ERR_KEY_INVALID;
     } else {
+        crossmool_secure_zero(buf, buf_len);
         free(buf);
         return CROSSMOOL_ERR_KEY_INVALID;
     }
@@ -177,13 +186,18 @@ int crossmool_sm2_generate_keypair(crossmool_sm2_keypair_t** keypair)
     /* 默认存储 HEX 格式 */
     int ret = crossmool_hex_encode(key.private_key, SM2_PRIVATE_KEY_SIZE,
                                    &kp->private_key);
-    if (ret != CROSSMOOL_SUCCESS) { free(kp); return ret; }
+    if (ret != CROSSMOOL_SUCCESS) {
+        crossmool_secure_zero(&key, sizeof(key));
+        free(kp);
+        return ret;
+    }
 
     unsigned char pub_bytes[SM2_PUBLIC_KEY_UNCOMPRESSED_SIZE];
     sm2_point_to_uncompressed_octets(&key.public_key, pub_bytes);
     ret = crossmool_hex_encode(pub_bytes, SM2_PUBLIC_KEY_UNCOMPRESSED_SIZE,
                                &kp->public_key);
     if (ret != CROSSMOOL_SUCCESS) {
+        crossmool_secure_zero(&key, sizeof(key));
         free(kp->private_key);
         free(kp);
         return ret;
@@ -192,6 +206,9 @@ int crossmool_sm2_generate_keypair(crossmool_sm2_keypair_t** keypair)
     /* 同时填充 _hex 字段（复制一份） */
     kp->private_key_hex = _strdup(kp->private_key);
     kp->public_key_hex  = _strdup(kp->public_key);
+    /* The freshly generated key pair is fully materialised in kp; drop the
+     * stack copy including the private scalar. */
+    crossmool_secure_zero(&key, sizeof(key));
     if (!kp->private_key_hex || !kp->public_key_hex) {
         crossmool_sm2_keypair_free(kp);
         return CROSSMOOL_ERR_MEMORY_ALLOC;
@@ -221,6 +238,7 @@ int crossmool_sm2_keypair_to_hex(crossmool_sm2_keypair_t* keypair)
     if (keypair->public_key_hex)  { free(keypair->public_key_hex);  keypair->public_key_hex  = NULL; }
 
     ret = crossmool_hex_encode(priv_bytes, SM2_PRIVATE_KEY_SIZE, &keypair->private_key_hex);
+    crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
     if (ret != CROSSMOOL_SUCCESS) return ret;
     ret = crossmool_hex_encode(pub_bytes, SM2_PUBLIC_KEY_UNCOMPRESSED_SIZE, &keypair->public_key_hex);
     return ret;
@@ -244,6 +262,7 @@ int crossmool_sm2_keypair_to_base64(crossmool_sm2_keypair_t* keypair)
     if (keypair->public_key_base64)  { free(keypair->public_key_base64);  keypair->public_key_base64  = NULL; }
 
     ret = crossmool_base64_encode(priv_bytes, SM2_PRIVATE_KEY_SIZE, &keypair->private_key_base64);
+    crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
     if (ret != CROSSMOOL_SUCCESS) return ret;
     ret = crossmool_base64_encode(pub_bytes, SM2_PUBLIC_KEY_UNCOMPRESSED_SIZE, &keypair->public_key_base64);
     return ret;
@@ -265,6 +284,7 @@ int crossmool_sm2_generate_keypair_base64(crossmool_sm2_keypair_t* keypair)
     if (ret != CROSSMOOL_SUCCESS) {
         free(keypair->private_key); keypair->private_key = NULL;
     }
+    crossmool_secure_zero(&key, sizeof(key));
     return ret;
 }
 
@@ -284,6 +304,7 @@ int crossmool_sm2_generate_keypair_hex(crossmool_sm2_keypair_t* keypair)
     if (ret != CROSSMOOL_SUCCESS) {
         free(keypair->private_key); keypair->private_key = NULL;
     }
+    crossmool_secure_zero(&key, sizeof(key));
     return ret;
 }
 
@@ -312,6 +333,14 @@ static int sm2_encrypt_core(const unsigned char* content, size_t content_len,
     size_t max_len;
     size_t actual_len = 0;
     int ret;
+
+    /* 1.5.0 cross-language contract: SM2 encryption rejects an empty plaintext.
+     * This is the single choke point for every encrypt entry point
+     * (text / bytes / hex / base64 / encryptSign), so the check lives here and
+     * no ciphertext is ever produced for len == 0. */
+    if (content_len == 0) {
+        return CROSSMOOL_ERR_INVALID_PARAM;
+    }
 
     memset(&key, 0, sizeof(SM2_KEY));
     memset(&tmp_pub, 0, sizeof(SM2_POINT));
@@ -610,6 +639,7 @@ static int sm2_decrypt_core(const char* ciphertext_str, const char* private_key,
 
     if (sm2_key_set_private_key(&key, priv_bytes) < 0) {
         free(ct_bytes);
+        crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
         return CROSSMOOL_ERR_KEY_INVALID;
     }
 
@@ -637,6 +667,8 @@ static int sm2_decrypt_core(const char* ciphertext_str, const char* private_key,
 
     ret = sm2_decrypt(&key, der_bytes, der_len, buf, &actual_len);
     free(der_bytes);
+    crossmool_secure_zero(&key, sizeof(key));
+    crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
     if (ret < 0) { free(buf); return CROSSMOOL_ERR_ENCRYPT_DECRYPT; }
 
     *plaintext = buf;
@@ -663,22 +695,46 @@ static int sm2_sign_core(const unsigned char* content, size_t content_len,
     ret = decode_private_key(private_key, priv_bytes, &priv_len);
     if (ret != CROSSMOOL_SUCCESS) return ret;
 
-    if (sm2_key_set_private_key(&key, priv_bytes) < 0) return CROSSMOOL_ERR_KEY_INVALID;
+    if (sm2_key_set_private_key(&key, priv_bytes) < 0) {
+        crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
+        return CROSSMOOL_ERR_KEY_INVALID;
+    }
 
-    /* 使用 SM3-with-ID 进行签名，USER_ID 与 Java 保持一致 */
+    /* 使用 SM3-with-ID 进行签名，USER_ID 与 Java 保持一致
+     * NOTE: an empty message is legal for SM2 (GB/T 32918.2) and must stay so;
+     * only encryption rejects empty input in 1.5.0. */
     ret = sm2_sign_init(&ctx, &key, "1234567812345678", 16);
-    if (ret < 0) return CROSSMOOL_ERR_SIGN_VERIFY;
+    if (ret < 0) {
+        crossmool_secure_zero(&ctx, sizeof(ctx));
+        crossmool_secure_zero(&key, sizeof(key));
+        crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
+        return CROSSMOOL_ERR_SIGN_VERIFY;
+    }
 
     ret = sm2_sign_update(&ctx, content, content_len);
-    if (ret < 0) return CROSSMOOL_ERR_SIGN_VERIFY;
+    if (ret < 0) {
+        crossmool_secure_zero(&ctx, sizeof(ctx));
+        crossmool_secure_zero(&key, sizeof(key));
+        crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
+        return CROSSMOOL_ERR_SIGN_VERIFY;
+    }
 
     ret = sm2_sign_finish(&ctx, sig_buf, &sig_buf_len);
+    /* sm2_sign_finish() consumes the per-signature context, which holds the
+     * derived Z value and the key material. */
+    crossmool_secure_zero(&ctx, sizeof(ctx));
+    crossmool_secure_zero(&key, sizeof(key));
+    crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
     if (ret < 0) return CROSSMOOL_ERR_SIGN_VERIFY;
 
     *signature = (unsigned char*)malloc(sig_buf_len);
-    if (!*signature) return CROSSMOOL_ERR_MEMORY_ALLOC;
+    if (!*signature) {
+        crossmool_secure_zero(sig_buf, sizeof(sig_buf));
+        return CROSSMOOL_ERR_MEMORY_ALLOC;
+    }
     memcpy(*signature, sig_buf, sig_buf_len);
     *sig_len = sig_buf_len;
+    crossmool_secure_zero(sig_buf, sizeof(sig_buf));
     return CROSSMOOL_SUCCESS;
 }
 
@@ -919,6 +975,31 @@ int crossmool_sm2_verify(
     return ret;
 }
 
+int crossmool_sm2_verify_ex(
+    const char* content, const char* charset, const char* signature,
+    const char* public_key, int* signature_valid)
+{
+    if (!signature_valid) return CROSSMOOL_ERR_INVALID_PARAM;
+
+    *signature_valid = 0;
+
+    int rc = crossmool_sm2_verify(content, charset, signature, public_key);
+    if (rc < 0) return rc;             /* 真正的错误：密钥/编码/参数问题 */
+    *signature_valid = (rc == 1) ? 1 : 0;
+    return CROSSMOOL_SUCCESS;          /* 验签已执行，结果见 *signature_valid */
+}
+
+void crossmool_sm2_keypair_cleanup(crossmool_sm2_keypair_t* keypair)
+{
+    if (keypair == NULL) return;
+    if (keypair->private_key)       { free(keypair->private_key);       keypair->private_key       = NULL; }
+    if (keypair->public_key)        { free(keypair->public_key);        keypair->public_key        = NULL; }
+    if (keypair->private_key_hex)   { free(keypair->private_key_hex);   keypair->private_key_hex   = NULL; }
+    if (keypair->public_key_hex)    { free(keypair->public_key_hex);    keypair->public_key_hex    = NULL; }
+    if (keypair->private_key_base64){ free(keypair->private_key_base64); keypair->private_key_base64 = NULL; }
+    if (keypair->public_key_base64) { free(keypair->public_key_base64);  keypair->public_key_base64  = NULL; }
+}
+
 /* ====================================================
  * 字节数组接口
  * ==================================================== */
@@ -1050,6 +1131,9 @@ int crossmool_sm2_encrypt_sign(
     if (!content || !enc_public_key || !sign_private_key || !result)
         return CROSSMOOL_ERR_INVALID_PARAM;
 
+    /* 1.5.0: empty plaintext is rejected before any output buffer is created. */
+    if (content[0] == '\0') return CROSSMOOL_ERR_INVALID_PARAM;
+
     crossmool_sm2_cipher_sig_pair_t* pair =
         (crossmool_sm2_cipher_sig_pair_t*)calloc(1, sizeof(crossmool_sm2_cipher_sig_pair_t));
     if (!pair) return CROSSMOOL_ERR_MEMORY_ALLOC;
@@ -1105,6 +1189,8 @@ int crossmool_sm2_encrypt_sign_ex(
     /* Byte-oriented interface: `content` is already encoded, so `charset` is
      * informational only and performs no conversion here. */
     (void)charset;
+    /* 1.5.0: empty plaintext is rejected before any output buffer is created. */
+    if (content_len == 0) return CROSSMOOL_ERR_INVALID_PARAM;
 
     int ret;
     if (to_base64) {
@@ -1264,11 +1350,12 @@ int crossmool_sm2_export_private_key_pem(const char* private_key_hex, const char
     size_t priv_len = 0;
     int ret = crossmool_hex_decode(private_key_hex, &priv_bytes, &priv_len);
     if (ret != CROSSMOOL_SUCCESS) return ret;
-    if (priv_len != 32) { free(priv_bytes); return CROSSMOOL_ERR_KEY_INVALID; }
+    if (priv_len != 32) { crossmool_secure_zero(priv_bytes, priv_len); free(priv_bytes); return CROSSMOOL_ERR_KEY_INVALID; }
 
     SM2_KEY sm2_key;
     memset(&sm2_key, 0, sizeof(sm2_key));
     memcpy(sm2_key.private_key, priv_bytes, 32);
+    crossmool_secure_zero(priv_bytes, priv_len);
     free(priv_bytes);
 
     // Set the public key by deriving it from the private key
@@ -1306,12 +1393,17 @@ int crossmool_sm2_export_private_key_pem(const char* private_key_hex, const char
     }
     uint8_t* der_p = der;
     if (sm2_private_key_info_to_der(&sm2_key, &der_p, &der_len) != 1) {
+        crossmool_secure_zero(&sm2_key, sizeof(sm2_key));
         free(der);
         return CROSSMOOL_ERR_FORMAT_CONVERSION;
     }
 
     ret = der_to_pem("PRIVATE KEY", der, der_len, pem_out);
+    /* GmSSL reports the DER length through *outlen in an in/out contract, so
+     * the bytes actually written are derived from the advanced pointer. */
+    crossmool_secure_zero(der, (size_t)(der_p - der));
     free(der);
+    crossmool_secure_zero(&sm2_key, sizeof(sm2_key));
     return ret;
 }
 
@@ -1356,11 +1448,16 @@ int crossmool_sm2_import_private_key_pem(const char* pem, char** hex_out)
     const uint8_t* attrs = NULL;
     size_t attrs_len = 0;
     if (sm2_private_key_info_from_der(&sm2_key, &attrs, &attrs_len, &der_ptr, &remaining) != 1) {
+        crossmool_secure_zero(&sm2_key, sizeof(sm2_key));
         free(der);
         return CROSSMOOL_ERR_KEY_INVALID;
     }
+    /* The PEM payload decodes to the raw private key; both the DER buffer and
+     * the parsed SM2_KEY must not survive in memory. */
+    crossmool_secure_zero(der, der_len);
     free(der);
 
     ret = crossmool_hex_encode(sm2_key.private_key, 32, hex_out);
+    crossmool_secure_zero(&sm2_key, sizeof(sm2_key));
     return ret;
 }

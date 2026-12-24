@@ -53,12 +53,11 @@ checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
 
 [[package]]
 name = "crossmool"
-version = "1.4.2"
+version = "1.5.0"
 dependencies = [
  "base64",
  "generic-array",
  "hex",
- "hmac",
  "rand",
  "sm2",
  "sm3",

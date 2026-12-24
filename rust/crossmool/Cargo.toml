@@ -1,6 +1,6 @@
 [package]
 name = "crossmool"
-version = "1.4.2"
+version = "1.5.0"
 edition = "2021"
 authors = ["crossmool authors <iilicc@outlook.com>"]
 description = "Rust utilities for SM2/SM3/SM4 compatible with 8-languages-implementation."
@@ -21,7 +21,6 @@ rand = "0.8"
 sm2 = "0.13.3"
 sm3 = "0.4.2"
 sm4 = "0.5.1"
-hmac = "0.12"
 generic-array = "0.14"
 subtle = "2"
 zeroize = "1"

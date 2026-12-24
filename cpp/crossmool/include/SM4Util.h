@@ -21,6 +21,18 @@ public:
     static std::string encryptGcm(const std::vector<unsigned char>& key, const std::vector<unsigned char>& input, bool toBase64 = false);
 
     /**
+     * SM4 GCM 加密（使用调用方指定的 12 字节 IV）
+     * 输出格式与 encryptGcm 相同：IV[12] + 密文 + Tag[16]
+     *
+     * 该接口用于跨语言互通测试等需要固定 IV 复现密文的场景；
+     * 常规业务请使用 encryptGcm() 由库内部生成随机 IV。
+     */
+    static std::string encryptGcmWithIv(const std::vector<unsigned char>& key,
+                                        const std::vector<unsigned char>& iv,
+                                        const std::vector<unsigned char>& input,
+                                        bool toBase64 = false);
+
+    /**
      * SM4 GCM 解密，输入自动检测 Hex 或 Base64 格式
      */
     static std::vector<unsigned char> decryptGcm(const std::vector<unsigned char>& key, const std::string& ciphertextEncoded);
@@ -35,5 +47,10 @@ public:
      */
     static std::string decryptGcmToString(const std::vector<unsigned char>& key, const std::string& ciphertextBase64);
 };
+
+// 1.5.1: `crossmool::SM4Util` alias; see the note in SM2Util.h.
+namespace crossmool {
+using ::SM4Util;
+}
 
 #endif // SM4UTIL_H
