@@ -72,10 +72,47 @@ static void test_util(void) {
     /* version */
     const char* ver = crossmool_version();
     TEST("version not null", ver != NULL);
+    TEST("version is 1.4.2", ver != NULL && strcmp(ver, CROSSMOOL_VERSION_STRING) == 0);
 
     /* error_string */
     TEST("error_string(0)", strcmp(crossmool_error_string(0), "Success") == 0);
     TEST("error_string(-1)", strcmp(crossmool_error_string(-1), "Invalid parameter") == 0);
+
+    /* REGRESSION 1.4.2: padded Base64 decode.
+     * The old length formula subtracted the padding from an already truncated
+     * group size, allocating 1-2 bytes short and overflowing the heap. */
+    struct { const char* in; const char* out; size_t out_len; } b64_kat[] = {
+        {"TQ==",     "M",     1},
+        {"TWE=",     "Ma",    2},
+        {"TWFu",     "Man",   3},
+        {"SGVsbG8=", "Hello", 5},
+        {"TWFuTWE=", "ManMa", 5},
+    };
+    for (size_t k = 0; k < sizeof(b64_kat) / sizeof(b64_kat[0]); k++) {
+        unsigned char* d = NULL;
+        size_t dl = 0;
+        char label[96];
+        snprintf(label, sizeof(label), "base64_decode padded %s", b64_kat[k].in);
+        TEST(label, crossmool_base64_decode(b64_kat[k].in, &d, &dl) == CROSSMOOL_SUCCESS);
+        snprintf(label, sizeof(label), "base64_decode %s len", b64_kat[k].in);
+        TEST(label, dl == b64_kat[k].out_len);
+        snprintf(label, sizeof(label), "base64_decode %s data", b64_kat[k].in);
+        TEST(label, d != NULL && memcmp(d, b64_kat[k].out, b64_kat[k].out_len) == 0);
+        free(d);
+    }
+
+    /* REGRESSION 1.4.2: a single trailing character is not valid Base64 */
+    unsigned char* bad = NULL;
+    size_t bad_len = 0;
+    TEST("base64_decode reject 1-char remainder",
+         crossmool_base64_decode("TWFuT", &bad, &bad_len) == CROSSMOOL_ERR_FORMAT_CONVERSION);
+
+    /* REGRESSION 1.4.2: empty input must round-trip without touching memory */
+    unsigned char* empty = NULL;
+    size_t empty_len = 1;
+    TEST("base64_decode empty", crossmool_base64_decode("", &empty, &empty_len) == CROSSMOOL_SUCCESS);
+    TEST("base64_decode empty len", empty_len == 0);
+    free(empty);
 }
 
 /* ================================================================
@@ -430,6 +467,111 @@ static void test_cross_consistency(void) {
     free(d1); free(d2);
 }
 
+/* ================================================================
+ * 1.4.2 hardening: official KAT, PEM round-trip, key validation,
+ * constant-time MAC verify, AEAD tamper detection
+ * ================================================================ */
+static void test_hardening(void) {
+    printf("\n--- Hardening Tests (1.4.2) ---\n");
+
+    /* --- GB/T 32905 SM3 official vectors --- */
+    char* d_abc = NULL;
+    TEST("SM3(abc) KAT",
+         crossmool_sm3_digest_str("abc", NULL, &d_abc) == CROSSMOOL_SUCCESS &&
+         d_abc != NULL &&
+         strcmp(d_abc, "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0") == 0);
+    free(d_abc);
+
+    char* d_empty = NULL;
+    TEST("SM3(empty) KAT",
+         crossmool_sm3_digest_str("", NULL, &d_empty) == CROSSMOOL_SUCCESS &&
+         d_empty != NULL &&
+         strcmp(d_empty, "1ab21d8355cfa17f8e61194831e81a8f22bec8c728fefb747ed035eb5082aa2b") == 0);
+    free(d_empty);
+
+    /* --- SM2 PEM export / import round-trip --- */
+    crossmool_sm2_keypair_t* kp = NULL;
+    TEST("harden keypair", crossmool_sm2_generate_keypair(&kp) == CROSSMOOL_SUCCESS);
+
+    char* pub_pem = NULL;
+    TEST("export_public_key_pem",
+         crossmool_sm2_export_public_key_pem(kp->public_key_hex, &pub_pem) == CROSSMOOL_SUCCESS);
+    TEST("public pem header",
+         pub_pem != NULL && strncmp(pub_pem, "-----BEGIN PUBLIC KEY-----", 26) == 0);
+
+    char* pub_hex = NULL;
+    TEST("import_public_key_pem",
+         crossmool_sm2_import_public_key_pem(pub_pem, &pub_hex) == CROSSMOOL_SUCCESS);
+    TEST("public pem roundtrip", pub_hex != NULL && strcmp(pub_hex, kp->public_key_hex) == 0);
+
+    char* priv_pem = NULL;
+    TEST("export_private_key_pem",
+         crossmool_sm2_export_private_key_pem(kp->private_key_hex, kp->public_key_hex, &priv_pem) == CROSSMOOL_SUCCESS);
+    TEST("private pem header",
+         priv_pem != NULL && strncmp(priv_pem, "-----BEGIN PRIVATE KEY-----", 27) == 0);
+
+    char* priv_hex = NULL;
+    TEST("import_private_key_pem",
+         crossmool_sm2_import_private_key_pem(priv_pem, &priv_hex) == CROSSMOOL_SUCCESS);
+    TEST("private pem roundtrip", priv_hex != NULL && strcmp(priv_hex, kp->private_key_hex) == 0);
+    free(pub_pem); free(pub_hex); free(priv_pem); free(priv_hex);
+
+    /* a public key that does not belong to the private key must be rejected */
+    crossmool_sm2_keypair_t* other = NULL;
+    TEST("mismatch keypair", crossmool_sm2_generate_keypair(&other) == CROSSMOOL_SUCCESS);
+    char* mixed_pem = NULL;
+    TEST("reject mismatched pub/priv pair",
+         crossmool_sm2_export_private_key_pem(kp->private_key_hex, other->public_key_hex,
+                                              &mixed_pem) != CROSSMOOL_SUCCESS);
+    TEST("mismatched export produced no pem", mixed_pem == NULL);
+    crossmool_sm2_keypair_free(other);
+
+    /* --- a public point that is not on the curve must be rejected --- */
+    char off_curve[131];
+    memset(off_curve, '1', 130);
+    off_curve[0] = '0';
+    off_curve[1] = '4';
+    off_curve[130] = '\0';
+    char* bad_ct = NULL;
+    TEST("reject off-curve public key",
+         crossmool_sm2_encrypt("x", NULL, off_curve, &bad_ct) != CROSSMOOL_SUCCESS);
+    TEST("off-curve produced no ciphertext", bad_ct == NULL);
+
+    /* --- HMAC-SM3 verify is constant time and accepts any hex case --- */
+    char* mac = NULL;
+    TEST("hmac for verify", crossmool_sm3_hmac_to_hex("hello", "key", &mac) == CROSSMOOL_SUCCESS);
+    TEST("hmac verify ok", mac != NULL &&
+         crossmool_sm3_hmac_verify("hello", NULL, "key", NULL, mac) == 1);
+    for (char* q = mac; q != NULL && *q; q++) {
+        if (*q >= 'a' && *q <= 'f') *q = (char)(*q - 32);
+    }
+    TEST("hmac verify uppercase hex",
+         crossmool_sm3_hmac_verify("hello", NULL, "key", NULL, mac) == 1);
+    mac[0] = (mac[0] == 'A') ? 'B' : 'A';
+    TEST("hmac verify tampered", crossmool_sm3_hmac_verify("hello", NULL, "key", NULL, mac) == 0);
+    free(mac);
+
+    /* --- SM4-GCM must fail closed on tag tampering --- */
+    unsigned char key[CROSSMOOL_SM4_KEY_SIZE];
+    TEST("sm4 key for tamper", crossmool_sm4_generate_key(key) == CROSSMOOL_SUCCESS);
+    char* ct_hex = NULL;
+    const unsigned char msg[] = "tamper-me";
+    TEST("sm4 encrypt for tamper",
+         crossmool_sm4_encrypt_gcm_hex(key, msg, sizeof(msg) - 1, &ct_hex) == CROSSMOOL_SUCCESS);
+    if (ct_hex != NULL) {
+        size_t n = strlen(ct_hex);
+        ct_hex[n - 1] = (ct_hex[n - 1] == '0') ? '1' : '0';   /* flip one tag nibble */
+        unsigned char* out = NULL;
+        size_t out_len = 0;
+        TEST("sm4 gcm rejects tampered tag",
+             crossmool_sm4_decrypt_gcm_hex(key, ct_hex, &out, &out_len) != CROSSMOOL_SUCCESS);
+        TEST("sm4 tamper produced no plaintext", out == NULL);
+        free(ct_hex);
+    }
+
+    crossmool_sm2_keypair_free(kp);
+}
+
 int main(void) {
     printf("╔══════════════════════════════════════╗\n");
     printf("║   crossmool-c  Unit Test Suite       ║\n");
@@ -445,6 +587,7 @@ int main(void) {
     test_sm3_hmac();
     test_sm4();
     test_cross_consistency();
+    test_hardening();
 
     printf("\n╔══════════════════════════════════════╗\n");
     printf("║  Results: %d / %d passed", passed, total);

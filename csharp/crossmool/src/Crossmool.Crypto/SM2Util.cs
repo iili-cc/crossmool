@@ -24,10 +24,17 @@ namespace Crossmool.Crypto
         private static readonly SecureRandom Rng = new SecureRandom();
         private static readonly byte[] UserId = Encoding.UTF8.GetBytes("1234567812345678");
 
+        /// <summary>
+        /// Valid private scalars are 1 &lt;= d &lt;= n-2 (n-1 and n are rejected, as
+        /// they produce degenerate/unusable keys).
+        /// </summary>
+        private static readonly BigInteger MaxPrivateScalar;
+
         static SM2Util()
         {
             var curve = GMNamedCurves.GetByName("sm2p256v1");
             Sm2Domain = new ECDomainParameters(curve.Curve, curve.G, curve.N, curve.H, curve.GetSeed());
+            MaxPrivateScalar = Sm2Domain.N.Subtract(BigInteger.Two);
         }
 
         #region Key Conversion Helpers
@@ -66,32 +73,52 @@ namespace Crossmool.Crypto
             if (keyBytes == null || keyBytes.Length == 0)
                 throw new ArgumentException("Private key bytes cannot be empty");
 
-            // Pad short keys to 32 bytes (BouncyCastle may return < 32 from ToByteArrayUnsigned)
-            if (keyBytes.Length < 32)
-                keyBytes = PadPrivateKeyTo32(keyBytes);
-
+            // Raw 32-byte scalar. Length wins over the first byte so that a valid scalar
+            // whose leading byte happens to be 0x30 is still accepted.
             if (keyBytes.Length == 32)
             {
-                var d = new BigInteger(1, keyBytes);
-                return new ECPrivateKeyParameters(d, Sm2Domain);
+                return CreatePrivateKey(new BigInteger(1, keyBytes), keyBytes.Length);
             }
 
+            // DER / PKCS#8 encoded private key.
             if (keyBytes[0] == 0x30)
             {
-                var info = PrivateKeyInfo.GetInstance(keyBytes);
-                var key = (ECPrivateKeyParameters)PrivateKeyFactory.CreateKey(info);
-                return key;
+                try
+                {
+                    var info = PrivateKeyInfo.GetInstance(keyBytes);
+                    var key = (ECPrivateKeyParameters)PrivateKeyFactory.CreateKey(info);
+                    return CreatePrivateKey(key.D, keyBytes.Length);
+                }
+                catch (InvalidSM2PrivateKeyException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    throw new ArgumentException(
+                        $"Cannot parse private key (length={keyBytes.Length}, first byte=0x{keyBytes[0]:x2}): {ex.Message}", ex);
+                }
             }
 
-            try
+            // Anything else (e.g. a truncated scalar) is rejected instead of being
+            // silently left-padded to 32 bytes: padding hides malformed key material.
+            throw new InvalidSM2PrivateKeyException(
+                $"Invalid SM2 private key encoding: expected a 32-byte scalar or a DER/PKCS#8 structure, got {keyBytes.Length} bytes");
+        }
+
+        /// <summary>
+        /// Validates the private scalar range (1 &lt;= d &lt;= n-2) and builds the key.
+        /// Never includes key material in the exception message.
+        /// </summary>
+        private static ECPrivateKeyParameters CreatePrivateKey(BigInteger d, int encodedLength)
+        {
+            if (d.SignValue <= 0 || d.CompareTo(MaxPrivateScalar) > 0)
             {
-                var d = new BigInteger(1, keyBytes);
-                return new ECPrivateKeyParameters(d, Sm2Domain);
+                throw new InvalidSM2PrivateKeyException(
+                    $"Invalid SM2 private key scalar: must satisfy 1 <= d <= n-2 (encoded length={encodedLength} bytes)");
             }
-            catch (Exception ex)
-            {
-                throw new ArgumentException($"Cannot parse private key (length={keyBytes.Length}, first byte=0x{keyBytes[0]:x2}): {ex.Message}", ex);
-            }
+
+            return new ECPrivateKeyParameters(d, Sm2Domain);
         }
 
         #endregion
@@ -230,8 +257,11 @@ namespace Crossmool.Crypto
                     signer2.BlockUpdate(messageBytes, 0, messageBytes.Length);
                     return signer2.VerifySignature(sigBytes);
                 }
-                catch
+                catch (FormatException)
                 {
+                    // Malformed DER signature is an expected "verification failed" outcome,
+                    // not a programming error. Everything else (NullReference, OutOfMemory,
+                    // etc.) must propagate.
                     return false;
                 }
             }
@@ -254,9 +284,10 @@ namespace Crossmool.Crypto
         public static (byte[] ciphertext, byte[] signature) encryptSign(byte[] messageBytes, byte[] publicKeyBytes, byte[] privateKeyBytes)
         {
             var ciphertext = encrypt(messageBytes, publicKeyBytes);
-            // Sign the ciphertext hex string (UTF8 encoded), matching Java's behavior
-            var ciphertextHex = EncodingUtils.ToHex(ciphertext);
-            var signature = sign(EncodingUtils.Utf8GetBytes(ciphertextHex), privateKeyBytes);
+            // Interop contract: the signature covers the ciphertext TEXT record that the
+            // caller receives, not the raw ciphertext bytes. This overload has no encoding
+            // parameter, so it signs the default (lower-case Hex) text form.
+            var signature = sign(EncodingUtils.Utf8GetBytes(EncodingUtils.ToHex(ciphertext)), privateKeyBytes);
             return (ciphertext, signature);
         }
 
@@ -265,9 +296,15 @@ namespace Crossmool.Crypto
             var messageBytes = EncodingUtils.Utf8GetBytes(message ?? string.Empty);
             var pubBytes = EncodingUtils.ParseBase64OrHex(publicKeyString);
             var privBytes = EncodingUtils.ParseBase64OrHex(privateKeyString);
-            var (cipherBytes, sigBytes) = encryptSign(messageBytes, pubBytes, privBytes);
+
+            var cipherBytes = encrypt(messageBytes, pubBytes);
+            // Sign the exact text record that is returned below (Hex or Base64), so the
+            // emitted ciphertext and the signed domain can never drift apart.
+            var cipherText = toBase64 ? EncodingUtils.ToBase64(cipherBytes) : EncodingUtils.ToHex(cipherBytes);
+            var sigBytes = sign(EncodingUtils.Utf8GetBytes(cipherText), privBytes);
+
             return (
-                toBase64 ? EncodingUtils.ToBase64(cipherBytes) : EncodingUtils.ToHex(cipherBytes),
+                cipherText,
                 toBase64 ? EncodingUtils.ToBase64(sigBytes) : EncodingUtils.ToHex(sigBytes)
             );
         }
@@ -278,13 +315,48 @@ namespace Crossmool.Crypto
 
         public static string verifyDecrypt(string ciphertextString, string signatureString, string signPublicKeyString, string decPrivateKeyString)
         {
-            // Verify signature against ciphertext string (UTF8 encoded), matching Java's behavior
-            bool verified = verify(ciphertextString, signatureString, signPublicKeyString);
+            if (ciphertextString == null) throw new ArgumentNullException(nameof(ciphertextString));
+
+            // Decode the ciphertext once, then reconstruct the text record that was signed:
+            // - Hex input: normalised to lower-case Hex, so upper/lower-case Hex both verify.
+            // - Base64 input: the received text is used as-is (it has already been validated
+            //   by decoding it).
+            // This is the cross-language interop contract shared with Java/Rust/Go/JS: the
+            // signature covers the emitted ciphertext STRING, not the raw ciphertext bytes.
+            var text = ciphertextString.Trim();
+            byte[] cipherBytes;
+            string signedText;
+
+            if (EncodingUtils.LooksLikeHex(text))
+            {
+                cipherBytes = EncodingUtils.FromHex(text);
+                signedText = EncodingUtils.ToHex(cipherBytes);
+            }
+            else
+            {
+                try
+                {
+                    cipherBytes = Convert.FromBase64String(text);
+                }
+                catch (FormatException ex)
+                {
+                    throw new FormatException("Ciphertext must be a Hex or Base64 string", ex);
+                }
+                signedText = text;
+            }
+
+            if (cipherBytes.Length == 0)
+                throw new ArgumentException("Ciphertext cannot be empty", nameof(ciphertextString));
+
+            bool verified = verify(signedText, signatureString, signPublicKeyString);
             if (!verified)
             {
-                throw new RuntimeException("SM2 verify failed: " + ciphertextString);
+                // Never echo ciphertext bodies (or key material) in exception messages.
+                throw new SM2AuthenticationException(
+                    $"SM2 verify failed: signature does not match the ciphertext (ciphertext length={cipherBytes.Length} bytes)");
             }
-            return decrypt(ciphertextString, decPrivateKeyString);
+
+            return EncodingUtils.Utf8GetString(decrypt(cipherBytes, EncodingUtils.ParseBase64OrHex(decPrivateKeyString)));
         }
 
         #endregion
@@ -378,7 +450,9 @@ namespace Crossmool.Crypto
             var der = FromPem(pem, "PRIVATE KEY");
             var info = PrivateKeyInfo.GetInstance(der);
             var key = (ECPrivateKeyParameters)PrivateKeyFactory.CreateKey(info);
-            return key.D.ToByteArrayUnsigned();
+            // Canonicalize to a fixed 32-byte scalar: ToByteArrayUnsigned() strips leading
+            // zeros, and a short buffer is no longer accepted by parsePrivateKey.
+            return PadPrivateKeyTo32(key.D.ToByteArrayUnsigned());
         }
 
         public static byte[] importPublicKeyPem(string pem)
@@ -396,16 +470,20 @@ namespace Crossmool.Crypto
 
         private static BigInteger[] FromDerSignature(byte[] der)
         {
+            if (der == null || der.Length < 8) throw new FormatException("Invalid DER signature: too short");
             int pos = 0;
             if (der[pos++] != 0x30) throw new FormatException("Invalid DER signature");
-            ReadDerLength(der, ref pos);
-            if (der[pos++] != 0x02) throw new FormatException("Invalid DER signature");
+            int seqLen = ReadDerLength(der, ref pos);
+            if (seqLen <= 0 || pos + seqLen > der.Length) throw new FormatException("Invalid DER signature: bad sequence length");
+            if (pos >= der.Length || der[pos++] != 0x02) throw new FormatException("Invalid DER signature");
             int rLen = ReadDerLength(der, ref pos);
+            if (rLen <= 0 || pos + rLen > der.Length) throw new FormatException("Invalid DER signature: bad R length");
             var rBytes = new byte[rLen];
             Array.Copy(der, pos, rBytes, 0, rLen);
             pos += rLen;
-            if (der[pos++] != 0x02) throw new FormatException("Invalid DER signature");
+            if (pos >= der.Length || der[pos++] != 0x02) throw new FormatException("Invalid DER signature");
             int sLen = ReadDerLength(der, ref pos);
+            if (sLen <= 0 || pos + sLen > der.Length) throw new FormatException("Invalid DER signature: bad S length");
             var sBytes = new byte[sLen];
             Array.Copy(der, pos, sBytes, 0, sLen);
             return new BigInteger[] { new BigInteger(1, rBytes), new BigInteger(1, sBytes) };
@@ -413,9 +491,12 @@ namespace Crossmool.Crypto
 
         private static int ReadDerLength(byte[] buf, ref int pos)
         {
+            if (pos >= buf.Length) throw new FormatException("Invalid DER signature: truncated length");
             int b = buf[pos++];
             if (b < 0x80) return b;
             int numBytes = b & 0x7f;
+            if (numBytes == 0 || numBytes > 3 || pos + numBytes > buf.Length)
+                throw new FormatException("Invalid DER signature: bad length encoding");
             int len = 0;
             for (int i = 0; i < numBytes; i++)
                 len = (len << 8) | buf[pos++];
@@ -461,9 +542,34 @@ namespace Crossmool.Crypto
         #endregion
     }
 
+    /// <summary>
+    /// Generic runtime failure raised by this library. Kept for backwards compatibility.
+    /// </summary>
     public class RuntimeException : Exception
     {
         public RuntimeException(string message) : base(message) { }
         public RuntimeException(string message, Exception inner) : base(message, inner) { }
+    }
+
+    /// <summary>
+    /// Authentication failure: the SM2 signature does not authenticate the ciphertext.
+    /// Derives from <see cref="RuntimeException"/> so existing callers keep working, and is
+    /// deliberately distinguishable from <see cref="ArgumentException"/> (invalid input).
+    /// </summary>
+    public class SM2AuthenticationException : RuntimeException
+    {
+        public SM2AuthenticationException(string message) : base(message) { }
+        public SM2AuthenticationException(string message, Exception inner) : base(message, inner) { }
+    }
+
+    /// <summary>
+    /// The supplied SM2 private key is not a valid scalar (wrong encoding/length, or outside
+    /// the accepted range 1 &lt;= d &lt;= n-2). Derives from <see cref="ArgumentException"/> so
+    /// existing catch blocks still apply.
+    /// </summary>
+    public class InvalidSM2PrivateKeyException : ArgumentException
+    {
+        public InvalidSM2PrivateKeyException(string message) : base(message) { }
+        public InvalidSM2PrivateKeyException(string message, Exception inner) : base(message, inner) { }
     }
 }

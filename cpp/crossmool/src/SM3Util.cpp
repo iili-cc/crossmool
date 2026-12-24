@@ -5,14 +5,30 @@
 #include <vector>
 #include <string>
 #include <random>
+#include <stdexcept>
 
 // Conditional compilation based on GmSSL availability
 #ifdef USE_GMSSL
 #include <gmssl/sm3.h>
 #include <gmssl/hmac.h>
+#include <gmssl/rand.h>
 #else
 // Placeholder for stub implementation
 #include <cstring>
+#endif
+
+#ifdef USE_GMSSL
+/* Fill buf from the platform CSPRNG (GmSSL rand_bytes -> BCryptGenRandom /
+ * getrandom). std::mt19937 is a deterministic generator: 624 observed output
+ * words recover the whole stream, so it must never produce key material. */
+static void fillSecureRandom(unsigned char* buf, size_t len) {
+    if (buf == NULL || len == 0) {
+        throw std::invalid_argument("fillSecureRandom: empty buffer");
+    }
+    if (rand_bytes(buf, len) != 1) {
+        throw std::runtime_error("CSPRNG failure while generating key material");
+    }
+}
 #endif
 
 std::vector<unsigned char> SM3Util::digest(const std::vector<unsigned char>& input) {
@@ -73,13 +89,16 @@ std::vector<unsigned char> SM3Util::generateHmacKey(int keyLengthInBytes) {
     }
 
     std::vector<unsigned char> key(keyLengthInBytes);
+#ifdef USE_GMSSL
+    fillSecureRandom(key.data(), key.size());
+#else
     std::random_device rd;
     std::mt19937 gen(rd());
     std::uniform_int_distribution<> dis(0, 255);
-
     for (auto& byte : key) {
         byte = static_cast<unsigned char>(dis(gen));
     }
+#endif
 
     return key;
 }
@@ -177,5 +196,12 @@ bool SM3Util::hmacVerify(const std::string& data, const std::string& key, const 
         return false;
     }
 
-    return std::equal(hmacResult.begin(), hmacResult.end(), receivedHmacBytes.begin());
+    /* Constant-time comparison: std::equal exits at the first differing byte and
+     * leaks how many leading bytes matched (CWE-208). Fold the difference into
+     * an accumulator instead. */
+    unsigned char diff = 0;
+    for (size_t i = 0; i < hmacResult.size(); ++i) {
+        diff |= static_cast<unsigned char>(hmacResult[i] ^ receivedHmacBytes[i]);
+    }
+    return diff == 0;
 }

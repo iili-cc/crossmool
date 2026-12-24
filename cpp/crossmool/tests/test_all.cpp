@@ -70,6 +70,12 @@ void test_sm2_encrypt_decrypt() {
     // encryptToBytes
     auto ct_bytes = SM2Util::encryptToBytes(plain, kp.publicKey, "UTF-8");
     TEST("encryptToBytes not empty", !ct_bytes.empty());
+    // Canonical cross-language wire format: 04 || C1(64) || C3(32) || C2(N).
+    // sm2_encrypt() emits a DER SEQUENCE (0x30...), which no other crossmool
+    // language can parse, so this must be raw C1C3C2.
+    TEST("encryptToBytes starts with 04", ct_bytes.size() > 0 && ct_bytes[0] == 0x04);
+    TEST("encryptToBytes length is 97 + plaintext",
+         ct_bytes.size() == 97 + plain.size());
 
     // decryptToBytes (string input)
     auto dec_bytes = SM2Util::decryptToBytes(ct_hex, kp.privateKey);

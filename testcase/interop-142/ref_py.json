@@ -1,0 +1,26 @@
+{
+  "sm3": {
+    "digest_hex": "0880efb46176002c6cd1d94bcc3d9d9161488e099317d34a4d6b28b7becef36b",
+    "digest_b64": "CIDvtGF2ACxs0dlLzD2dkWFIjgmTF9NKTWsot77O82s="
+  },
+  "sm3_hmac": {
+    "hmac_hex": "3e0c629ac18e2ad27415a549707565b0063872d65384e88ee2d1f88735b280f6",
+    "hmac_b64": "PgximsGOKtJ0FaVJcHVlsAY4ctZThOiO4tH4hzWygPY="
+  },
+  "sm2_encrypt": {
+    "cipher_hex": "04ae06a1eaa4eadd3179d457b292a7175a9e6a0780da739ea7f01565f17583e20f1c601ec4e02369d540268baedd5fbbf0d83765b1e0a8ccba00af12c465f3e3fa66ff672785c3b2bc1b61af9a9f2f1a8aab9c576bc70f68356b2101a8ddf1d269f40262515f2c6b4d88f23c798c123bf06009ec525128aabaf52fec855a9f74c9cbc90fbaf4ebaa3a576afb8501f05d74cd",
+    "cipher_b64": "BLQlTCUCDeTWhb3wj4D695xjwOn5nvpSzUT9ouZ9Wu7TndFjgyb+pMWNFxrM16jY2gFKceQOv/SWoiwbTp7EKpzyJYVPqzsvHs49I/8gGXE6YdQR4lUysnJcBxqSAdgdZRF0ibbVDGvV7uxIc8rMPVqSMNZ157fJMEbZiGbxfJtBxcYCZUu3qtfefTE3NiCIcss="
+  },
+  "sm2_sign": {
+    "signature_hex": "3045022100b966a4dec02d787db5ba0fd6971be4c87fd2c4316e1f546049cb2d4145b3d06702203be2eb2e1cc9f402cb346b89f7f8b54d73b08b193c3c7455214c5bc57bdda67d",
+    "signature_b64": "MEYCIQCpb5DPC+dRrusQD62g3iDVGoZfQmhFxTD1dmuGwEkgMAIhAIMyHbK9RBufOJz21iB9424Lc2w7ywSIdDrC6+mXhpd3"
+  },
+  "sm2_encrypt_sign": {
+    "cipher_hex": "04ef85a03a0db0e87d15bd1c2db08123134f186293526e14971be2681d54ee9555a97f0c0e0a4b9a4135000fbd1e3dd9cc2b16e6f7008994937e83d5bf129df89068d4454b21bcff46a6cacf42b376c44a9a651ac30d6df02b91ce1e8179fc11efcd0a862f1b97fb7ff759237e6900559ef4ca103c8ec81ef0e121f5322f8d9f0486174d3f8c5f48fe279da0af72c925d182",
+    "signature_hex": "304502207c896f5e0b913a99d519fca77caf1d11306e9483f7449d812f665ad29dc6b69902210088a6ce23117d270e1ef2f1b07c37606e565bd8f13bc6676942ff5fe2613599ed"
+  },
+  "sm4": {
+    "key_hex": "0123456789abcdeffedcba9876543210",
+    "cipher_hex": "2c196e416fc0861a6213b66c071a06950ba2f05a86e12b0ce84c6b3b6105636589cd3ec3687c20e8c781695644826921984a97d19407126d5005c0c5837b5ba9f57b9445e96e4fbd4b6e6b0e17"
+  }
+}

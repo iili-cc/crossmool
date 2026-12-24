@@ -1,0 +1,27 @@
+{
+  "sm2_encrypt": {
+    "cipher_b64": "BFAqsY5log4xawYYFhkmplMNKjce/6QUtuFVIkTobkJvKRC5ULQF00zNByaWGN2NJ2q8hApdwd7xZcle3Je1cFLU0SUIyJoCBTJLJOVVfBNxCFFPQyIS/+N5W8tRkV/f2B6mPs8sEngRK79Rwkl35pDPGuLx4AM7srXPPfGsnHWYCdHyrNH/YIqL4ufPoCMaeng=",
+    "cipher_hex": "04b50e8444a37b54896ce10001797b869cdd1c7e5e42640e7d4343ff046b9b2f65794ab60eb9ebd27e6af9e1e22c460e00f240f5cd31e352d7b3f1d0fdf769b6c1b90412ad6d6ce499fb635605b81f948881baaff6f0b2924cb16b251704e908ab2b47a7b9892bca76754797ddcfb6a312db67c3be381f17448bfc1bbfc032125dea782e12632ec751fbeeccfccae87daf00"
+  },
+  "sm2_encrypt_sign": {
+    "cipher_hex": "04b50e8444a37b54896ce10001797b869cdd1c7e5e42640e7d4343ff046b9b2f65794ab60eb9ebd27e6af9e1e22c460e00f240f5cd31e352d7b3f1d0fdf769b6c1b90412ad6d6ce499fb635605b81f948881baaff6f0b2924cb16b251704e908ab2b47a7b9892bca76754797ddcfb6a312db67c3be381f17448bfc1bbfc032125dea782e12632ec751fbeeccfccae87daf00",
+    "signature_hex": "30450221009c7ffb292280658b661e6031e4605ad0dd81a06937eecd8a75876416aac7eeb102206ed727773a9989702129737cde62f47cf7e75890344a7a7c60709d5707a72400"
+  },
+  "sm2_sign": {
+    "signature_b64": "MEUCIBbbQ3v++DzvzxE6k3kjwrYHVfOAKOYDPTRwnDxDtMjXAiEAu4UctlVJCXWzL6nncuyMdga77QJyLR50JsozQVDN4aY=",
+    "signature_hex": "304402203618a55b3655eb29ac03206fd09b374ebf9bef5e05713e27af2971e9ac8267dc02206af98d1698ac8906e64327b0528bdfa44efec91c4b0197ebfced00f2b0ae8650"
+  },
+  "sm3": {
+    "digest_b64": "CIDvtGF2ACxs0dlLzD2dkWFIjgmTF9NKTWsot77O82s=",
+    "digest_hex": "0880efb46176002c6cd1d94bcc3d9d9161488e099317d34a4d6b28b7becef36b"
+  },
+  "sm3_hmac": {
+    "hmac_b64": "PgximsGOKtJ0FaVJcHVlsAY4ctZThOiO4tH4hzWygPY=",
+    "hmac_hex": "3e0c629ac18e2ad27415a549707565b0063872d65384e88ee2d1f88735b280f6"
+  },
+  "sm4": {
+    "cipher_b64": "MwfcQFW8Kn5cNKCUU9B9gEHQwn0yhUw+NvyMJpO2ON2qSYnhhh24t9WJBfAQfEcIHG4m8rtbGSBwHnTejwkux2gD4c/l+30NNeDDUEE=",
+    "cipher_hex": "6da6bcd567ee28c6b0d0085af80addf25c2e5ed0cd38b946f422e603f9e6a16d1d8166aed54e1f2961857e5c7875ead46202a9edb60a3c5ca2c4185518fa2976af615899d86de3acc039b1b5f7",
+    "key_hex": "0123456789abcdeffedcba9876543210"
+  }
+}

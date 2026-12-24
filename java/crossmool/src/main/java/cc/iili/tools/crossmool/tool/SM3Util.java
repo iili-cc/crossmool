@@ -7,7 +7,6 @@ import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.SecureRandom;
 import java.security.Security;
-import java.util.Arrays;
 import java.util.Base64;
 
 import org.bouncycastle.crypto.digests.SM3Digest;
@@ -28,9 +27,16 @@ public class SM3Util {
 	}
 
 	/**
-	 * generate the SM3 digest by BouncyCastle API
+	 * generate the SM3 digest by BouncyCastle API.
+	 *
+	 * <p>An empty array is a legitimate input: SM3("") is a well-defined digest value.
+	 * A null array is rejected with an IllegalArgumentException instead of failing later
+	 * with a NullPointerException.
 	 */
 	public static byte[] digest(byte[] input) {
+		if (input == null) {
+			throw new IllegalArgumentException("SM3 digest input must not be null");
+		}
 		SM3Digest sm3Digest = new SM3Digest();
 		sm3Digest.update(input, 0, input.length);
 		byte[] digest = new byte[sm3Digest.getDigestSize()];
@@ -55,8 +61,9 @@ public class SM3Util {
 	}
 	
 	public static String digestToStr(String input, Charset charset, boolean toBase64) {
-		if(input == null || input.isBlank()) {
-			throw new RuntimeException("input cannot be empty");
+		// Only null is rejected: the digest of an empty string is a legitimate SM3 value.
+		if(input == null) {
+			throw new IllegalArgumentException("input cannot be null");
 		}
 		if(charset == null) {
 			charset = StandardCharsets.UTF_8;
@@ -91,12 +98,15 @@ public class SM3Util {
 	 * generate the SM3 digest by JCA API(need to specify Provider as "BC")
 	 */
 	public static byte[] messageDigest(byte[] input) {
+		if (input == null) {
+			throw new IllegalArgumentException("SM3 digest input must not be null");
+		}
 		try {
 			MessageDigest messageDigest = MessageDigest.getInstance("SM3", "BC");
 			return messageDigest.digest(input);
 		} catch (NoSuchAlgorithmException | NoSuchProviderException e) {
-			e.printStackTrace();
-			throw new RuntimeException("Error computing SM3 digest via JCA", e);
+			// No console output from library code: the failure is reported via the exception chain.
+			throw new IllegalStateException("Error computing SM3 digest via JCA", e);
 		}
 	}
 
@@ -116,8 +126,9 @@ public class SM3Util {
 	}
 	
 	public static String messageDigestToStr(String input, Charset charset, boolean toBase64) {
-		if(input == null || input.isBlank()) {
-			throw new RuntimeException("input cannot be empty");
+		// Only null is rejected: the digest of an empty string is a legitimate SM3 value.
+		if(input == null) {
+			throw new IllegalArgumentException("input cannot be null");
 		}
 		if(charset == null) {
 			charset = StandardCharsets.UTF_8;
@@ -230,7 +241,8 @@ public class SM3Util {
 	 * @return
 	 */
 	public static byte[] hmac(String data, String key) {
-		if(key == null || key.isBlank() || data == null || data.isBlank()) {
+		// An empty message is a legitimate HMAC input; only null / blank key and null data are rejected.
+		if(key == null || key.isBlank() || data == null) {
 			throw new IllegalArgumentException("Key or data for HMAC-SM3 cannot be null");
 		}
 		byte[] keyBytes = null;
@@ -333,6 +345,9 @@ public class SM3Util {
 	}
 	
 	public static boolean hmacVerify(String data, String key, String receivedHmac) {
+		if(receivedHmac == null) {
+			throw new IllegalArgumentException("receivedHmac must not be null");
+		}
 		byte[] hmacBytes = hmac(data, key);
 		byte[] receivedHmacBytes = null;
 		if(HexUtil.isHexString(receivedHmac)) {
@@ -342,8 +357,9 @@ public class SM3Util {
 		} else {
 			throw new IllegalArgumentException("receivedHmac should be Hex string or Base64 string");
 		}
-		return Arrays.equals(hmacBytes, receivedHmacBytes);
-		
+		// Constant-time comparison: MessageDigest.isEqual does not short-circuit on the first
+		// differing byte, so verification time does not leak the position of a mismatch.
+		return MessageDigest.isEqual(hmacBytes, receivedHmacBytes);
 	}
 
 }

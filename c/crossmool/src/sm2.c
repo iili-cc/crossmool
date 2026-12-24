@@ -17,6 +17,12 @@
 #define SM2_PUBLIC_KEY_UNCOMPRESSED_SIZE  65
 #define SM2_SIGNATURE_MAX_SIZE            72
 
+/* Forward declarations for internal helpers used before their definitions.
+ * Without them MSVC raises C4013 (implicit declaration) and then assumes an
+ * int return type, which is undefined behaviour on x64. */
+static int sm2_der_to_raw_c1c3c2(const unsigned char* der, size_t der_len,
+                                 unsigned char** raw_out, size_t* raw_len);
+
 /* ====================================================
  * 内部辅助：解码公钥字节 → SM2_POINT
  * 支持：
@@ -329,19 +335,64 @@ static int sm2_encrypt_core(const unsigned char* content, size_t content_len,
     int conv_ret = sm2_der_to_raw_c1c3c2(buf, actual_len, &raw_ct, &raw_ct_len);
     free(buf);
     if (conv_ret != 0) {
-        /* 如果转换失败，回退到原始 DER 格式（兼容旧版本） */
-        unsigned char* fallback = (unsigned char*)malloc(actual_len);
-        if (!fallback) return CROSSMOOL_ERR_MEMORY_ALLOC;
-        /* Need to re-encrypt since we freed buf */
-        ret = sm2_encrypt(&key, content, content_len, fallback, &actual_len);
-        if (ret < 0) { free(fallback); return CROSSMOOL_ERR_ENCRYPT_DECRYPT; }
-        *ciphertext = fallback;
-        *ciphertext_len = actual_len;
-    } else {
-        *ciphertext = raw_ct;
-        *ciphertext_len = raw_ct_len;
+        /* Never fall back to the DER encoding: the caller would silently get a
+         * ciphertext in a different wire format under the same success code,
+         * which breaks every cross-language consumer. Fail loudly instead. */
+        return CROSSMOOL_ERR_FORMAT_CONVERSION;
     }
+    *ciphertext = raw_ct;
+    *ciphertext_len = raw_ct_len;
     return CROSSMOOL_SUCCESS;
+}
+
+/* ====================================================
+ * DER length field helpers (shared by the SM2 cipher conversions)
+ *
+ * Only definite, 1-4 byte lengths are accepted on read; the writer emits the
+ * shortest form, so payloads of 64 KiB and more get 0x83 instead of a truncated
+ * 0x82 (the previous code could not encode C2 >= 64 KiB at all).
+ * ==================================================== */
+static size_t der_len_size(size_t len) {
+    if (len < 0x80) return 1;
+    if (len < 0x100) return 2;
+    if (len < 0x10000) return 3;
+    return 4;
+}
+
+static unsigned char* der_put_len(unsigned char* p, size_t len) {
+    if (len < 0x80) {
+        *p++ = (unsigned char)len;
+    } else if (len < 0x100) {
+        *p++ = 0x81;
+        *p++ = (unsigned char)len;
+    } else if (len < 0x10000) {
+        *p++ = 0x82;
+        *p++ = (unsigned char)(len >> 8);
+        *p++ = (unsigned char)(len & 0xff);
+    } else {
+        *p++ = 0x83;
+        *p++ = (unsigned char)(len >> 16);
+        *p++ = (unsigned char)((len >> 8) & 0xff);
+        *p++ = (unsigned char)(len & 0xff);
+    }
+    return p;
+}
+
+static const unsigned char* der_read_len(const unsigned char* p,
+                                        const unsigned char* end,
+                                        size_t* out_len) {
+    if (p == NULL || out_len == NULL || p >= end) return NULL;
+    unsigned char b = *p++;
+    if (b < 0x80) {
+        *out_len = b;
+        return p;
+    }
+    size_t n = (size_t)(b & 0x7f);
+    if (n == 0 || n > 4 || (size_t)(end - p) < n) return NULL; /* indefinite or overlong */
+    size_t v = 0;
+    for (size_t i = 0; i < n; i++) v = (v << 8) | (size_t)(*p++);
+    *out_len = v;
+    return p;
 }
 
 /* ====================================================
@@ -399,9 +450,7 @@ static int sm2_raw_c1c3c2_to_der(const unsigned char* raw, size_t raw_len,
     size_t inner_len = int_x_len + int_y_len + oct_c3_len + oct_c2_len;
 
     /* --- 计算 SEQUENCE 头部长度 --- */
-    size_t seq_hdr = 2;
-    if (inner_len >= 128) seq_hdr = 3;  /* 30 81 NN */
-    if (inner_len >= 256) seq_hdr = 4;  /* 30 82 HH LL */
+    size_t seq_hdr = 1 + der_len_size(inner_len);
 
     size_t total = seq_hdr + inner_len;
     unsigned char* out = (unsigned char*)malloc(total);
@@ -411,15 +460,7 @@ static int sm2_raw_c1c3c2_to_der(const unsigned char* raw, size_t raw_len,
 
     /* SEQUENCE header */
     *p++ = 0x30;
-    if (inner_len < 128) {
-        *p++ = (unsigned char)inner_len;
-    } else if (inner_len < 256) {
-        *p++ = 0x81; *p++ = (unsigned char)inner_len;
-    } else {
-        *p++ = 0x82;
-        *p++ = (unsigned char)(inner_len >> 8);
-        *p++ = (unsigned char)(inner_len & 0xff);
-    }
+    p = der_put_len(p, inner_len);
 
     /* INTEGER x */
     *p++ = 0x02;
@@ -439,15 +480,7 @@ static int sm2_raw_c1c3c2_to_der(const unsigned char* raw, size_t raw_len,
 
     /* OCTET STRING c2 */
     *p++ = 0x04;
-    if (c2_len < 128) {
-        *p++ = (unsigned char)c2_len;
-    } else if (c2_len < 256) {
-        *p++ = 0x81; *p++ = (unsigned char)c2_len;
-    } else {
-        *p++ = 0x82;
-        *p++ = (unsigned char)(c2_len >> 8);
-        *p++ = (unsigned char)(c2_len & 0xff);
-    }
+    p = der_put_len(p, c2_len);
     memcpy(p, c2, c2_len);
 
     *der_out = out;
@@ -477,73 +510,56 @@ static int sm2_der_to_raw_c1c3c2(const unsigned char* der, size_t der_len,
     if (!der || der_len < 80) return -1;
     if (der[0] != 0x30) return -1; /* 必须是 SEQUENCE */
 
-    const unsigned char* p = der;
     const unsigned char* end = der + der_len;
 
-    /* 跳过 SEQUENCE 头部 */
-    if (*p != 0x30) return -1;
-    p++;
-    if (*p == 0x81) { p += 2; }
-    else if (*p == 0x82) { p += 3; }
-    else if (*p < 128) { p++; }
-    else return -1;
+    /* Strict DER walker: every read is bounds checked and lengths come from
+     * der_read_len(), so a hostile ciphertext can no longer walk off the buffer
+     * (CWE-125). */
+    const unsigned char* p = der + 1;
+    size_t seq_len = 0;
+    p = der_read_len(p, end, &seq_len);
+    if (p == NULL || (size_t)(end - p) < seq_len) return -1;
 
-    /* 跳过 INTEGER XCoordinate */
-    if (*p != 0x02) return -1;
-    p++;
-    int xi_len = *p++;
+    /* INTEGER XCoordinate */
+    size_t xi_len = 0;
+    if (p >= end || *p++ != 0x02) return -1;
+    p = der_read_len(p, end, &xi_len);
+    if (p == NULL || xi_len == 0 || (size_t)(end - p) < xi_len) return -1;
+    const unsigned char* xv = p;
     p += xi_len;
 
-    /* 跳过 INTEGER YCoordinate */
-    if (p >= end || *p != 0x02) return -1;
-    p++;
-    int yi_len = *p++;
+    /* INTEGER YCoordinate */
+    size_t yi_len = 0;
+    if (p >= end || *p++ != 0x02) return -1;
+    p = der_read_len(p, end, &yi_len);
+    if (p == NULL || yi_len == 0 || (size_t)(end - p) < yi_len) return -1;
+    const unsigned char* yv = p;
     p += yi_len;
 
-    /* 读取 OCTET STRING c3 (HASH, 32 bytes) */
-    if (p >= end || *p != 0x04) return -1;
-    p++;
-    int c3_len = *p++;
-    if (c3_len != 32 || p + c3_len > end) return -1;
+    /* OCTET STRING c3 (HASH, 32 bytes) */
+    size_t c3_len = 0;
+    if (p >= end || *p++ != 0x04) return -1;
+    p = der_read_len(p, end, &c3_len);
+    if (p == NULL || c3_len != 32 || (size_t)(end - p) < c3_len) return -1;
     const unsigned char* c3 = p;
     p += c3_len;
 
-    /* 读取 OCTET STRING c2 (CipherText) */
-    if (p >= end || *p != 0x04) return -1;
-    p++;
-    int c2_len;
-    if (*p == 0x81) { p++; c2_len = *p++; }
-    else if (*p == 0x82) { c2_len = (*p++ << 8) | *p++; }
-    else if (*p < 128) { c2_len = *p++; }
-    else return -1;
-    if (p + c2_len > end) return -1;
+    /* OCTET STRING c2 (CipherText) */
+    size_t c2_len = 0;
+    if (p >= end || *p++ != 0x04) return -1;
+    p = der_read_len(p, end, &c2_len);
+    if (p == NULL || (size_t)(end - p) < c2_len) return -1;
     const unsigned char* c2 = p;
 
-    /* 现在需要从 DER 的 INTEGER 字段中恢复完整的 32 字节 X 和 Y */
-    /* 重新解析以获得完整值 */
-    const unsigned char* pp = der;
-    /* 跳过 SEQUENCE hdr */
-    pp++;
-    if (*pp == 0x81) pp += 2; else if (*pp == 0x82) pp += 3; else pp++;
-    /* INTEGER x */
-    if (*pp++ != 0x02) return -1;
-    int xl = *pp++;
+    /* Right-align the big-endian integers into 32-byte fields (a leading 0x00
+     * pad byte is dropped, anything longer than 32 bytes is invalid). */
     unsigned char x_buf[32] = {0};
-    if (xl > 32) {
-        pp += (xl - 32);
-        xl = 32;
-    }
-    memcpy(x_buf + (32 - xl), pp, xl);
-    pp += xl;
-    /* INTEGER y */
-    if (*pp++ != 0x02) return -1;
-    int yl = *pp++;
     unsigned char y_buf[32] = {0};
-    if (yl > 32) {
-        pp += (yl - 32);
-        yl = 32;
-    }
-    memcpy(y_buf + (32 - yl), pp, yl);
+    if (xi_len > 32) { xi_len--; xv++; }
+    if (yi_len > 32) { yi_len--; yv++; }
+    if (xi_len == 0 || xi_len > 32 || yi_len == 0 || yi_len > 32) return -1;
+    memcpy(x_buf + (32 - xi_len), xv, xi_len);
+    memcpy(y_buf + (32 - yi_len), yv, yi_len);
 
     /* 组装: 04 + x[32] + y[32] + c3[32] + c2 */
     size_t total = 1 + 32 + 32 + 32 + (size_t)c2_len;
@@ -775,7 +791,6 @@ static int sm2_verify_core(const unsigned char* content, size_t content_len,
 {
     unsigned char* sig_bytes = NULL;
     size_t sig_len = 0;
-    unsigned char raw_sig[64];  /* 用于存储转换后的 r||s 格式 */
     SM2_KEY key;
     SM2_POINT tmp_pub;
     SM2_SIGN_CTX ctx;
@@ -830,12 +845,19 @@ int crossmool_sm2_encrypt(
     char** ciphertext_hex)
 {
     if (!content || !public_key || !ciphertext_hex) return CROSSMOOL_ERR_INVALID_PARAM;
-    (void)charset;
+
+    /* Honour `charset` instead of ignoring it: the old code fed strlen() bytes
+     * to SM2, so a UTF-16 or GB2312 plaintext was silently encrypted as if it
+     * were UTF-8 and could not be recovered with the documented contract. */
+    unsigned char* data = NULL;
+    size_t data_len = 0;
+    int ret = crossmool_string_to_bytes(content, charset, &data, &data_len);
+    if (ret != CROSSMOOL_SUCCESS) return ret;
 
     unsigned char* ct = NULL;
     size_t ct_len = 0;
-    int ret = sm2_encrypt_core((const unsigned char*)content, strlen(content),
-                               public_key, &ct, &ct_len);
+    ret = sm2_encrypt_core(data, data_len, public_key, &ct, &ct_len);
+    free(data);
     if (ret != CROSSMOOL_SUCCESS) return ret;
     ret = crossmool_hex_encode(ct, ct_len, ciphertext_hex);
     free(ct);
@@ -863,12 +885,18 @@ int crossmool_sm2_sign(
     char** signature_hex)
 {
     if (!content || !private_key || !signature_hex) return CROSSMOOL_ERR_INVALID_PARAM;
-    (void)charset;
+
+    /* `charset` is part of the signing contract: it decides the exact byte
+     * string that gets hashed, so it must not be ignored. */
+    unsigned char* data = NULL;
+    size_t data_len = 0;
+    int ret = crossmool_string_to_bytes(content, charset, &data, &data_len);
+    if (ret != CROSSMOOL_SUCCESS) return ret;
 
     unsigned char* sig = NULL;
     size_t sig_len = 0;
-    int ret = sm2_sign_core((const unsigned char*)content, strlen(content),
-                            private_key, &sig, &sig_len);
+    ret = sm2_sign_core(data, data_len, private_key, &sig, &sig_len);
+    free(data);
     if (ret != CROSSMOOL_SUCCESS) return ret;
     ret = crossmool_hex_encode(sig, sig_len, signature_hex);
     free(sig);
@@ -880,10 +908,15 @@ int crossmool_sm2_verify(
     const char* public_key)
 {
     if (!content || !signature || !public_key) return CROSSMOOL_ERR_INVALID_PARAM;
-    (void)charset;
 
-    return sm2_verify_core((const unsigned char*)content, strlen(content),
-                           signature, public_key);
+    unsigned char* data = NULL;
+    size_t data_len = 0;
+    int ret = crossmool_string_to_bytes(content, charset, &data, &data_len);
+    if (ret != CROSSMOOL_SUCCESS) return ret;
+
+    ret = sm2_verify_core(data, data_len, signature, public_key);
+    free(data);
+    return ret;
 }
 
 /* ====================================================
@@ -903,6 +936,8 @@ int crossmool_sm2_encrypt_to_hex(
     const unsigned char* content, size_t content_len, const char* charset,
     const char* public_key, char** ciphertext_hex)
 {
+    /* Byte-oriented interface: `content` is already encoded, so `charset` is
+     * informational only and performs no conversion here. */
     (void)charset;
     if (!content || !public_key || !ciphertext_hex) return CROSSMOOL_ERR_INVALID_PARAM;
 
@@ -918,6 +953,8 @@ int crossmool_sm2_encrypt_to_base64(
     const unsigned char* content, size_t content_len, const char* charset,
     const char* public_key, char** ciphertext_base64)
 {
+    /* Byte-oriented interface: `content` is already encoded, so `charset` is
+     * informational only and performs no conversion here. */
     (void)charset;
     if (!content || !public_key || !ciphertext_base64) return CROSSMOOL_ERR_INVALID_PARAM;
 
@@ -963,6 +1000,8 @@ int crossmool_sm2_sign_to_hex(
     const unsigned char* content, size_t content_len, const char* charset,
     const char* private_key, char** signature_hex)
 {
+    /* Byte-oriented interface: `content` is already encoded, so `charset` is
+     * informational only and performs no conversion here. */
     (void)charset;
     if (!content || !private_key || !signature_hex) return CROSSMOOL_ERR_INVALID_PARAM;
 
@@ -978,6 +1017,8 @@ int crossmool_sm2_sign_to_base64(
     const unsigned char* content, size_t content_len, const char* charset,
     const char* private_key, char** signature_base64)
 {
+    /* Byte-oriented interface: `content` is already encoded, so `charset` is
+     * informational only and performs no conversion here. */
     (void)charset;
     if (!content || !private_key || !signature_base64) return CROSSMOOL_ERR_INVALID_PARAM;
 
@@ -1061,6 +1102,8 @@ int crossmool_sm2_encrypt_sign_ex(
 {
     if (!content || !enc_public_key || !sign_private_key || !result)
         return CROSSMOOL_ERR_INVALID_PARAM;
+    /* Byte-oriented interface: `content` is already encoded, so `charset` is
+     * informational only and performs no conversion here. */
     (void)charset;
 
     int ret;
@@ -1109,20 +1152,34 @@ static int der_to_pem(const char* type, const unsigned char* der, size_t der_len
     if (ret != CROSSMOOL_SUCCESS) return ret;
 
     size_t b64_len = strlen(b64);
-    size_t pem_len = strlen("-----BEGIN -----\n") + strlen(type) * 2 + b64_len + (b64_len / 64 + 1) + 4;
+    size_t type_len = strlen(type);
+    size_t lines = (b64_len + 63) / 64;           /* one '\n' per 64-char body line */
+    size_t head_len = strlen("-----BEGIN -----\n") + type_len;
+    size_t tail_len = strlen("-----END -----\n") + type_len;
+
+    /* Exact size: BEGIN header + body lines + END footer + NUL.  The previous
+     * estimate was short by ~11 bytes and both sprintf calls below wrote past
+     * the allocation. */
+    size_t pem_len = head_len + b64_len + lines + tail_len + 1;
     char* pem = (char*)malloc(pem_len);
     if (!pem) { free(b64); return CROSSMOOL_ERR_MEMORY_ALLOC; }
 
     char* p = pem;
-    p += sprintf(p, "-----BEGIN %s-----\n", type);
+    size_t remain = pem_len;
+    int written = snprintf(p, remain, "-----BEGIN %s-----\n", type);
+    if (written < 0 || (size_t)written >= remain) { free(b64); free(pem); return CROSSMOOL_ERR_FORMAT_CONVERSION; }
+    p += written; remain -= (size_t)written;
+
     for (size_t i = 0; i < b64_len; i += 64) {
         size_t chunk = b64_len - i;
         if (chunk > 64) chunk = 64;
         memcpy(p, b64 + i, chunk);
-        p += chunk;
-        *p++ = '\n';
+        p += chunk; remain -= chunk;
+        *p++ = '\n'; remain--;
     }
-    p += sprintf(p, "-----END %s-----\n", type);
+
+    written = snprintf(p, remain, "-----END %s-----\n", type);
+    if (written < 0 || (size_t)written >= remain) { free(b64); free(pem); return CROSSMOOL_ERR_FORMAT_CONVERSION; }
 
     free(b64);
     *pem_out = pem;
@@ -1167,7 +1224,7 @@ int crossmool_sm2_export_public_key_pem(const char* public_key_hex, char** pem_o
     SM2_KEY sm2_key;
     memset(&sm2_key, 0, sizeof(sm2_key));
     SM2_POINT point;
-    if (!decode_public_key_to_point(public_key_hex, &point)) {
+    if (decode_public_key_to_point(public_key_hex, &point) != CROSSMOOL_SUCCESS) {
         return CROSSMOOL_ERR_KEY_INVALID;
     }
 
@@ -1175,9 +1232,22 @@ int crossmool_sm2_export_public_key_pem(const char* public_key_hex, char** pem_o
         return CROSSMOOL_ERR_KEY_INVALID;
     }
 
-    uint8_t* der = NULL;
+    /* GmSSL's *_to_der is a two-pass API: the first call with out == NULL only
+     * reports the required length, the second one writes into the buffer.
+     * The previous single call left der == NULL and der_to_pem then encoded a
+     * NULL buffer, so this export always failed. */
     size_t der_len = 0;
-    if (sm2_public_key_info_to_der(&sm2_key, &der, &der_len) != 1) {
+    if (sm2_public_key_info_to_der(&sm2_key, NULL, &der_len) != 1 || der_len == 0) {
+        return CROSSMOOL_ERR_FORMAT_CONVERSION;
+    }
+
+    uint8_t* der = (uint8_t*)malloc(der_len);
+    if (der == NULL) {
+        return CROSSMOOL_ERR_MEMORY_ALLOC;
+    }
+    uint8_t* der_p = der;
+    if (sm2_public_key_info_to_der(&sm2_key, &der_p, &der_len) != 1) {
+        free(der);
         return CROSSMOOL_ERR_FORMAT_CONVERSION;
     }
 
@@ -1206,9 +1276,37 @@ int crossmool_sm2_export_private_key_pem(const char* private_key_hex, const char
         return CROSSMOOL_ERR_KEY_INVALID;
     }
 
-    uint8_t* der = NULL;
+    /* When the caller supplies a public key, it must match the one derived from
+     * the private key; otherwise the exported PKCS#8 PEM would silently carry a
+     * mismatched pair. */
+    if (public_key_hex != NULL) {
+        SM2_POINT supplied;
+        memset(&supplied, 0, sizeof(supplied));
+        if (decode_public_key_to_point(public_key_hex, &supplied) != CROSSMOOL_SUCCESS) {
+            return CROSSMOOL_ERR_KEY_INVALID;
+        }
+        unsigned char derived_octets[SM2_PUBLIC_KEY_UNCOMPRESSED_SIZE];
+        unsigned char supplied_octets[SM2_PUBLIC_KEY_UNCOMPRESSED_SIZE];
+        sm2_point_to_uncompressed_octets(&sm2_key.public_key, derived_octets);
+        sm2_point_to_uncompressed_octets(&supplied, supplied_octets);
+        if (memcmp(derived_octets, supplied_octets, sizeof(derived_octets)) != 0) {
+            return CROSSMOOL_ERR_KEY_INVALID;
+        }
+    }
+
+    /* Same two-pass contract as the public key export (see above). */
     size_t der_len = 0;
-    if (sm2_private_key_info_to_der(&sm2_key, &der, &der_len) != 1) {
+    if (sm2_private_key_info_to_der(&sm2_key, NULL, &der_len) != 1 || der_len == 0) {
+        return CROSSMOOL_ERR_FORMAT_CONVERSION;
+    }
+
+    uint8_t* der = (uint8_t*)malloc(der_len);
+    if (der == NULL) {
+        return CROSSMOOL_ERR_MEMORY_ALLOC;
+    }
+    uint8_t* der_p = der;
+    if (sm2_private_key_info_to_der(&sm2_key, &der_p, &der_len) != 1) {
+        free(der);
         return CROSSMOOL_ERR_FORMAT_CONVERSION;
     }
 

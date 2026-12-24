@@ -1,4 +1,7 @@
-from gmssl import sm2, func
+import secrets
+from hmac import compare_digest
+
+from gmssl import sm2, sm3
 from crossmool.encoding import (
     is_hex_string,
     is_base64_string,
@@ -22,6 +25,120 @@ RAW_PRIVATE_KEY_LENGTH = 32
 # Raw r||s signature size in bytes. A DER-encoded SM2 signature is 8..72 bytes
 # and is therefore classified by this length as well (never by the tag byte).
 RAW_SIGNATURE_LENGTH = 64
+
+# SM2 recommended curve parameters, read from gmssl so both layers agree.
+_CURVE = sm2.default_ecc_table
+_CURVE_P = int(_CURVE['p'], 16)
+_CURVE_A = int(_CURVE['a'], 16)
+_CURVE_B = int(_CURVE['b'], 16)
+_CURVE_N = int(_CURVE['n'], 16)
+
+# Iteration bound for the encrypt/sign retry loops. Each iteration draws a
+# fresh CSPRNG nonce; the retry probability is negligible, so this bound is
+# only a safety net against a broken RNG.
+_MAX_NONCE_ATTEMPTS = 64
+
+
+def _scalar_hex(value: int) -> str:
+    """Format a scalar as a fixed 32-byte lowercase hex string."""
+    return '%064x' % value
+
+
+def _random_scalar_hex(low: int, high: int) -> str:
+    """Draw a uniformly random scalar in [low, high] from the OS CSPRNG.
+
+    ``secrets`` is used instead of ``gmssl.func.random_hex``: gmssl's helper is
+    built on :mod:`random` (Mersenne Twister), which is not cryptographically
+    secure and must never produce SM2 private keys or nonces.
+    """
+    if low < 1 or high < low:
+        raise ValueError('Invalid SM2 scalar range')
+    return _scalar_hex(low + secrets.randbelow(high - low + 1))
+
+
+def _point_on_curve(x: int, y: int) -> bool:
+    """True when (x, y) satisfies the SM2 curve equation y^2 = x^3 + ax + b."""
+    if not (0 <= x < _CURVE_P and 0 <= y < _CURVE_P):
+        return False
+    return (y * y - (x * x * x + _CURVE_A * x + _CURVE_B)) % _CURVE_P == 0
+
+
+def _point_bytes_on_curve(point_bytes: bytes) -> bool:
+    """True when point_bytes is 64 bytes X||Y forming an SM2 curve point."""
+    if len(point_bytes) != 64:
+        return False
+    return _point_on_curve(
+        int.from_bytes(point_bytes[:32], 'big'),
+        int.from_bytes(point_bytes[32:], 'big'),
+    )
+
+
+def _check_private_scalar(private_hex: str, upper: int) -> int:
+    """Validate 1 <= d <= upper for an SM2 private scalar and return it."""
+    d = int(private_hex, 16)
+    if not 1 <= d <= upper:
+        raise ValueError('Invalid SM2 private key: scalar out of range [1, %d]' % upper)
+    return d
+
+
+def _derive_public_key_hex(private_hex: str) -> str:
+    """Compute the public point d*G and return it as 04||X||Y hex (130 chars)."""
+    d = _check_private_scalar(private_hex, _CURVE_N - 1)
+    temp = sm2.CryptSM2(private_key=private_hex, public_key='')
+    point = temp._kg(d, _CURVE['g'])
+    if point is None or len(point) != 128:
+        raise ValueError('Failed to derive the SM2 public key')
+    return '04' + point
+
+
+def _kdf(xy_hex: str, out_len: int) -> bytes:
+    """SM2 KDF (SM3 based), returning out_len bytes of keystream."""
+    if out_len <= 0:
+        return b''
+    return bytes.fromhex(sm3.sm3_kdf(xy_hex.encode('utf8'), out_len))
+
+
+def _sm3_hex(data: bytes) -> bytes:
+    return bytes.fromhex(sm3.sm3_hash(list(data)))
+
+
+def _split_ciphertext(cipher_bytes: bytes):
+    """Split a raw C1C3C2 ciphertext strictly.
+
+    Two raw layouts are accepted and nothing is guessed from a tag byte alone:
+    the canonical ``04||X||Y||C3||C2`` form and the 64-byte-header form
+    ``X||Y||C3||C2`` (C1 without the 0x04 marker, as produced by gmssl).
+
+    Returns ``(c1_hex, c3_bytes, c2_bytes)`` where c1_hex is the 128-char
+    X||Y hex form. The C1 point must be a valid point on the SM2 curve, so a
+    tampered or malformed header is rejected instead of being decrypted.
+    """
+    candidates = []
+
+    if len(cipher_bytes) >= 97 and cipher_bytes[0] == 0x04:
+        c1 = cipher_bytes[1:65]
+        c3 = cipher_bytes[65:97]
+        c2 = cipher_bytes[97:]
+        if c2 and _point_bytes_on_curve(c1):
+            candidates.append(('04', c1.hex(), c3, c2))
+
+    if len(cipher_bytes) >= 96:
+        c1 = cipher_bytes[0:64]
+        c3 = cipher_bytes[64:96]
+        c2 = cipher_bytes[96:]
+        if c2 and _point_bytes_on_curve(c1):
+            candidates.append(('raw', c1.hex(), c3, c2))
+
+    if not candidates:
+        raise ValueError(
+            'Invalid SM2 ciphertext: neither raw C1C3C2 (04||X||Y||C3||C2) '
+            'nor raw C1C3C2 without the 0x04 marker (X||Y||C3||C2) with a C1 '
+            'point on the SM2 curve'
+        )
+    # Both interpretations are valid points only with negligible probability
+    # (~2^-128); the canonical 0x04-prefixed form wins that tie.
+    chosen = candidates[0] if candidates[0][0] == '04' else candidates[-1]
+    return chosen[1], chosen[2], chosen[3]
 
 
 def _decompress_pub_hex(compressed_hex: str) -> str:
@@ -54,12 +171,18 @@ def _ensure_uncompressed_pubhex(hexstr: str) -> str:
     """
     s = hexstr.strip().lower()
     if len(s) == 128:
-        return '04' + s
-    if len(s) == 130 and s.startswith('04'):
-        return s
-    if len(s) == 66 and s[:2] in ('02', '03'):
-        return _decompress_pub_hex(s)
-    raise ValueError('Unsupported public key hex length')
+        result = '04' + s
+    elif len(s) == 130 and s.startswith('04'):
+        result = s
+    elif len(s) == 66 and s[:2] in ('02', '03'):
+        result = _decompress_pub_hex(s)
+    else:
+        raise ValueError('Unsupported public key hex length')
+    # Reject off-curve points: gmssl happily computes with them, which turns a
+    # malformed public key into silent nonsense (invalid-curve style attack).
+    if not _point_bytes_on_curve(bytes.fromhex(result[2:])):
+        raise ValueError('Invalid SM2 public key: point is not on the SM2 curve')
+    return result
 
 def sm2_public_key_to_raw_hex(key_input) -> str:
     """
@@ -80,7 +203,10 @@ def sm2_public_key_to_raw_hex(key_input) -> str:
         elif is_base64_string(s):
             b = base64_to_bytes(s)
         else:
-            return _ensure_uncompressed_pubhex(s)
+            try:
+                return _ensure_uncompressed_pubhex(s)
+            except ValueError as exc:
+                raise ValueError('Unsupported public key format: %s' % exc)
 
     # Raw byte forms, again classified by length only.
     if len(b) in RAW_PUBLIC_KEY_LENGTHS:
@@ -294,13 +420,14 @@ class SM2Util:
 
     @staticmethod
     def generate_keypair_raw() -> (str, str):
-        """Generate a raw keypair (private_hex, public_hex)."""
-        priv = func.random_hex(64)
-        temp_crypt = sm2.CryptSM2(private_key=priv, public_key='04' + '00' * 64)
-        pub = temp_crypt._kg(int(priv, 16), temp_crypt.ecc_table['g'])
-        if not pub.startswith('04'):
-            pub = '04' + pub
-        return priv.lower(), pub.lower()
+        """Generate a raw keypair (private_hex, public_hex).
+
+        The private scalar is drawn from the ``secrets`` CSPRNG in the valid
+        range [1, n-2] and the public point is derived as d*G.
+        """
+        priv = _random_scalar_hex(1, _CURVE_N - 2)
+        pub = _derive_public_key_hex(priv)
+        return priv, pub
 
     @staticmethod
     def generate_keypair_hex() -> dict:
@@ -323,16 +450,32 @@ class SM2Util:
         Encrypt SM2 plaintext (C1C3C2 format, compatible with Java/Go).
 
         Standard C1C3C2 layout: 04||X(32)||Y(32)||C3(32)||C2(msg_len).
-        gmssl's built-in encrypt returns a 64-byte C1 (no 04 prefix);
-        we prepend the 04 prefix here to match the standard Go/Java C1C3C2 format.
+
+        The per-message nonce k is drawn from the ``secrets`` CSPRNG; gmssl's
+        own ``encrypt`` cannot be used because it generates k with
+        ``func.random_hex`` (Mersenne Twister).
         """
         pub_hex = sm2_public_key_to_raw_hex(public_key)
+        data = bytes(content)
+        if not data:
+            raise ValueError('SM2 plaintext must not be empty')
+
         crypt = _new_crypt(private_key='', public_key_hex=pub_hex, mode=1)
-        enc_bytes = crypt.encrypt(content)
-        # gmssl: C1(64 bytes) + C3(32) + C2(msg_len)
-        # -> standard: C1(65 bytes with 04) + C3(32) + C2(msg_len)
-        enc_bytes = b'\x04' + enc_bytes[:64] + enc_bytes[64:]
-        return enc_bytes.hex()
+        for _ in range(_MAX_NONCE_ATTEMPTS):
+            k = int(_random_scalar_hex(1, _CURVE_N - 1), 16)
+            c1 = crypt._kg(k, _CURVE['g'])
+            xy = crypt._kg(k, crypt.public_key)
+            if c1 is None or xy is None:
+                continue
+            x2, y2 = xy[:64], xy[64:]
+            t = _kdf(xy, len(data))
+            if not t or not any(t):
+                # KDF output must not be all zero (GB/T 32918.4).
+                continue
+            c2 = bytes(a ^ b for a, b in zip(data, t))
+            c3 = _sm3_hex(bytes.fromhex(x2) + data + bytes.fromhex(y2))
+            return '04' + c1 + c3.hex() + c2.hex()
+        raise ValueError('SM2 encryption failed: no usable nonce generated')
 
     @staticmethod
     def encrypt_to_bytes(content: bytes, public_key) -> bytes:
@@ -354,36 +497,45 @@ class SM2Util:
         """
         Decrypt SM2 ciphertext (C1C3C2 format, compatible with Java/Go/Python).
 
-        Supports two C1C3C2 layouts:
-        - standard (Java/Go): C1(65 bytes, 04+X+Y) + C3(32) + C2(msg_len)
-        - gmssl format: C1(64 bytes, X+Y) + C3(32) + C2(msg_len)
-        Auto-detects and handles both.
+        Accepts the canonical ``04||X||Y||C3||C2`` layout and the gmssl
+        ``X||Y||C3||C2`` layout (C1 without the 0x04 marker); the layout is
+        resolved by strict structural validation, never by guessing from a
+        single tag byte.
+
+        C3 = SM3(x2 || M || y2) is recomputed and compared in constant time.
+        A mismatch (tampered ciphertext or wrong private key) raises
+        ValueError instead of returning garbage plaintext.
         """
         priv_hex = sm2_private_key_to_raw_hex(private_key)
+        _check_private_scalar(priv_hex, _CURVE_N - 1)
 
         # get or derive the public key
         if public_key is not None:
             pub_hex = sm2_public_key_to_raw_hex(public_key)
         else:
-            temp_crypt = sm2.CryptSM2(private_key=priv_hex, public_key='04' + '00' * 64)
-            pub_hex = temp_crypt._kg(int(priv_hex, 16), temp_crypt.ecc_table['g'])
-            if not pub_hex.startswith('04'):
-                pub_hex = '04' + pub_hex
+            pub_hex = _derive_public_key_hex(priv_hex)
 
-        cipher_bytes = bytes.fromhex(cipher_hex)
-
-        # gmssl's built-in decrypt expects C1 without the 04 prefix (64 bytes)
-        # if the input is the standard format (C1 starts with 04, 65 bytes), strip the 04 prefix
-        if len(cipher_bytes) > 0 and cipher_bytes[0] == 0x04:
-            # standard: 04||X(32)||Y(32)||C3(32)||C2(msg_len) = 1+32+32+32+msg_len
-            # -> gmssl: X(32)||Y(32)||C3(32)||C2(msg_len) = 32+32+32+msg_len
-            cipher_bytes = cipher_bytes[1:65] + cipher_bytes[65:97] + cipher_bytes[97:]
+        cipher_bytes = hex_to_bytes(cipher_hex)
+        c1_hex, c3, c2 = _split_ciphertext(cipher_bytes)
 
         crypt = _new_crypt(private_key=priv_hex, public_key_hex=pub_hex, mode=1)
-        result = crypt.decrypt(cipher_bytes)
-        if isinstance(result, str):
-            result = result.encode('latin-1')
-        return bytes(result)
+        xy = crypt._kg(int(priv_hex, 16), c1_hex)
+        if xy is None or len(xy) != 128:
+            raise ValueError('Invalid SM2 ciphertext: C1 is not a usable point')
+        x2, y2 = xy[:64], xy[64:]
+
+        t = _kdf(xy, len(c2))
+        if not t or not any(t):
+            raise ValueError('SM2 decryption failed: KDF output is all zero')
+        plaintext = bytes(a ^ b for a, b in zip(c2, t))
+
+        expected_c3 = _sm3_hex(bytes.fromhex(x2) + plaintext + bytes.fromhex(y2))
+        if not compare_digest(expected_c3, c3):
+            raise ValueError(
+                'SM2 decryption failed: C3 verification failed '
+                '(ciphertext tampered or wrong private key)'
+            )
+        return plaintext
 
     @staticmethod
     def decrypt_from_base64(cipher_b64: str, private_key) -> bytes:
@@ -395,25 +547,35 @@ class SM2Util:
         """
         Sign SM2 plaintext and return a DER-encoded signature.
         Java: SM2Signer uses USER_ID="1234567812345678".
-        gmssl's sign_with_sm3 uses USER_ID = b"1234567812345678" by default.
+
+        The per-signature nonce k is drawn from the ``secrets`` CSPRNG.
+        gmssl's ``sign_with_sm3`` would otherwise supply its own k from
+        ``func.random_hex`` (Mersenne Twister), so the explicit-k ``sign``
+        primitive is used instead.
         """
         priv_hex = sm2_private_key_to_raw_hex(private_key)
+        _check_private_scalar(priv_hex, _CURVE_N - 2)
 
-        # gmssl sign requires public_key; derive it from the private key first
-        temp_crypt = sm2.CryptSM2(private_key=priv_hex, public_key='04' + '00' * 64)
-        pub_hex = temp_crypt._kg(int(priv_hex, 16), temp_crypt.ecc_table['g'])
-        if not pub_hex.startswith('04'):
-            pub_hex = '04' + pub_hex
+        # signing needs the public key for the Z value
+        pub_hex = _derive_public_key_hex(priv_hex)
 
         crypt = _new_crypt(private_key=priv_hex, public_key_hex=pub_hex)
-        # sign_with_sm3 uses SM3 hash and auto-generates random K
-        sig_raw = crypt.sign_with_sm3(content)  # returns hex r||s
+        # e = SM3(Z || M)
+        e = bytes.fromhex(crypt._sm3_z(content))
 
-        if len(sig_raw) % 2 != 0:
+        sig_raw = None
+        for _ in range(_MAX_NONCE_ATTEMPTS):
+            k_hex = _random_scalar_hex(1, _CURVE_N - 1)
+            sig_raw = crypt.sign(e, k_hex)
+            if sig_raw is not None:
+                break
+        if sig_raw is None:
+            raise ValueError('SM2 signing failed: no usable nonce generated')
+
+        if len(sig_raw) != 2 * RAW_SIGNATURE_LENGTH:
             raise ValueError('Invalid signature length')
-        half = len(sig_raw) // 2
-        r = sig_raw[:half]
-        s = sig_raw[half:]
+        r = sig_raw[:RAW_SIGNATURE_LENGTH]
+        s = sig_raw[RAW_SIGNATURE_LENGTH:]
         return raw_rs_to_der(r, s)
 
     @staticmethod
@@ -456,6 +618,14 @@ class SM2Util:
             sig_raw = (r_hex + s_hex)
         else:
             sig_raw = sig_bytes.hex()
+
+        if len(sig_raw) != 2 * RAW_SIGNATURE_LENGTH:
+            return False
+        r = int(sig_raw[:RAW_SIGNATURE_LENGTH], 16)
+        s = int(sig_raw[RAW_SIGNATURE_LENGTH:], 16)
+        # r and s must be in [1, n-1]; gmssl's verify does not check this.
+        if not (1 <= r < _CURVE_N and 1 <= s < _CURVE_N):
+            return False
 
         crypt = _new_crypt(private_key=None, public_key_hex=pub_hex)
         return crypt.verify_with_sm3(sig_raw, content)

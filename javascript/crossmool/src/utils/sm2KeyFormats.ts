@@ -3,6 +3,9 @@ import { DerReader } from './der';
 
 const OID_EC_PUBLIC_KEY = '1.2.840.10045.2.1';
 const OID_SM2_CURVE = '1.2.156.10197.1.301';
+// sm2sign-with-sm3, the only other identifier that legitimately appears as the
+// SM2 algorithm OID in a PKCS#8 PrivateKeyInfo (curve implied, no parameters).
+const OID_SM2_WITH_SM3 = '1.2.156.10197.1.501';
 
 // ────────────────── DER encoding helpers ──────────────────
 
@@ -164,14 +167,59 @@ function leftPadHexToBytes(hex: string, lengthBytes: number): Uint8Array {
   if (!isHexString(s)) throw new Error('Invalid hex');
   const bytes = hexToBytes(s);
   if (bytes.length > lengthBytes) {
-    // tolerate leading 0x00 for INTEGER
-    const start = bytes.length - lengthBytes;
-    return bytes.slice(start);
+    // DER INTEGERs may carry a single leading 0x00 to keep the value positive.
+    const isPositivePad = bytes.length === lengthBytes + 1 && bytes[0] === 0x00;
+    if (!isPositivePad) {
+      throw new Error(`Integer value is ${bytes.length} bytes, expected at most ${lengthBytes} bytes`);
+    }
+    return bytes.slice(1);
   }
   if (bytes.length === lengthBytes) return bytes;
   const out = new Uint8Array(lengthBytes);
   out.set(bytes, lengthBytes - bytes.length);
   return out;
+}
+
+/**
+ * Validate the AlgorithmIdentifier of a SubjectPublicKeyInfo and return its curve OID.
+ * Both `id-ecPublicKey + sm2 curve parameter` and a bare `sm2 curve` OID are accepted;
+ * any other algorithm or curve is rejected.
+ */
+function readSpkiCurveOid(alg: DerReader): string {
+  const algOid = alg.readOID();
+  if (algOid === OID_SM2_CURVE) return algOid;
+  if (algOid !== OID_EC_PUBLIC_KEY) {
+    throw new Error(`Unsupported public key algorithm OID: ${algOid}`);
+  }
+  if (alg.eof()) {
+    throw new Error('Missing SM2 curve parameters in public key AlgorithmIdentifier');
+  }
+  const curveOid = alg.readOID();
+  if (curveOid !== OID_SM2_CURVE) {
+    throw new Error(`Unsupported EC curve OID: ${curveOid} (expected SM2 ${OID_SM2_CURVE})`);
+  }
+  return curveOid;
+}
+
+/**
+ * Validate the AlgorithmIdentifier of a PKCS#8 PrivateKeyInfo.
+ * `id-ecPublicKey` must be followed by the SM2 curve OID; `sm2sign-with-sm3`
+ * implies the SM2 curve and carries no parameters.
+ */
+function readPkcs8CurveOid(alg: DerReader): void {
+  const algOid = alg.readOID();
+  if (algOid === OID_SM2_WITH_SM3) return;
+  if (algOid === OID_SM2_CURVE) return;
+  if (algOid !== OID_EC_PUBLIC_KEY) {
+    throw new Error(`Unsupported private key algorithm OID: ${algOid}`);
+  }
+  if (alg.eof()) {
+    throw new Error('Missing SM2 curve parameters in private key AlgorithmIdentifier');
+  }
+  const curveOid = alg.readOID();
+  if (curveOid !== OID_SM2_CURVE) {
+    throw new Error(`Unsupported EC curve OID: ${curveOid} (expected SM2 ${OID_SM2_CURVE})`);
+  }
 }
 
 export function sm2PublicKeyToRawHex(publicKey: KeyInput): string {
@@ -183,12 +231,7 @@ export function sm2PublicKeyToRawHex(publicKey: KeyInput): string {
   // SubjectPublicKeyInfo
   const spki = new DerReader(bytes).readSequence();
   const alg = spki.readSequence();
-  const algOid = alg.readOID();
-  if (algOid !== OID_EC_PUBLIC_KEY) throw new Error(`Unsupported public key algorithm OID: ${algOid}`);
-  const curveOid = alg.readOID();
-  if (curveOid !== OID_SM2_CURVE) {
-    // Some encoders omit/alter parameters; still attempt to parse.
-  }
+  readSpkiCurveOid(alg);
   const { unusedBits, data } = spki.readBitString();
   if (unusedBits !== 0) throw new Error('Unsupported BIT STRING with unused bits');
   const raw = bytesToHex(data);
@@ -213,16 +256,7 @@ export function sm2PrivateKeyToRawHex(privateKey: KeyInput): string {
   const pki = new DerReader(bytes).readSequence();
   pki.readIntegerBytes(); // version
   const alg = pki.readSequence();
-  const algOid = alg.readOID();
-  if (algOid !== OID_EC_PUBLIC_KEY) {
-    // some PKCS8 may use id-ecPublicKey; expect that
-  }
-  if (!alg.eof()) {
-    const curveOid = alg.readOID();
-    if (curveOid !== OID_SM2_CURVE) {
-      // tolerate
-    }
-  }
+  readPkcs8CurveOid(alg);
 
   const privateKeyOctets = pki.readOctetString();
 

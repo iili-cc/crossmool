@@ -1,8 +1,9 @@
 use base64::engine::general_purpose;
 use base64::Engine;
-use hmac::{Hmac, Mac};
 use rand::RngCore;
 use sm3::{Digest, Sm3};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroize;
 
 use crate::encoding;
 
@@ -42,13 +43,43 @@ pub fn digest_str_default(input: &str) -> String {
     digest_str(input, false)
 }
 
-/// HMAC-SM3 using RustCrypto-style HMAC + SM3
+/// HMAC-SM3 using the RFC 2104 construction over SM3's 64-byte block size
 /// Param order: data first, key second (consistent with Java/other languages)
+///
+/// Implemented directly (instead of a fallible `new_from_slice` that used to be
+/// `expect`-ed) so no key length can panic: HMAC accepts keys of any length,
+/// including the empty key.
 pub fn hmac_bytes(data: &[u8], key: &[u8]) -> Vec<u8> {
-    type HmacSm3 = Hmac<Sm3>;
-    let mut mac = HmacSm3::new_from_slice(key).expect("HMAC key length invalid");
-    mac.update(data);
-    mac.finalize().into_bytes().to_vec()
+    const BLOCK_SIZE: usize = 64;
+
+    let mut block_key = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        block_key[..32].copy_from_slice(&Sm3::digest(key));
+    } else {
+        block_key[..key.len()].copy_from_slice(key);
+    }
+
+    let mut inner_pad = [0x36u8; BLOCK_SIZE];
+    let mut outer_pad = [0x5cu8; BLOCK_SIZE];
+    for (i, b) in block_key.iter().enumerate() {
+        inner_pad[i] ^= b;
+        outer_pad[i] ^= b;
+    }
+
+    let mut inner = Sm3::new();
+    inner.update(inner_pad);
+    inner.update(data);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sm3::new();
+    outer.update(outer_pad);
+    outer.update(inner_hash);
+    let mac = outer.finalize().to_vec();
+
+    block_key.zeroize();
+    inner_pad.zeroize();
+    outer_pad.zeroize();
+    mac
 }
 
 pub fn hmac_hex(data: &[u8], key: &[u8]) -> String {
@@ -120,40 +151,57 @@ pub fn hmac_str_default(data: &str, key: &str) -> Result<String, String> {
     hmac_str(data, key, false)
 }
 
-/// Generate random HMAC key (bytes)
-pub fn generate_hmac_key(length: usize) -> Vec<u8> {
+/// Generate a random HMAC key of `length` bytes.
+///
+/// Returns an error for keys shorter than 32 bytes; it never panics.
+pub fn generate_hmac_key(length: usize) -> Result<Vec<u8>, String> {
     if length < 32 {
-        panic!("HMAC key length must be at least 32 bytes");
+        return Err(format!(
+            "HMAC key length must be at least 32 bytes, got {}",
+            length
+        ));
     }
     let mut key = vec![0u8; length];
     rand::thread_rng().fill_bytes(&mut key);
-    key
+    Ok(key)
 }
 
 /// Generate random HMAC key with to_base64 flag (default Hex)
-pub fn generate_hmac_key_to_str(length: usize, to_base64: bool) -> String {
-    let key = generate_hmac_key(length);
+pub fn generate_hmac_key_to_str(length: usize, to_base64: bool) -> Result<String, String> {
+    let key = generate_hmac_key(length)?;
     if to_base64 {
-        encoding::to_base64(&key)
+        Ok(encoding::to_base64(&key))
     } else {
-        encoding::to_hex(&key)
+        Ok(encoding::to_hex(&key))
     }
 }
 
 /// Generate random 32-byte HMAC key with to_base64 flag (default Hex)
-pub fn generate_hmac_key_str(to_base64: bool) -> String {
+pub fn generate_hmac_key_str(to_base64: bool) -> Result<String, String> {
     generate_hmac_key_to_str(32, to_base64)
 }
 
 /// Generate random 32-byte HMAC key, default Hex output
-pub fn generate_hmac_key_str_default() -> String {
+pub fn generate_hmac_key_str_default() -> Result<String, String> {
     generate_hmac_key_to_str(32, false)
 }
 
-/// Verify HMAC-SM3 by computing expected value and comparing.
+/// Verify HMAC-SM3 by computing the expected value and comparing in constant time.
+///
+/// `received_hmac` may be Hex (default) or Base64. The comparison uses
+/// `subtle::ConstantTimeEq` over the decoded bytes so that no timing information
+/// leaks through the MAC comparison.
 pub fn hmac_verify(data: &str, key: &str, received_hmac: &str) -> Result<bool, String> {
-    let expected = hmac_str_default(data, key)?;
-    Ok(expected == received_hmac)
+    let expected = hmac_from_str(data, key)?;
+    let received = if encoding::is_hex(received_hmac) {
+        encoding::from_hex(received_hmac).map_err(|e| format!("hex decode error: {}", e))?
+    } else if encoding::is_base64(received_hmac) {
+        encoding::from_base64(received_hmac).map_err(|e| format!("base64 decode error: {}", e))?
+    } else {
+        return Err("received hmac must be a Hex or Base64 string".into());
+    };
+    // ct_eq returns 0 for differing lengths, so no length check is needed.
+    Ok(expected.as_slice().ct_eq(received.as_slice()).into())
 }
 
 #[cfg(test)]
@@ -199,8 +247,8 @@ mod tests {
 
     #[test]
     fn test_generate_hmac_key_to_str() {
-        let hex_key = generate_hmac_key_to_str(32, false);
-        let b64_key = generate_hmac_key_to_str(32, true);
+        let hex_key = generate_hmac_key_to_str(32, false).unwrap();
+        let b64_key = generate_hmac_key_to_str(32, true).unwrap();
         assert_eq!(hex_key.len(), 64); // 32 bytes = 64 hex chars
         assert!(encoding::is_hex(&hex_key));
         assert!(encoding::is_base64(&b64_key));
@@ -208,7 +256,7 @@ mod tests {
 
     #[test]
     fn test_hmac_roundtrip_with_generated_key() {
-        let key_hex = generate_hmac_key_to_str(32, false);
+        let key_hex = generate_hmac_key_to_str(32, false).unwrap();
         let data = "test data for hmac";
         let mac_hex = hmac_str(data, &key_hex, false).unwrap();
         // Verify the mac can be reproduced
@@ -225,5 +273,74 @@ mod tests {
         let result = hmac_str(msg, hmac_key_hex, false).unwrap();
         assert_eq!(result, expected);
         assert!(hmac_verify(msg, hmac_key_hex, expected).unwrap());
+    }
+}
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn sm3_abc_known_answer() {
+        assert_eq!(
+            digest_hex(b"abc"),
+            "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0"
+        );
+    }
+
+    #[test]
+    fn hmac_verify_accepts_correct_mac_and_rejects_flipped_bit() {
+        let key_hex = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+        let data = "integrity-protected message";
+        let mac = hmac_str(data, key_hex, false).unwrap();
+        assert!(hmac_verify(data, key_hex, &mac).unwrap());
+
+        // Flip one bit in every nibble position of the MAC: each must be rejected
+        // (and must not panic).
+        let chars: Vec<char> = mac.chars().collect();
+        for idx in [0usize, 1, 31, 62, 63] {
+            let mut tampered: Vec<char> = chars.clone();
+            let flipped = match tampered[idx] {
+                '0' => '1',
+                _ => '0',
+            };
+            tampered[idx] = flipped;
+            let tampered: String = tampered.into_iter().collect();
+            assert!(
+                !hmac_verify(data, key_hex, &tampered).unwrap(),
+                "tampered MAC must be rejected (index {})",
+                idx
+            );
+        }
+
+        // Base64-encoded MACs are also accepted.
+        let mac_b64 = hmac_str(data, key_hex, true).unwrap();
+        assert!(hmac_verify(data, key_hex, &mac_b64).unwrap());
+
+        // Wrong key and wrong length must be rejected without panicking.
+        assert!(!hmac_verify(data, "00ff00ff", &mac).unwrap());
+        assert!(!hmac_verify(data, key_hex, &mac[2..]).unwrap());
+    }
+
+    #[test]
+    fn short_or_empty_hmac_key_returns_err_not_panic() {
+        for length in [0usize, 1, 16, 31] {
+            let err = generate_hmac_key(length).unwrap_err();
+            assert!(err.contains("at least 32"), "unexpected error: {}", err);
+            assert!(generate_hmac_key_to_str(length, false).is_err());
+        }
+        assert!(generate_hmac_key(32).is_ok());
+        assert!(generate_hmac_key_str_default().is_ok());
+
+        // Empty key strings are rejected by the string API.
+        assert!(hmac_from_str("data", "").is_err());
+        assert!(hmac_str("data", "", false).is_err());
+    }
+
+    #[test]
+    fn hmac_any_key_length_does_not_panic() {
+        // HMAC is defined for any key length; the raw byte API must not panic.
+        assert_eq!(hmac_bytes(b"data", b"").len(), 32);
+        assert_eq!(hmac_bytes(b"", b"").len(), 32);
+        assert_eq!(hmac_bytes(b"data", &[0x41u8; 200]).len(), 32);
     }
 }

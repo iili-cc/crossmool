@@ -1,4 +1,5 @@
 #include "crossmool_error.h"
+#include "crossmool.h"
 #include <string.h>
 
 // 错误消息定义

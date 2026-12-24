@@ -9,9 +9,14 @@ import java.security.PublicKey;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
-import java.util.Arrays;
-import java.util.Base64;
 
+import org.bouncycastle.asn1.ASN1Encodable;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.ASN1Sequence;
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
+import org.bouncycastle.asn1.x9.X9ObjectIdentifiers;
 import org.bouncycastle.asn1.gm.GMNamedCurves;
 import org.bouncycastle.asn1.x9.X9ECParameters;
 import org.bouncycastle.crypto.params.ECDomainParameters;
@@ -19,6 +24,7 @@ import org.bouncycastle.crypto.params.ECPrivateKeyParameters;
 import org.bouncycastle.crypto.params.ECPublicKeyParameters;
 import org.bouncycastle.jce.interfaces.ECPrivateKey;
 import org.bouncycastle.jce.interfaces.ECPublicKey;
+import org.bouncycastle.math.ec.ECCurve;
 import org.bouncycastle.math.ec.ECPoint;
 
 import cc.iili.tools.crossmool.constant.SM2Constant;
@@ -55,14 +61,15 @@ public class SM2KeyUtil {
         try {
             return KeyFactory.getInstance("EC", "BC");
         } catch (NoSuchAlgorithmException | NoSuchProviderException e) {
-            System.err.println("KeyFactory error: " + e.getMessage());
-            throw new RuntimeException("Get KeyFactory instance failed.", e);
+            // No console output from library code: the cause travels with the exception.
+            throw new IllegalStateException("Get KeyFactory instance failed.", e);
         }
     }
 
     /**
      * Convert a key string to bytes. Supports PEM, Hex and Base64.
-     * PEM takes precedence, then Hex (strict even-length hex digits), then Base64.
+     * PEM takes precedence, then Hex (strict even-length hex digits), then Base64
+     * (standard or URL-safe alphabet, padding optional).
      * @param keyStr, PEM / Hex / Base64 encoded key
      * @return decoded bytes
      */
@@ -77,7 +84,7 @@ public class SM2KeyUtil {
         if (HexUtil.isHexString(keyStr)) {
             return HexUtil.decodeHexStr(keyStr);
         }
-        return Base64.getDecoder().decode(keyStr);
+        return Base64Util.decodeBase64Str(keyStr);
     }
 
     private static byte[] decodePemBody(String pem) {
@@ -88,7 +95,7 @@ public class SM2KeyUtil {
             throw new IllegalArgumentException("Invalid PEM key: missing boundaries");
         }
         String body = pem.substring(beginEnd + 5, end).replaceAll("\\s", "");
-        return Base64.getDecoder().decode(body);
+        return Base64Util.decodeBase64Str(body);
     }
 
     /**
@@ -176,18 +183,95 @@ public class SM2KeyUtil {
 
     /**
      * Export canonical raw private scalar bytes (32 bytes, big-endian, zero-padded).
+     *
+     * <p>A scalar that does not fit in 32 bytes is rejected. Silently truncating the high-order
+     * bytes would turn an out-of-range scalar into a different (wrong) private key.
+     * A BigInteger 33-byte encoding with a single leading 0x00 sign byte is still accepted,
+     * because that is the normal representation of a 32-byte scalar whose top bit is set.
+     *
+     * @param params SM2 private key parameters
+     * @return 32-byte big-endian scalar
+     * @throws IllegalArgumentException if the scalar needs more than 32 bytes after sign-byte normalization
      */
     public static byte[] privateKeyToRawBytes(ECPrivateKeyParameters params) {
         if (params == null || params.getD() == null) {
             throw new IllegalArgumentException("Invalid SM2 private key parameters");
         }
         byte[] d = params.getD().toByteArray();
+        int offset = 0;
         if (d.length > RAW_PRIVATE_KEY_LENGTH) {
-            d = Arrays.copyOfRange(d, d.length - RAW_PRIVATE_KEY_LENGTH, d.length);
+            if (d.length == RAW_PRIVATE_KEY_LENGTH + 1 && d[0] == 0x00) {
+                // Drop the sign byte BigInteger.toByteArray() prepends for a set top bit.
+                offset = 1;
+            } else {
+                throw new IllegalArgumentException("SM2 private scalar exceeds " + RAW_PRIVATE_KEY_LENGTH
+                        + " bytes (" + d.length + " bytes): refusing to truncate");
+            }
         }
+        int length = d.length - offset;
         byte[] out = new byte[RAW_PRIVATE_KEY_LENGTH];
-        System.arraycopy(d, 0, out, RAW_PRIVATE_KEY_LENGTH - d.length, d.length);
+        System.arraycopy(d, offset, out, RAW_PRIVATE_KEY_LENGTH - length, length);
         return out;
+    }
+
+    /**
+     * Require that a DER AlgorithmIdentifier identifies the SM2 curve.
+     *
+     * <p>The curve may be referenced by its named-curve OID (the usual form, and the only form
+     * accepted from other languages) or spelled out as explicit EC parameters - BouncyCastle
+     * itself emits the explicit form when a subjectPublicKeyInfo is built from in-memory domain
+     * parameters, so that encoding has to stay supported. Either way the curve must be proven to
+     * be SM2: a key generated on prime256v1 / secp256r1, secp384r1, ... would otherwise be
+     * silently accepted and afterwards used with SM2 domain parameters.
+     *
+     * @param algorithmIdentifier the algorithm field of an X.509 SubjectPublicKeyInfo / PKCS#8 PrivateKeyInfo
+     * @param keyKind human readable key kind used in the exception message
+     */
+    private static void requireSm2Curve(AlgorithmIdentifier algorithmIdentifier, String keyKind) {
+        if (algorithmIdentifier == null) {
+            throw new IllegalArgumentException("Invalid " + keyKind + " DER: missing algorithm identifier");
+        }
+        ASN1ObjectIdentifier algorithm = algorithmIdentifier.getAlgorithm();
+        if (algorithm == null || !X9ObjectIdentifiers.id_ecPublicKey.equals(algorithm)) {
+            throw new IllegalArgumentException("Invalid " + keyKind + " DER: not an EC key, algorithm OID is "
+                    + (algorithm == null ? "null" : algorithm.getId()));
+        }
+        ASN1Encodable parameters = algorithmIdentifier.getParameters();
+        if (parameters instanceof ASN1ObjectIdentifier) {
+            String curveOid = ((ASN1ObjectIdentifier) parameters).getId();
+            if (!SM2Constant.CURVE_OID_SM2.equals(curveOid)) {
+                throw new IllegalArgumentException("Unsupported EC curve in " + keyKind + " DER: expected SM2 OID "
+                        + SM2Constant.CURVE_OID_SM2 + " but found " + curveOid);
+            }
+            return;
+        }
+        if (parameters instanceof ASN1Sequence && isSm2Domain(X9ECParameters.getInstance(parameters))) {
+            return;
+        }
+        throw new IllegalArgumentException("Unsupported EC curve in " + keyKind + " DER: the curve is neither the SM2 "
+                + "named-curve OID " + SM2Constant.CURVE_OID_SM2 + " nor the SM2 domain parameters");
+    }
+
+    /**
+     * True if the given explicit curve definition is the SM2 domain (p, a, b, G, n, h).
+     */
+    private static boolean isSm2Domain(X9ECParameters candidate) {
+        if (candidate == null || candidate.getCurve() == null || candidate.getG() == null) {
+            return false;
+        }
+        X9ECParameters sm2 = GMNamedCurves.getByName(SM2Constant.CURVE_NAME_SM2);
+        ECCurve candidateCurve = candidate.getCurve();
+        ECCurve sm2Curve = sm2.getCurve();
+        if (candidate.getG().isInfinity()) {
+            return false;
+        }
+        return candidateCurve.getField().getCharacteristic().equals(sm2Curve.getField().getCharacteristic())
+                && candidateCurve.getA().toBigInteger().equals(sm2Curve.getA().toBigInteger())
+                && candidateCurve.getB().toBigInteger().equals(sm2Curve.getB().toBigInteger())
+                && candidate.getN().equals(sm2.getN())
+                && candidate.getH().equals(sm2.getH())
+                && candidate.getG().getAffineXCoord().toBigInteger().equals(sm2.getG().getAffineXCoord().toBigInteger())
+                && candidate.getG().getAffineYCoord().toBigInteger().equals(sm2.getG().getAffineYCoord().toBigInteger());
     }
 
     /**
@@ -195,14 +279,19 @@ public class SM2KeyUtil {
      * @return
      */
     public static PublicKey convertX509BytesToPublicKey(byte[] publicKeyBytes) {
+        if (publicKeyBytes == null || publicKeyBytes.length == 0) {
+            throw new IllegalArgumentException("SM2 public key must not be null or empty");
+        }
+        // Validate the curve before creating the key: the KeyFactory accepts any named EC curve.
+        requireSm2Curve(SubjectPublicKeyInfo.getInstance(publicKeyBytes).getAlgorithm(), "SM2 public key");
         // Create the public key from X.509 format
         X509EncodedKeySpec keySpec = new X509EncodedKeySpec(publicKeyBytes);
         KeyFactory keyFactory = getKeyFactory();
         try {
             return keyFactory.generatePublic(keySpec);
         } catch (InvalidKeySpecException e) {
-            System.err.println("create public key error: " + e.getMessage());
-            throw new RuntimeException("Convert the publicKeyBytes to java.security.PublicKey failed.", e);
+            // No console output from library code: the cause travels with the exception.
+            throw new IllegalArgumentException("Convert the publicKeyBytes to java.security.PublicKey failed.", e);
         }
     }
 
@@ -286,12 +375,22 @@ public class SM2KeyUtil {
             throw new IllegalArgumentException("Unrecognized SM2 public key format (expected X.509 DER 0x30 or raw SEC1 0x04)");
         }
         PublicKey publicKey = convertX509BytesToPublicKey(publicKeyBytes);
+        if (!(publicKey instanceof ECPublicKey)) {
+            throw new IllegalArgumentException("Invalid SM2 public key: DER key is not an EC public key");
+        }
         ECPublicKey ecPublicKey = (ECPublicKey) publicKey;
         ECPoint q = ecPublicKey.getQ();
         if (q == null || q.isInfinity() || !q.isValid()) {
             throw new IllegalArgumentException("Invalid SM2 public key point in X.509 DER");
         }
         ECDomainParameters domainParameters = getECDomainParameters();
+        // Defense in depth against a mismatched curve: the decoded point must lie on the SM2 curve.
+        try {
+            domainParameters.getCurve().validatePoint(q.getAffineXCoord().toBigInteger(),
+                    q.getAffineYCoord().toBigInteger());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid SM2 public key: point is not on the SM2 curve", e);
+        }
         return new ECPublicKeyParameters(q.normalize(), domainParameters);
     }
 
@@ -310,14 +409,19 @@ public class SM2KeyUtil {
      * @return
      */
     public static PrivateKey convertPKCS8BytesToPrivateKey(byte[] privateKeyBytes) {
+        if (privateKeyBytes == null || privateKeyBytes.length == 0) {
+            throw new IllegalArgumentException("SM2 private key must not be null or empty");
+        }
+        // Validate the curve before creating the key: the KeyFactory accepts any named EC curve.
+        requireSm2Curve(PrivateKeyInfo.getInstance(privateKeyBytes).getPrivateKeyAlgorithm(), "SM2 private key");
         // Create the private key from PKCS#8 format
         PKCS8EncodedKeySpec keySpec = new PKCS8EncodedKeySpec(privateKeyBytes);
         KeyFactory keyFactory = getKeyFactory();
         try {
             return keyFactory.generatePrivate(keySpec);
         } catch (InvalidKeySpecException e) {
-            System.err.println("create private key error: " + e.getMessage());
-            throw new RuntimeException("Convert the privateKeyBytes to java.security.PrivateKey failed.", e);
+            // No console output from library code: the cause travels with the exception.
+            throw new IllegalArgumentException("Convert the privateKeyBytes to java.security.PrivateKey failed.", e);
         }
     }
 

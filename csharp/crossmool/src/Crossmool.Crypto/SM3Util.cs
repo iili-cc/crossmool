@@ -1,4 +1,5 @@
 using System;
+using System.Security.Cryptography;
 using Crossmool.Crypto.Utils;
 using Org.BouncyCastle.Crypto.Digests;
 using Org.BouncyCastle.Crypto.Macs;
@@ -119,9 +120,52 @@ namespace Crossmool.Crypto
             return generateHmacKeyToStr(32, toBase64);
         }
 
+        /// <summary>
+        /// Constant-time HMAC verification. The received MAC may be Hex (any case) or Base64;
+        /// both are decoded to bytes and compared with <see cref="CryptographicOperations.FixedTimeEquals"/>,
+        /// so the comparison does not leak timing information about the MAC.
+        /// </summary>
         public static bool hmacVerify(string data, string key, string receivedHmac)
         {
-            return hmacToStr(data, key) == receivedHmac;
+            if (receivedHmac == null) return false;
+
+            var expected = hmac(data, key);
+            if (!TryDecodeMac(receivedHmac, out var provided)) return false;
+
+            // FixedTimeEquals returns false for length mismatches without early-exiting
+            // on content; the MAC length itself is not secret.
+            return CryptographicOperations.FixedTimeEquals(expected, provided);
+        }
+
+        private static bool TryDecodeMac(string encodedMac, out byte[] bytes)
+        {
+            bytes = Array.Empty<byte>();
+            if (string.IsNullOrWhiteSpace(encodedMac)) return false;
+
+            var text = encodedMac.Trim();
+            if (EncodingUtils.LooksLikeHex(text))
+            {
+                // FromHex is case-insensitive, so upper/lower-case hex yields the same bytes.
+                try
+                {
+                    bytes = EncodingUtils.FromHex(text);
+                    return true;
+                }
+                catch (FormatException)
+                {
+                    return false;
+                }
+            }
+
+            try
+            {
+                bytes = Convert.FromBase64String(text);
+                return true;
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
         }
 
         #endregion

@@ -12,8 +12,8 @@
 package main
 
 import (
-	"fmt"
 	"cc.iili.tools/crossmool"
+	"fmt"
 )
 
 func main() {
@@ -45,7 +45,11 @@ func main() {
 	fmt.Println(">>> 2. HMAC-SM3 消息认证码")
 
 	// 生成 HMAC 密钥（32 字节 = 256-bit）
-	hmacKey := crossmool.GenerateHmacKeyToStr(32, false)
+	hmacKey, err := crossmool.GenerateHmacKeyToStr(32, false)
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
+		return
+	}
 	fmt.Printf("  HMAC Key      ::: %s\n", hmacKey)
 
 	// 计算 HMAC（Hex 输出）
@@ -107,7 +111,11 @@ func main() {
 	hashB64 := crossmool.DigestToStr(input, true)
 	fmt.Printf("  SM3 Hash (Base64) ::: %s\n", hashB64)
 
-	hmacKeyB64 := crossmool.GenerateHmacKeyToStr(32, true)
+	hmacKeyB64, err := crossmool.GenerateHmacKeyToStr(32, true)
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
+		return
+	}
 	fmt.Printf("  HMAC Key (Base64) ::: %s\n", hmacKeyB64)
 	fmt.Println()
 

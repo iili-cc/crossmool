@@ -149,21 +149,31 @@ int crossmool_base64_decode(const char* base64_str, unsigned char** data, size_t
     
     size_t str_len = strlen(base64_str);
     
-    // 计算有效字符数（排除填充符和空白符）
-    size_t valid_chars = 0;
-    size_t padding = 0;
+    /* Count data characters: everything before the first padding '='.
+     * The decode loop below stops at the first '=', so the output size must be
+     * derived from exactly the same prefix.  Deriving it from the whole string
+     * (including the padding characters) under-allocates the buffer and causes
+     * a heap overflow of one or two bytes on every padded input. */
+    size_t data_chars = 0;
     for (size_t i = 0; i < str_len; i++) {
         char c = base64_str[i];
         if (c == '=') {
-            padding++;
-        } else if (c != '\n' && c != '\r' && c != ' ') {
-            valid_chars++;
+            break;
         }
+        if (c == '\n' || c == '\r' || c == ' ') {
+            continue;
+        }
+        data_chars++;
     }
-    
-    // 计算输出长度
-    *data_len = (valid_chars * 3) / 4 - padding;
-    
+
+    size_t remainder = data_chars % 4;
+    if (remainder == 1) {
+        /* A single trailing character cannot encode any byte. */
+        return CROSSMOOL_ERR_FORMAT_CONVERSION;
+    }
+
+    *data_len = (data_chars / 4) * 3 + (remainder == 0 ? 0 : remainder - 1);
+
     *data = (unsigned char*)malloc(*data_len + 1);
     if (*data == NULL) {
         return CROSSMOOL_ERR_MEMORY_ALLOC;

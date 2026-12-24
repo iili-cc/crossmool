@@ -1,6 +1,6 @@
 {
   "name": "crossmool",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Crossmool SM2/SM3/SM4 utilities based on sm-crypto-v2 (Java interoperable)",
   "license": "LGPL-3.0-only",
   "author": "iili <iilicc@outlook.com>",
@@ -37,8 +37,6 @@
   ],
   "scripts": {
     "build": "tsup",
-    "interop:gen": "npm run build && node scripts/interop.mjs gen --out interop.json",
-    "interop:check": "npm run build && node scripts/interop.mjs check",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

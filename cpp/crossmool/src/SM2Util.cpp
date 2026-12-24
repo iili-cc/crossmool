@@ -215,6 +215,86 @@ static std::vector<uint8_t> sm2_raw_c1c3c2_to_der(const uint8_t* raw, size_t raw
 }
 
 /* ============================================================
+ * Internal helper: convert a GmSSL SM2Cipher DER SEQUENCE into the canonical
+ * cross-language wire format `04 || x[32] || y[32] || C3[32] || C2[N]`.
+ *
+ * sm2_encrypt() emits DER, but every other crossmool language consumes raw
+ * C1C3C2, so returning the DER bytes from encryptToBytes() broke interop for
+ * every non-C consumer. The walker is fully bounds-checked.
+ * ============================================================ */
+static std::vector<uint8_t> sm2_der_to_raw_c1c3c2(const uint8_t* der, size_t der_len)
+{
+    if (der == NULL || der_len < 80 || der[0] != 0x30) {
+        throw std::runtime_error("Invalid SM2 ciphertext: not a DER SEQUENCE");
+    }
+    const uint8_t* end = der + der_len;
+
+    auto read_len = [&end](const uint8_t* p, size_t* out) -> const uint8_t* {
+        if (p == NULL || p >= end) return NULL;
+        uint8_t b = *p++;
+        if (b < 0x80) { *out = b; return p; }
+        size_t n = (size_t)(b & 0x7f);
+        if (n == 0 || n > 4 || (size_t)(end - p) < n) return NULL;
+        size_t v = 0;
+        for (size_t i = 0; i < n; i++) v = (v << 8) | (size_t)(*p++);
+        *out = v;
+        return p;
+    };
+
+    const uint8_t* p = der + 1;
+    size_t seq_len = 0;
+    p = read_len(p, &seq_len);
+    if (p == NULL || (size_t)(end - p) < seq_len) {
+        throw std::runtime_error("Invalid SM2 ciphertext: bad SEQUENCE length");
+    }
+
+    size_t xi_len = 0, yi_len = 0, c3_len = 0, c2_len = 0;
+    if (p >= end || *p++ != 0x02) throw std::runtime_error("Invalid SM2 ciphertext: missing X");
+    p = read_len(p, &xi_len);
+    if (p == NULL || xi_len == 0 || xi_len > 33 || (size_t)(end - p) < xi_len) {
+        throw std::runtime_error("Invalid SM2 ciphertext: bad X");
+    }
+    const uint8_t* xv = p; p += xi_len;
+
+    if (p >= end || *p++ != 0x02) throw std::runtime_error("Invalid SM2 ciphertext: missing Y");
+    p = read_len(p, &yi_len);
+    if (p == NULL || yi_len == 0 || yi_len > 33 || (size_t)(end - p) < yi_len) {
+        throw std::runtime_error("Invalid SM2 ciphertext: bad Y");
+    }
+    const uint8_t* yv = p; p += yi_len;
+
+    if (p >= end || *p++ != 0x04) throw std::runtime_error("Invalid SM2 ciphertext: missing C3");
+    p = read_len(p, &c3_len);
+    if (p == NULL || c3_len != 32 || (size_t)(end - p) < c3_len) {
+        throw std::runtime_error("Invalid SM2 ciphertext: bad C3");
+    }
+    const uint8_t* c3 = p; p += c3_len;
+
+    if (p >= end || *p++ != 0x04) throw std::runtime_error("Invalid SM2 ciphertext: missing C2");
+    p = read_len(p, &c2_len);
+    if (p == NULL || (size_t)(end - p) < c2_len) {
+        throw std::runtime_error("Invalid SM2 ciphertext: bad C2");
+    }
+    const uint8_t* c2 = p;
+
+    /* Drop a single leading 0x00 pad byte, then right-align into 32 bytes. */
+    if (xi_len > 32) { xi_len--; xv++; }
+    if (yi_len > 32) { yi_len--; yv++; }
+    if (xi_len == 0 || xi_len > 32 || yi_len == 0 || yi_len > 32) {
+        throw std::runtime_error("Invalid SM2 ciphertext: point coordinate out of range");
+    }
+
+    std::vector<uint8_t> out(1 + 32 + 32 + 32 + c2_len, 0);
+    size_t off = 0;
+    out[off++] = 0x04;
+    memcpy(out.data() + off + (32 - xi_len), xv, xi_len); off += 32;
+    memcpy(out.data() + off + (32 - yi_len), yv, yi_len); off += 32;
+    memcpy(out.data() + off, c3, 32); off += 32;
+    memcpy(out.data() + off, c2, c2_len);
+    return out;
+}
+
+/* ============================================================
  * 内部辅助：解码私钥字节数组 → SM2_KEY
  * 支持：
  *   - 32 字节原始私钥（自动重建公钥）
@@ -475,8 +555,10 @@ std::vector<unsigned char> SM2Util::encryptToBytes(const std::vector<unsigned ch
         throw std::runtime_error("SM2 encryption failed");
     }
 
-    ciphertext.resize(ciphertext_len);
-    return ciphertext;
+    // sm2_encrypt() produces a DER SEQUENCE; convert it to the canonical raw
+    // C1C3C2 wire format shared by all crossmool languages before returning.
+    std::vector<uint8_t> raw = sm2_der_to_raw_c1c3c2(ciphertext.data(), ciphertext_len);
+    return raw;
 #else
     // Stub implementation
     std::vector<unsigned char> result;

@@ -3,11 +3,13 @@ package cc.iili.tools.crossmool.tool;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 
 import org.junit.jupiter.api.Test;
 
+import cc.iili.tools.crossmool.util.Base64Util;
 import cc.iili.tools.crossmool.util.HexUtil;
 
 class SM4UtilTest {
@@ -80,6 +82,37 @@ class SM4UtilTest {
         chars[20] = (chars[20] == 'a') ? 'b' : 'a';
         String tampered = new String(chars);
         assertThrows(RuntimeException.class, () -> SM4Util.decryptToBytes(tampered, FIXED_KEY));
+    }
+
+    /**
+     * Explicit authentication-tag tamper: only the last byte (the tail of the 128-bit GCM tag)
+     * is flipped. The tag check must reject the message, and the rejection reason must be the
+     * GCM MAC failure rather than some incidental parsing error.
+     */
+    @Test
+    void gcmTagTamperIsRejected() {
+        byte[] plainBytes = PLAIN_TEXT.getBytes(StandardCharsets.UTF_8);
+        String cipherBase64 = SM4Util.encryptGcmNative(plainBytes, FIXED_KEY, FIXED_IV);
+        byte[] raw = Base64Util.decodeBase64Str(cipherBase64);
+
+        byte[] tampered = raw.clone();
+        tampered[tampered.length - 1] ^= 0x01;
+
+        RuntimeException error = assertThrows(RuntimeException.class,
+                () -> SM4Util.decryptGcmNativeToString(Base64Util.encodeBase64Str(tampered), FIXED_KEY),
+                "a modified GCM tag must not decrypt");
+        assertTrue(error.getCause() instanceof org.bouncycastle.crypto.InvalidCipherTextException,
+                "BC GCM must reject on MAC failure, cause was: " + error.getCause());
+
+        // The JCA path must reject the same tampered input as well.
+        String jcaCipher = SM4Util.encryptGcmJca(PLAIN_TEXT, FIXED_KEY, FIXED_IV);
+        byte[] jcaRaw = Base64Util.decodeBase64Str(jcaCipher);
+        jcaRaw[jcaRaw.length - 1] ^= 0x01;
+        assertThrows(RuntimeException.class,
+                () -> SM4Util.decryptGcmJca(Base64Util.encodeBase64Str(jcaRaw), FIXED_KEY));
+
+        // Control: the untouched ciphertext still decrypts.
+        assertEquals(PLAIN_TEXT, SM4Util.decryptGcmNativeToString(cipherBase64, FIXED_KEY));
     }
 
 }

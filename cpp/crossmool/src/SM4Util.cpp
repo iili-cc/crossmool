@@ -5,10 +5,12 @@
 #include <vector>
 #include <string>
 #include <random>
+#include <stdexcept>
 
 #ifdef USE_GMSSL
 #include <gmssl/sm4.h>
 #include <gmssl/aead.h>
+#include <gmssl/rand.h>
 #else
 #include <cstring>
 #endif
@@ -16,15 +18,32 @@
 static const size_t GCM_IV_SIZE = 12;
 static const size_t GCM_TAG_SIZE = 16;
 
+#ifdef USE_GMSSL
+/* Fill buf from the platform CSPRNG (GmSSL rand_bytes -> BCryptGenRandom /
+ * getrandom). std::mt19937 is deterministic: 624 output words recover the whole
+ * stream, so it must never produce SM4 keys or GCM IVs. */
+static void fillSecureRandom(unsigned char* buf, size_t len) {
+    if (buf == NULL || len == 0) {
+        throw std::invalid_argument("fillSecureRandom: empty buffer");
+    }
+    if (rand_bytes(buf, len) != 1) {
+        throw std::runtime_error("CSPRNG failure while generating SM4 key material");
+    }
+}
+#endif
+
 std::vector<unsigned char> SM4Util::generateKey() {
     std::vector<unsigned char> key(16);
+#ifdef USE_GMSSL
+    fillSecureRandom(key.data(), key.size());
+#else
     std::random_device rd;
     std::mt19937 gen(rd());
     std::uniform_int_distribution<> dis(0, 255);
-
     for (auto& byte : key) {
         byte = static_cast<unsigned char>(dis(gen));
     }
+#endif
 
     return key;
 }
@@ -51,12 +70,7 @@ std::string SM4Util::encryptGcm(const std::vector<unsigned char>& key, const std
 
     /* 生成随机 IV */
     std::vector<unsigned char> iv(GCM_IV_SIZE);
-    std::random_device rd;
-    std::mt19937 gen(rd());
-    std::uniform_int_distribution<> dis(0, 255);
-    for (auto& b : iv) {
-        b = static_cast<unsigned char>(dis(gen));
-    }
+    fillSecureRandom(iv.data(), iv.size());
 
     /* GCM 加密 */
     std::vector<unsigned char> ciphertext(input.size());

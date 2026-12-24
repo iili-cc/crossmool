@@ -27,6 +27,10 @@ declare class SM2Util {
      * Private key: Hex of PKCS#8 PrivateKeyInfo DER.
      */
     static generateKeyPairRaw(): KeyPair;
+    /**
+     * Encrypt to raw bytes of the canonical wire format
+     * 04 || C1(X||Y) || C3 || C2, i.e. the same bytes as `encryptToHex`.
+     */
     static encryptToBytes(content: Uint8Array, publicKey: KeyInput): Uint8Array;
     static encryptToHex(content: string | Uint8Array, publicKey: KeyInput): string;
     static encryptToBase64(content: string | Uint8Array, publicKey: KeyInput): string;
@@ -89,36 +93,38 @@ declare class SM4Util {
     static generateGcmIV(): Uint8Array;
     /**
      * SM4 GCM encryption.
-     * Returns Hex(IV[12] + ciphertext + Tag[16]) by default, or Base64 if toBase64=true
+     * Returns Hex(IV[12] + ciphertext + Tag[16]) by default, or Base64 if toBase64=true.
+     * @param aad optional additional authenticated data, authenticated but not encrypted
      */
-    static encryptGcm(plaintext: Uint8Array, key: Uint8Array | string, iv?: Uint8Array, toBase64?: boolean): string;
+    static encryptGcm(plaintext: Uint8Array, key: Uint8Array | string, iv?: Uint8Array, toBase64?: boolean, aad?: Uint8Array): string;
     /**
      * SM4 GCM encryption, always returns Hex.
      */
-    static encryptGcmHex(plaintext: Uint8Array, key: Uint8Array | string, iv?: Uint8Array): string;
+    static encryptGcmHex(plaintext: Uint8Array, key: Uint8Array | string, iv?: Uint8Array, aad?: Uint8Array): string;
     /**
      * SM4 GCM encryption, always returns Base64.
      */
-    static encryptGcmBase64(plaintext: Uint8Array, key: Uint8Array | string, iv?: Uint8Array): string;
+    static encryptGcmBase64(plaintext: Uint8Array, key: Uint8Array | string, iv?: Uint8Array, aad?: Uint8Array): string;
     /**
      * SM4 GCM decryption.
      * Input: Hex or Base64 encoded (IV[12] + ciphertext + Tag[16]), auto-detected
+     * @param aad optional additional authenticated data; must match the value used for encryption
      * Returns plaintext bytes.
      */
-    static decryptGcm(ciphertextHexOrBase64: string, key: Uint8Array | string): Uint8Array;
+    static decryptGcm(ciphertextHexOrBase64: string, key: Uint8Array | string, aad?: Uint8Array): Uint8Array;
     /**
      * SM4 GCM decryption from Hex input only.
      */
-    static decryptGcmFromHex(ciphertextHex: string, key: Uint8Array | string): Uint8Array;
+    static decryptGcmFromHex(ciphertextHex: string, key: Uint8Array | string, aad?: Uint8Array): Uint8Array;
     /**
-     * SM4 GCM decrypt a UTF-8 string, returns Hex by default or Base64 if toBase64=true
+     * SM4 GCM encrypt a UTF-8 string, returns Hex by default or Base64 if toBase64=true
      */
-    static encryptGcmString(plainText: string, key: Uint8Array | string, iv?: Uint8Array, toBase64?: boolean): string;
+    static encryptGcmString(plainText: string, key: Uint8Array | string, iv?: Uint8Array, toBase64?: boolean, aad?: Uint8Array): string;
     /**
      * SM4 GCM decrypt to UTF-8 string
      * Input: Hex or Base64 encoded, auto-detected
      */
-    static decryptGcmToString(ciphertextHexOrBase64: string, key: Uint8Array | string): string;
+    static decryptGcmToString(ciphertextHexOrBase64: string, key: Uint8Array | string, aad?: Uint8Array): string;
 }
 
 type Bytes = Uint8Array;

@@ -13,8 +13,8 @@
 package main
 
 import (
-	"fmt"
 	"cc.iili.tools/crossmool"
+	"fmt"
 )
 
 func main() {

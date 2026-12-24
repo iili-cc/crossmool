@@ -34,7 +34,7 @@ fn main() {
     // === 2. HMAC-SM3 ===
     println!(">>> 2. HMAC-SM3 消息认证码");
 
-    let hmac_key = sm3::generate_hmac_key_str_default();
+    let hmac_key = sm3::generate_hmac_key_str_default().unwrap();
     println!("  HMAC Key      ::: {}", hmac_key);
 
     let hmac_val = sm3::hmac_str_default(input, &hmac_key).unwrap();
@@ -69,7 +69,7 @@ fn main() {
     // === 5. Base64 输出 ===
     println!(">>> 5. Base64 格式输出（可选）");
     println!("  SM3 Hash (Base64) ::: {}", sm3::digest_str(input, true));
-    println!("  HMAC Key (Base64) ::: {}", sm3::generate_hmac_key_str(true));
+    println!("  HMAC Key (Base64) ::: {}", sm3::generate_hmac_key_str(true).unwrap());
     println!();
 
     println!("=== SM3 Sample 完成 ===");

@@ -34,7 +34,7 @@ func main() {
 		cipher, _ := crossmool.Encrypt(msg, derPub, false)
 		dec, _ := crossmool.Decrypt(cipher, derPriv)
 		fmt.Printf("Go self: %v\n", dec == msg)
-		
+
 		// 2. Generate for Python
 		fmt.Printf("GO_CIPHER=%s\n", cipher)
 	}

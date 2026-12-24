@@ -3,7 +3,9 @@ package crossmool
 import (
 	"crypto/hmac"
 	"crypto/rand"
+	"crypto/subtle"
 	"errors"
+	"fmt"
 	"hash"
 
 	"github.com/emmansun/gmsm/sm3"
@@ -76,37 +78,64 @@ func HMACToStr(data string, key string, toBase64 bool) (string, error) {
 	return EncodeHex(hmacBytes), nil
 }
 
-// GenerateHmacKey generates random bytes size >=32
-func GenerateHmacKey(length int) []byte {
-	if length < 32 {
-		length = 32
+// minHMACKeyLength is the smallest key length GenerateHmacKey will emit.
+const minHMACKeyLength = 32
+
+// GenerateHmacKey generates `length` cryptographically random key bytes,
+// raising the request to at least 32 bytes.
+//
+// The error returned by crypto/rand is propagated: a key is only ever returned
+// when the entropy source succeeded. Failure never degrades into a zeroed or
+// partially filled key, because such a key would silently authenticate data
+// with no secrecy at all.
+func GenerateHmacKey(length int) ([]byte, error) {
+	if length < minHMACKeyLength {
+		length = minHMACKeyLength
 	}
 	b := make([]byte, length)
-	_, err := rand.Read(b)
-	if err != nil {
-		// fallback to deterministic zeroed key (should not happen normally)
-		for i := range b {
-			b[i] = 0
-		}
+	if _, err := rand.Read(b); err != nil {
+		return nil, fmt.Errorf("failed to generate HMAC-SM3 key: %w", err)
 	}
-	return b
+	return b, nil
 }
 
 // GenerateHmacKeyToStr generates a random HMAC key and returns it as
 // Hex (default) or Base64 string.
-func GenerateHmacKeyToStr(length int, toBase64 bool) string {
-	keyBytes := GenerateHmacKey(length)
-	if toBase64 {
-		return EncodeBase64(keyBytes)
+//
+// The error comes from the underlying randomness source; callers must not use
+// an empty string as a substitute for a key.
+func GenerateHmacKeyToStr(length int, toBase64 bool) (string, error) {
+	keyBytes, err := GenerateHmacKey(length)
+	if err != nil {
+		return "", err
 	}
-	return EncodeHex(keyBytes)
+	if toBase64 {
+		return EncodeBase64(keyBytes), nil
+	}
+	return EncodeHex(keyBytes), nil
 }
 
 // HMACVerify computes HMAC-SM3 and compares it with the received value.
+//
+// The comparison is performed on decoded bytes with
+// crypto/subtle.ConstantTimeCompare so that timing does not leak how many
+// leading MAC bytes matched. A plain MAC mismatch is reported as
+// (false, nil); an error is returned only for genuine failures (invalid key or
+// data input, undecodable received value), so callers can tell "not
+// authentic" apart from "could not evaluate".
 func HMACVerify(data string, key string, receivedHmac string) (bool, error) {
 	expected, err := HMACToStr(data, key, false)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("hmac verify: %w", err)
 	}
-	return expected == receivedHmac, nil
+	expectedBytes, err := DecodeHexString(expected)
+	if err != nil {
+		return false, fmt.Errorf("hmac verify: failed to decode expected value: %w", err)
+	}
+	receivedBytes, err := ConvertStringToBytes(receivedHmac)
+	if err != nil {
+		return false, fmt.Errorf("hmac verify: invalid received hmac: %w", err)
+	}
+	// ConstantTimeCompare returns 0 for different lengths as well.
+	return subtle.ConstantTimeCompare(expectedBytes, receivedBytes) == 1, nil
 }

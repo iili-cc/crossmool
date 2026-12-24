@@ -7,8 +7,8 @@ use crossmool::sm2::{
 fn sm2_roundtrip_sign_encrypt() {
     // generate keys
     let keys = generate_keypair().expect("keygen");
-    let public_pem = keys.public_key_pem;
-    let private_pem = keys.private_key_pem;
+    let public_pem = keys.public_key_pem.clone();
+    let private_pem = keys.private_key_pem.clone();
 
     // sign/verify
     let msg = b"hello crossmool";
@@ -26,8 +26,8 @@ fn sm2_roundtrip_sign_encrypt() {
 #[test]
 fn sm2_roundtrip_hex_base64_wrappers() {
     let keys = generate_keypair().expect("keygen");
-    let public_pem = keys.public_key_pem;
-    let private_pem = keys.private_key_pem;
+    let public_pem = keys.public_key_pem.clone();
+    let private_pem = keys.private_key_pem.clone();
 
     let plain = b"wrapper test data";
     let ct_hex = crossmool::sm2::encrypt_with_public_pem_hex(&public_pem, plain).expect("encrypt hex");

@@ -14,10 +14,16 @@ const GCM_IV_SIZE = 12;   // 96 bits
 const GCM_TAG_SIZE = 16;  // 128 bits
 const BLOCK_SIZE = 16;
 
+const EMPTY_AAD = new Uint8Array(0);
+
 function normalizeKeyBytes(key: Uint8Array | string): Uint8Array {
   const keyBytes = typeof key === 'string' ? decodeHexOrBase64ToBytes(key) : key;
   if (keyBytes.length !== KEY_SIZE_BYTES) throw new Error('SM4 key must be 16 bytes (128 bits)');
   return keyBytes;
+}
+
+function normalizeAad(aad?: Uint8Array): Uint8Array {
+  return aad ?? EMPTY_AAD;
 }
 
 // ========================
@@ -115,10 +121,12 @@ function ghash(h: Uint8Array, aad: Uint8Array, ciphertext: Uint8Array): Uint8Arr
 // Encrypt a single 16-byte block using SM4 ECB (no padding)
 // Internal helper for GCM - NOT a user-facing ECB mode
 function sm4EcbEncryptBlock(key: Uint8Array, block: Uint8Array): Uint8Array {
-  // sm-crypto-v2's sm4.encrypt with ECB mode adds PKCS7 padding,
-  // so for a 16-byte input it produces 32 bytes. We only need the first 16.
-  const encrypted = sm4.encrypt(block, key, { mode: 'ecb', padding: 'pkcs#7', output: 'array' });
-  return new Uint8Array(encrypted.buffer, 0, 16);
+  // padding: 'none' keeps the output at exactly one block; the result is copied
+  // into a fresh Uint8Array so callers never alias a library-owned buffer.
+  const encrypted = sm4.encrypt(block, key, { mode: 'ecb', padding: 'none', output: 'array' });
+  const out = new Uint8Array(BLOCK_SIZE);
+  out.set(encrypted.subarray(0, BLOCK_SIZE));
+  return out;
 }
 
 function sm4CtrEncrypt(key: Uint8Array, counter: Uint8Array, plaintext: Uint8Array): Uint8Array {
@@ -135,7 +143,7 @@ function sm4CtrEncrypt(key: Uint8Array, counter: Uint8Array, plaintext: Uint8Arr
   return result;
 }
 
-function gcmEncryptCore(plaintext: Uint8Array, key: Uint8Array, iv: Uint8Array): { combined: Uint8Array; ciphertext: Uint8Array; tag: Uint8Array } {
+function gcmEncryptCore(plaintext: Uint8Array, key: Uint8Array, iv: Uint8Array, aad: Uint8Array): { combined: Uint8Array; ciphertext: Uint8Array; tag: Uint8Array } {
   // j0 = IV || 0x00000001
   const j0 = new Uint8Array(16);
   j0.set(iv, 0);
@@ -148,7 +156,7 @@ function gcmEncryptCore(plaintext: Uint8Array, key: Uint8Array, iv: Uint8Array):
   const ciphertext = sm4CtrEncrypt(key, inc32(j0), plaintext);
 
   // Tag = GHASH(H, AAD, ciphertext) XOR SM4_ECB(key, j0)
-  const ghashResult = ghash(h, new Uint8Array(0), ciphertext);
+  const ghashResult = ghash(h, aad, ciphertext);
   const j0Encrypted = sm4EcbEncryptBlock(key, j0);
   const tag = xorBytes(ghashResult, j0Encrypted);
 
@@ -161,13 +169,15 @@ function gcmEncryptCore(plaintext: Uint8Array, key: Uint8Array, iv: Uint8Array):
   return { combined, ciphertext, tag };
 }
 
-function gcmDecryptCore(data: Uint8Array, key: Uint8Array): Uint8Array {
+function gcmDecryptCore(data: Uint8Array, key: Uint8Array, aad: Uint8Array): Uint8Array {
   if (data.length < GCM_IV_SIZE + GCM_TAG_SIZE) {
     throw new Error('Invalid GCM ciphertext: too short');
   }
 
   const iv = data.subarray(0, GCM_IV_SIZE);
-  const tag = data.subarray(data.length - GCM_TAG_SIZE);
+  // Copy the tag out of the input buffer instead of keeping a view of it.
+  const tag = new Uint8Array(GCM_TAG_SIZE);
+  tag.set(data.subarray(data.length - GCM_TAG_SIZE));
   const ciphertext = data.subarray(GCM_IV_SIZE, data.length - GCM_TAG_SIZE);
 
   // j0 = IV || 0x00000001
@@ -179,7 +189,7 @@ function gcmDecryptCore(data: Uint8Array, key: Uint8Array): Uint8Array {
   const h = sm4EcbEncryptBlock(key, new Uint8Array(16));
 
   // Verify tag: GHASH(H, AAD, ciphertext) XOR SM4_ECB(key, j0)
-  const ghashResult = ghash(h, new Uint8Array(0), ciphertext);
+  const ghashResult = ghash(h, aad, ciphertext);
   const j0Encrypted = sm4EcbEncryptBlock(key, j0);
   const computedTag = xorBytes(ghashResult, j0Encrypted);
 
@@ -224,65 +234,67 @@ export class SM4Util {
 
   /**
    * SM4 GCM encryption.
-   * Returns Hex(IV[12] + ciphertext + Tag[16]) by default, or Base64 if toBase64=true
+   * Returns Hex(IV[12] + ciphertext + Tag[16]) by default, or Base64 if toBase64=true.
+   * @param aad optional additional authenticated data, authenticated but not encrypted
    */
-  static encryptGcm(plaintext: Uint8Array, key: Uint8Array | string, iv?: Uint8Array, toBase64 = false): string {
+  static encryptGcm(plaintext: Uint8Array, key: Uint8Array | string, iv?: Uint8Array, toBase64 = false, aad?: Uint8Array): string {
     const k = normalizeKeyBytes(key);
     const actualIv = iv ?? SM4Util.generateGcmIV();
     if (actualIv.length !== GCM_IV_SIZE) {
       throw new Error(`GCM IV must be ${GCM_IV_SIZE} bytes`);
     }
-    const { combined } = gcmEncryptCore(plaintext, k, actualIv);
+    const { combined } = gcmEncryptCore(plaintext, k, actualIv, normalizeAad(aad));
     return toBase64 ? bytesToBase64(combined) : bytesToHex(combined);
   }
 
   /**
    * SM4 GCM encryption, always returns Hex.
    */
-  static encryptGcmHex(plaintext: Uint8Array, key: Uint8Array | string, iv?: Uint8Array): string {
-    return this.encryptGcm(plaintext, key, iv, false);
+  static encryptGcmHex(plaintext: Uint8Array, key: Uint8Array | string, iv?: Uint8Array, aad?: Uint8Array): string {
+    return this.encryptGcm(plaintext, key, iv, false, aad);
   }
 
   /**
    * SM4 GCM encryption, always returns Base64.
    */
-  static encryptGcmBase64(plaintext: Uint8Array, key: Uint8Array | string, iv?: Uint8Array): string {
-    return this.encryptGcm(plaintext, key, iv, true);
+  static encryptGcmBase64(plaintext: Uint8Array, key: Uint8Array | string, iv?: Uint8Array, aad?: Uint8Array): string {
+    return this.encryptGcm(plaintext, key, iv, true, aad);
   }
 
   /**
    * SM4 GCM decryption.
    * Input: Hex or Base64 encoded (IV[12] + ciphertext + Tag[16]), auto-detected
+   * @param aad optional additional authenticated data; must match the value used for encryption
    * Returns plaintext bytes.
    */
-  static decryptGcm(ciphertextHexOrBase64: string, key: Uint8Array | string): Uint8Array {
+  static decryptGcm(ciphertextHexOrBase64: string, key: Uint8Array | string, aad?: Uint8Array): Uint8Array {
     const k = normalizeKeyBytes(key);
     const data = decodeHexOrBase64ToBytes(ciphertextHexOrBase64);
-    return gcmDecryptCore(data, k);
+    return gcmDecryptCore(data, k, normalizeAad(aad));
   }
 
   /**
    * SM4 GCM decryption from Hex input only.
    */
-  static decryptGcmFromHex(ciphertextHex: string, key: Uint8Array | string): Uint8Array {
+  static decryptGcmFromHex(ciphertextHex: string, key: Uint8Array | string, aad?: Uint8Array): Uint8Array {
     const k = normalizeKeyBytes(key);
     const data = hexToBytes(ciphertextHex);
-    return gcmDecryptCore(data, k);
+    return gcmDecryptCore(data, k, normalizeAad(aad));
   }
 
   /**
-   * SM4 GCM decrypt a UTF-8 string, returns Hex by default or Base64 if toBase64=true
+   * SM4 GCM encrypt a UTF-8 string, returns Hex by default or Base64 if toBase64=true
    */
-  static encryptGcmString(plainText: string, key: Uint8Array | string, iv?: Uint8Array, toBase64 = false): string {
-    return SM4Util.encryptGcm(utf8ToBytes(plainText), key, iv, toBase64);
+  static encryptGcmString(plainText: string, key: Uint8Array | string, iv?: Uint8Array, toBase64 = false, aad?: Uint8Array): string {
+    return SM4Util.encryptGcm(utf8ToBytes(plainText), key, iv, toBase64, aad);
   }
 
   /**
    * SM4 GCM decrypt to UTF-8 string
    * Input: Hex or Base64 encoded, auto-detected
    */
-  static decryptGcmToString(ciphertextHexOrBase64: string, key: Uint8Array | string): string {
-    return bytesToUtf8(SM4Util.decryptGcm(ciphertextHexOrBase64, key));
+  static decryptGcmToString(ciphertextHexOrBase64: string, key: Uint8Array | string, aad?: Uint8Array): string {
+    return bytesToUtf8(SM4Util.decryptGcm(ciphertextHexOrBase64, key, aad));
   }
 }
 

@@ -28,6 +28,7 @@ import org.bouncycastle.util.encoders.Hex;
 import cc.iili.tools.crossmool.bean.CiphertextSignaturePair;
 import cc.iili.tools.crossmool.bean.SerialKeyPair;
 import cc.iili.tools.crossmool.constant.SM2Constant;
+import cc.iili.tools.crossmool.exception.SM2DecryptException;
 import cc.iili.tools.crossmool.util.Base64Util;
 import cc.iili.tools.crossmool.util.HexUtil;
 import cc.iili.tools.crossmool.util.SM2KeyUtil;
@@ -71,8 +72,8 @@ public class SM2Util {
             generator.initialize(sm2Spec);
             return generator.generateKeyPair();
         } catch (NoSuchAlgorithmException | NoSuchProviderException | InvalidAlgorithmParameterException e) {
-            System.err.println("generateKeyPair error: " + e.getMessage());
-            throw new RuntimeException("generateKeyPair error:" + e.getMessage());
+            // No console output from library code: the cause travels with the exception.
+            throw new IllegalStateException("SM2 key pair generation failed: " + e.getMessage(), e);
         }
     }
     /**
@@ -180,17 +181,17 @@ public class SM2Util {
      */
     public static byte[] encryptToBytes(byte[] content, byte[] publicKey) {
         if(content == null) {
-            throw new RuntimeException("SM2 encrypt error: the content is null.");
+            throw new IllegalArgumentException("SM2 encrypt error: the content is null.");
         }
         if(publicKey == null) {
-            throw new RuntimeException("SM2 encrypt error: the publicKey is null.");
+            throw new IllegalArgumentException("SM2 encrypt error: the publicKey is null.");
         }
         SM2Engine sm2Engine = getSM2Engine(true, publicKey);
         try {
             return sm2Engine.processBlock(content, 0, content.length);
         } catch (InvalidCipherTextException e) {
-            System.err.println("SM2 encrypt error: " + e.getMessage());
-            throw new RuntimeException("SM2 encrypt error:" + e.getMessage());
+            // No console output from library code: the cause travels with the exception.
+            throw new IllegalStateException("SM2 encrypt error: " + e.getMessage(), e);
         }
     }
     
@@ -262,19 +263,37 @@ public class SM2Util {
      * @return
      * **********************************************************************************************
      */
+    /**
+     * SM2 decrypt.
+     *
+     * <p>Failure modes are typed and mutually distinguishable:
+     * <ul>
+     * <li>invalid parameter (null / blank / malformed key or ciphertext encoding):
+     * {@link IllegalArgumentException};</li>
+     * <li>ciphertext integrity failure (tampered C2/C3, or a private key that does not belong
+     * to the encryption key): {@link SM2DecryptException}.</li>
+     * </ul>
+     *
+     * @param content ciphertext bytes (C1C3C2)
+     * @param privateKey raw SEC1, PKCS#8 DER or PEM key material
+     * @return plaintext bytes; no plaintext is ever returned when the C3 check fails
+     * @throws IllegalArgumentException invalid parameter
+     * @throws SM2DecryptException the ciphertext is not authentic for this private key
+     */
     public static byte[] decryptToBytes(byte[] content, byte[] privateKey) {
         if(content == null) {
-            throw new RuntimeException("SM2 decrypt error: the content is null.");
+            throw new IllegalArgumentException("SM2 decrypt error: the content is null.");
         }
         if(privateKey == null) {
-            throw new RuntimeException("SM2 decrypt error: the privateKey is null.");
+            throw new IllegalArgumentException("SM2 decrypt error: the privateKey is null.");
         }
         SM2Engine sm2Engine = getSM2Engine(false, privateKey);
         try {
             return sm2Engine.processBlock(content, 0, content.length);
         } catch (InvalidCipherTextException e) {
-            System.err.println("SM2 decrypt error: " + e.getMessage());
-            throw new RuntimeException("SM2 decrypt error:" + e.getMessage());
+            // BouncyCastle raises this when the recomputed SM3 hash does not match C3
+            // (tampered ciphertext or wrong private key). Report it as a dedicated type.
+            throw new SM2DecryptException("SM2 decrypt error: ciphertext integrity check failed (C3 mismatch)", e);
         }
     }
     
@@ -286,13 +305,13 @@ public class SM2Util {
      */
     public static byte[] decryptToBytes(String content, String privateKey) {
         if(content == null || content.isEmpty() || content.trim().isEmpty()) {
-            throw new RuntimeException("SM2 decrypt error: the content is null.");
+            throw new IllegalArgumentException("SM2 decrypt error: the content is null.");
         }
         if(privateKey == null || privateKey.isEmpty() || privateKey.trim().isEmpty()) {
-            throw new RuntimeException("SM2 decrypt error: the privateKey is null.");
+            throw new IllegalArgumentException("SM2 decrypt error: the privateKey is null.");
         }
         boolean isHex = HexUtil.isHexString(content);
-        byte[] contentBytes = isHex ? HexUtil.decodeHexStr(content) : Base64.getDecoder().decode(content);
+        byte[] contentBytes = isHex ? HexUtil.decodeHexStr(content) : Base64Util.decodeBase64Str(content);
         
         byte[] privateKeyBytes = SM2KeyUtil.convertStringToBytes(privateKey);
         return decryptToBytes(contentBytes, privateKeyBytes);

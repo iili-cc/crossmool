@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(crossmool-cpp VERSION 1.4.1 LANGUAGES CXX)
+project(crossmool-cpp VERSION 1.4.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -50,9 +50,13 @@ if(USE_SYSTEM_GMSSL AND GMSSL_LIBRARIES AND GMSSL_INCLUDE_DIRS)
     set(GMSSL_FOUND TRUE)
     message(STATUS "GmSSL found: lib=${GMSSL_LIBRARIES}, include=${GMSSL_INCLUDE_DIRS}")
 else()
-    message(WARNING "GmSSL not found. Building with stub implementations. GMSSL_LIBRARIES=${GMSSL_LIBRARIES}, GMSSL_INCLUDE_DIRS=${GMSSL_INCLUDE_DIRS}")
-    set(USE_SYSTEM_GMSSL OFF)
-    set(GMSSL_FOUND FALSE)
+    # A stub build used to be allowed here: it produced runnable binaries whose
+    # "SM2/SM3/SM4" were XOR, fake digests and mt19937-derived keys, with the
+    # real branch still compiled under USE_GMSSL, so nothing warned at runtime.
+    # A crypto library must never silently degrade to non-crypto: fail the
+    # configure step instead.
+    message(FATAL_ERROR "GmSSL not found (GMSSL_LIBRARIES=${GMSSL_LIBRARIES}, GMSSL_INCLUDE_DIRS=${GMSSL_INCLUDE_DIRS}). "
+                        "crossmool-cpp requires a real GmSSL build; set GMSSL_ROOT_DIR or USE_SYSTEM_GMSSL with GMSSL_ROOT_DIR pointing at a GmSSL install.")
 endif()
 
 # Define library target
@@ -83,9 +87,8 @@ if(USE_SYSTEM_GMSSL AND GMSSL_FOUND)
     target_compile_definitions(crossmool PRIVATE USE_GMSSL=1)
     message(STATUS "crossmool will be compiled with USE_GMSSL=1")
 else()
-    # Define stub implementations
-    target_compile_definitions(crossmool PRIVATE USE_STUB_IMPLEMENTATION=1)
-    message(STATUS "crossmool will be compiled with stub implementations")
+    # Unreachable: the FATAL_ERROR above already stopped configuration.
+    message(FATAL_ERROR "Refusing to build crossmool-cpp without GmSSL.")
 endif()
 
 # Create executables for testing

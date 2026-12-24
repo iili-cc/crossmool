@@ -359,7 +359,10 @@ func TestSM3_HMACToStr_EmptyData(t *testing.T) {
 // ========================
 
 func TestSM3_GenerateHmacKey_Default(t *testing.T) {
-	key := GenerateHmacKey(32)
+	key, err := GenerateHmacKey(32)
+	if err != nil {
+		t.Fatalf("GenerateHmacKey(32) failed: %v", err)
+	}
 
 	if len(key) != 32 {
 		t.Fatalf("GenerateHmacKey(32) should return 32 bytes, got %d", len(key))
@@ -368,7 +371,10 @@ func TestSM3_GenerateHmacKey_Default(t *testing.T) {
 
 func TestSM3_GenerateHmacKey_MinLength(t *testing.T) {
 	// Requesting less than 32 should still return 32
-	key := GenerateHmacKey(10)
+	key, err := GenerateHmacKey(10)
+	if err != nil {
+		t.Fatalf("GenerateHmacKey(10) failed: %v", err)
+	}
 
 	if len(key) != 32 {
 		t.Fatalf("GenerateHmacKey(10) should return at least 32 bytes, got %d", len(key))
@@ -376,25 +382,57 @@ func TestSM3_GenerateHmacKey_MinLength(t *testing.T) {
 }
 
 func TestSM3_GenerateHmacKey_Long(t *testing.T) {
-	key := GenerateHmacKey(64)
+	key, err := GenerateHmacKey(64)
+	if err != nil {
+		t.Fatalf("GenerateHmacKey(64) failed: %v", err)
+	}
 
 	if len(key) != 64 {
 		t.Fatalf("GenerateHmacKey(64) should return 64 bytes, got %d", len(key))
 	}
 }
 
+// TestSM3_GenerateHmacKey_Randomness is the regression guard for the removed
+// zero-key fallback: a failing (or ignored) entropy source used to yield an
+// all-zero key. Generated keys must be distinct, correctly sized and non-zero.
 func TestSM3_GenerateHmacKey_Randomness(t *testing.T) {
-	key1 := GenerateHmacKey(32)
-	key2 := GenerateHmacKey(32)
+	key1, err := GenerateHmacKey(32)
+	if err != nil {
+		t.Fatalf("GenerateHmacKey(32) failed: %v", err)
+	}
+	key2, err := GenerateHmacKey(32)
+	if err != nil {
+		t.Fatalf("GenerateHmacKey(32) failed: %v", err)
+	}
 
 	// Extremely unlikely two random 32-byte keys are identical
 	if string(key1) == string(key2) {
 		t.Fatal("two GenerateHmacKey calls returned identical keys (extremely unlikely)")
 	}
+	if len(key1) != 32 || len(key2) != 32 {
+		t.Fatalf("GenerateHmacKey length mismatch: %d, %d", len(key1), len(key2))
+	}
+	for _, key := range [][]byte{key1, key2} {
+		if isAllZero(key) {
+			t.Fatalf("GenerateHmacKey returned an all-zero key: %x", key)
+		}
+	}
+}
+
+// isAllZero reports whether every byte of b is zero.
+func isAllZero(b []byte) bool {
+	var acc byte
+	for _, v := range b {
+		acc |= v
+	}
+	return acc == 0
 }
 
 func TestSM3_GenerateHmacKeyToStr_Hex(t *testing.T) {
-	got := GenerateHmacKeyToStr(32, false)
+	got, err := GenerateHmacKeyToStr(32, false)
+	if err != nil {
+		t.Fatalf("GenerateHmacKeyToStr(32, false) failed: %v", err)
+	}
 
 	if !IsHexString(got) {
 		t.Fatalf("GenerateHmacKeyToStr(hex) should return valid hex, got: %s", got)
@@ -405,7 +443,10 @@ func TestSM3_GenerateHmacKeyToStr_Hex(t *testing.T) {
 }
 
 func TestSM3_GenerateHmacKeyToStr_Base64(t *testing.T) {
-	got := GenerateHmacKeyToStr(32, true)
+	got, err := GenerateHmacKeyToStr(32, true)
+	if err != nil {
+		t.Fatalf("GenerateHmacKeyToStr(32, true) failed: %v", err)
+	}
 
 	if !IsBase64String(got) {
 		t.Fatalf("GenerateHmacKeyToStr(base64) should return valid base64, got: %s", got)
@@ -413,10 +454,111 @@ func TestSM3_GenerateHmacKeyToStr_Base64(t *testing.T) {
 }
 
 func TestSM3_GenerateHmacKeyToStr_Randomness(t *testing.T) {
-	s1 := GenerateHmacKeyToStr(32, false)
-	s2 := GenerateHmacKeyToStr(32, false)
+	s1, err := GenerateHmacKeyToStr(32, false)
+	if err != nil {
+		t.Fatalf("GenerateHmacKeyToStr failed: %v", err)
+	}
+	s2, err := GenerateHmacKeyToStr(32, false)
+	if err != nil {
+		t.Fatalf("GenerateHmacKeyToStr failed: %v", err)
+	}
 
 	if s1 == s2 {
 		t.Fatal("two GenerateHmacKeyToStr calls returned identical strings (extremely unlikely)")
+	}
+}
+
+// ========================
+// HMACVerify — constant-time comparison semantics
+// ========================
+
+const (
+	verifyKey  = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+	verifyData = "Hello, HMAC-SM3 verify"
+)
+
+func TestSM3_HMACVerify_Correct(t *testing.T) {
+	mac, err := HMACToStr(verifyData, verifyKey, false)
+	if err != nil {
+		t.Fatalf("HMACToStr failed: %v", err)
+	}
+
+	ok, err := HMACVerify(verifyData, verifyKey, mac)
+	if err != nil {
+		t.Fatalf("HMACVerify on correct MAC returned error: %v", err)
+	}
+	if !ok {
+		t.Fatal("HMACVerify on correct MAC returned false")
+	}
+
+	// A Base64-encoded received value must be accepted too (auto-detected).
+	macB64, err := HMACToStr(verifyData, verifyKey, true)
+	if err != nil {
+		t.Fatalf("HMACToStr(base64) failed: %v", err)
+	}
+	ok, err = HMACVerify(verifyData, verifyKey, macB64)
+	if err != nil {
+		t.Fatalf("HMACVerify on correct base64 MAC returned error: %v", err)
+	}
+	if !ok {
+		t.Fatal("HMACVerify on correct base64 MAC returned false")
+	}
+}
+
+func TestSM3_HMACVerify_OneBitFlipRejected(t *testing.T) {
+	mac, err := HMACToStr(verifyData, verifyKey, false)
+	if err != nil {
+		t.Fatalf("HMACToStr failed: %v", err)
+	}
+	raw, err := hex.DecodeString(mac)
+	if err != nil {
+		t.Fatalf("DecodeString failed: %v", err)
+	}
+
+	// Flip one bit in every byte position in turn: each must be rejected as a
+	// plain mismatch (false, nil), never surfaced as an error.
+	for i := 0; i < len(raw); i++ {
+		for _, mask := range []byte{0x01, 0x80} {
+			tampered := make([]byte, len(raw))
+			copy(tampered, raw)
+			tampered[i] ^= mask
+			ok, err := HMACVerify(verifyData, verifyKey, hex.EncodeToString(tampered))
+			if err != nil {
+				t.Fatalf("HMACVerify(bit flip at byte %d, mask %#x) returned error: %v", i, mask, err)
+			}
+			if ok {
+				t.Fatalf("HMACVerify accepted a one-bit-flipped MAC at byte %d, mask %#x", i, mask)
+			}
+		}
+	}
+}
+
+func TestSM3_HMACVerify_TruncatedRejected(t *testing.T) {
+	mac, err := HMACToStr(verifyData, verifyKey, false)
+	if err != nil {
+		t.Fatalf("HMACToStr failed: %v", err)
+	}
+
+	// A strict prefix has a different length: ConstantTimeCompare must reject it
+	// without panicking and without turning it into an error.
+	ok, err := HMACVerify(verifyData, verifyKey, mac[:len(mac)-2])
+	if err != nil {
+		t.Fatalf("HMACVerify(truncated) returned error: %v", err)
+	}
+	if ok {
+		t.Fatal("HMACVerify accepted a truncated MAC")
+	}
+}
+
+func TestSM3_HMACVerify_ErrorsAreDistinct(t *testing.T) {
+	// Genuine input errors must surface as errors, not as a silent "false".
+	if _, err := HMACVerify(verifyData, "", "00"); err == nil {
+		t.Fatal("HMACVerify with empty key should return an error")
+	}
+	if _, err := HMACVerify(verifyData, verifyKey, ""); err == nil {
+		t.Fatal("HMACVerify with empty received value should return an error")
+	}
+	if _, err := HMACVerify(verifyData, verifyKey, "not-hex-not-base64!"); err == nil {
+		t.Fatal("HMACVerify with undecodable received value should return an error")
 	}
 }

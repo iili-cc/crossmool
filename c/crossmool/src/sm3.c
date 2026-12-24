@@ -5,9 +5,9 @@
 #endif
 #define DEBUG 0
 #include <gmssl/sm3.h>
+#include <gmssl/rand.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #ifdef _MSC_VER
 #define strcasecmp _stricmp
@@ -273,11 +273,12 @@ int crossmool_sm3_generate_hmac_key(size_t key_length, unsigned char** key) {
         return CROSSMOOL_ERR_MEMORY_ALLOC;
     }
 
-    /* 使用 time/clock 混合作为简易随机源（生产环境应使用 BCryptGenRandom 等） */
-    unsigned int seed = (unsigned int)time(NULL) ^ (unsigned int)clock();
-    for (size_t i = 0; i < key_length; i++) {
-        seed = (seed * 1103515245u + 12345u) & 0x7fffffffu;
-        buf[i] = (unsigned char)(seed >> 16);
+    /* Use the platform CSPRNG exposed by GmSSL. The previous implementation
+     * seeded a 31-bit LCG from time()/clock(), which is fully predictable and
+     * produced at most 2^31 distinct keys. */
+    if (rand_bytes(buf, key_length) != 1) {
+        free(buf);
+        return CROSSMOOL_ERR_ENCRYPT_DECRYPT;
     }
 
     *key = buf;
@@ -325,6 +326,28 @@ int crossmool_sm3_hmac_to_base64(const char* data, const char* key, char** mac_b
 }
 
 /**
+ * Constant-time comparison of two hex strings holding a MAC.
+ * Both operands are normalised to lower case without branching on the data and
+ * the length difference is folded into the accumulator so the loop never exits
+ * early. Length and case handling must stay silent: a byte-wise strcasecmp
+ * leaks the length of the matching prefix (CWE-208).
+ */
+static int sm3_ct_hex_equal(const char* a, const char* b) {
+    size_t la = strlen(a);
+    size_t lb = strlen(b);
+    unsigned char diff = (unsigned char)((la ^ lb) != 0);
+    size_t n = (la < lb) ? la : lb;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (ca >= 'A' && ca <= 'F') ca = (unsigned char)(ca | 0x20);
+        if (cb >= 'A' && cb <= 'F') cb = (unsigned char)(cb | 0x20);
+        diff = (unsigned char)(diff | (ca ^ cb));
+    }
+    return diff == 0;
+}
+
+/**
  * HMAC-SM3 验证（5 参数字符串接口）
  * @param data     数据字符串
  * @param data_charset 数据字符集（NULL 表示 UTF-8）
@@ -355,7 +378,7 @@ int crossmool_sm3_hmac_verify(
 
     /* received_mac 可能是 HEX 或 Base64，优先判断 HEX */
     if (crossmool_is_hex_string(received_mac)) {
-        result = (strcasecmp(computed_hmac, received_mac) == 0) ? 1 : 0;
+        result = sm3_ct_hex_equal(computed_hmac, received_mac) ? 1 : 0;
     } else {
         unsigned char* mac_bytes = NULL;
         size_t mac_len = 0;
@@ -371,7 +394,7 @@ int crossmool_sm3_hmac_verify(
             free(computed_hmac);
             return ret;
         }
-        result = (strcasecmp(computed_hmac, mac_hex) == 0) ? 1 : 0;
+        result = sm3_ct_hex_equal(computed_hmac, mac_hex) ? 1 : 0;
         free(mac_hex);
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "crossmool"
-version = "1.4.1"
+version = "1.4.2"
 edition = "2021"
 authors = ["crossmool authors <iilicc@outlook.com>"]
 description = "Rust utilities for SM2/SM3/SM4 compatible with 8-languages-implementation."
@@ -24,6 +24,7 @@ sm4 = "0.5.1"
 hmac = "0.12"
 generic-array = "0.14"
 subtle = "2"
+zeroize = "1"
 
 [[example]]
 name = "sm2_sample"

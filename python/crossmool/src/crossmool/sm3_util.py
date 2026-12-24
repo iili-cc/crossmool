@@ -1,3 +1,5 @@
+import hmac
+
 from gmssl import sm3
 from os import urandom
 from crossmool.encoding import (
@@ -31,8 +33,10 @@ class SM3Util:
 
     @staticmethod
     def digest_str(input_str: str, to_base64: bool = False) -> str:
-        if not input_str or not input_str.strip():
-            raise ValueError("input_str cannot be empty")
+        # The empty string is a legitimate SM3 input (KAT
+        # 1ab21d83...82aa2b); only a wrong type is rejected here.
+        if not isinstance(input_str, str):
+            raise ValueError("input_str must be a str")
         data = input_str.encode('utf-8')
         digest_bytes = SM3Util.digest(data)
         if to_base64:
@@ -113,5 +117,20 @@ class SM3Util:
 
     @staticmethod
     def hmac_verify(data_str: str, key_str: str, received_hmac: str) -> bool:
-        """Verify HMAC by computing expected value and comparing."""
-        return SM3Util.hmac_str(data_str, key_str) == received_hmac
+        """Verify an HMAC-SM3 value in constant time.
+
+        ``received_hmac`` may be carried as Hex or Base64; both are decoded to
+        raw bytes and compared with :func:`hmac.compare_digest`, so a mismatch
+        never short-circuits on the first differing character.
+        """
+        if not isinstance(received_hmac, str):
+            return False
+        expected = SM3Util.hmac_from_str(data_str, key_str)
+        received = received_hmac.strip()
+        if is_hex_string(received):
+            received_bytes = hex_to_bytes(received)
+        elif is_base64_string(received):
+            received_bytes = base64_to_bytes(received)
+        else:
+            return False
+        return hmac.compare_digest(expected, received_bytes)

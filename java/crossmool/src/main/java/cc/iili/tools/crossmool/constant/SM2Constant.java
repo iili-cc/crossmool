@@ -2,6 +2,11 @@ package cc.iili.tools.crossmool.constant;
 
 public class SM2Constant {
     public static final String CURVE_NAME_SM2 = "sm2p256v1";
+    /**
+     * ASN.1 object identifier of the SM2 elliptic curve (sm2p256v1), as used in
+     * X.509 SubjectPublicKeyInfo and PKCS#8 PrivateKeyInfo DER structures.
+     */
+    public static final String CURVE_OID_SM2 = "1.2.156.10197.1.301";
     public static final String ALGORITHM = "EC";
     public static final String PROVIDER = "BC";
     

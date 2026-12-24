@@ -1,10 +1,11 @@
-import { sm2 } from 'sm-crypto-v2';
+import { sm2, sm3 } from 'sm-crypto-v2';
 import {
   bytesToBase64,
   bytesToHex,
   decodeHexOrBase64ToBytes,
   detectStringEncoding,
   hexToBytes,
+  isHexString,
   utf8ToBytes,
   bytesToUtf8
 } from './utils/encoding';
@@ -23,26 +24,105 @@ export interface KeyPair {
 const USER_ID = '1234567812345678';
 const CIPHER_MODE_C1C3C2 = 1;
 
-function normalizeCiphertextToHex(ciphertext: string): string {
+// Canonical wire format (shared by all crossmool languages):
+//   04 || X(32) || Y(32) || C3(32) || C2(n)
+// sm-crypto-v2 works on the bare form without the SEC1 04 tag.
+const SEC1_UNCOMPRESSED_TAG = '04';
+const C1_COORDINATES_HEX_LEN = 128; // X || Y, 64 bytes, without the 04 tag
+const C3_HEX_LEN = 64;              // SM3 digest, 32 bytes
+const MIN_CIPHERTEXT_HEX_LEN = C1_COORDINATES_HEX_LEN + C3_HEX_LEN;
+
+const DECRYPT_INTEGRITY_ERROR = 'SM2 解密失败：完整性校验未通过';
+const DECRYPT_FORMAT_ERROR = 'SM2 解密失败：密文格式无效或 C1 不在 SM2 曲线上';
+
+interface ParsedCiphertext {
+  /** C1 as X||Y hex (128 chars, no 04 tag) — the form sm-crypto-v2 expects. */
+  c1Hex: string;
+  c3Hex: string;
+  c2Hex: string;
+}
+
+function isOnSm2Curve(pointHexWithTag: string): boolean {
+  try {
+    return sm2.verifyPublicKey(pointHexWithTag) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Split a C1C3C2 hex string into its parts.
+ *
+ * Both wire forms are accepted:
+ *   04 || X || Y || C3 || C2  (canonical; Bouncy Castle / Go / Java output)
+ *        X || Y || C3 || C2    (legacy sm-crypto-v2 output, no SEC1 tag)
+ *
+ * The two forms are exactly one byte apart, so the length alone cannot tell
+ * them apart, and a bare ciphertext whose X coordinate happens to start with
+ * 0x04 must not be treated as 04-prefixed. Each candidate interpretation is
+ * therefore validated by checking that its C1 lands on the SM2 curve.
+ */
+function parseCiphertextHex(hex: string): ParsedCiphertext {
+  if (!isHexString(hex)) throw new Error(DECRYPT_FORMAT_ERROR);
+
+  const candidates: string[] = [];
+  if (hex.startsWith(SEC1_UNCOMPRESSED_TAG)) candidates.push(hex.slice(2));
+  candidates.push(hex);
+
+  for (const bare of candidates) {
+    if (bare.length < MIN_CIPHERTEXT_HEX_LEN) continue;
+    const c1Hex = bare.slice(0, C1_COORDINATES_HEX_LEN);
+    if (!isOnSm2Curve(SEC1_UNCOMPRESSED_TAG + c1Hex)) continue;
+    return {
+      c1Hex,
+      c3Hex: bare.slice(C1_COORDINATES_HEX_LEN, MIN_CIPHERTEXT_HEX_LEN),
+      c2Hex: bare.slice(MIN_CIPHERTEXT_HEX_LEN)
+    };
+  }
+
+  throw new Error(DECRYPT_FORMAT_ERROR);
+}
+
+function ciphertextToStringHex(ciphertext: string): string {
   const enc = detectStringEncoding(ciphertext);
-  let hex: string;
-  if (enc === 'hex') {
-    hex = ciphertext.trim().toLowerCase();
-  } else if (enc === 'base64') {
-    hex = bytesToHex(decodeHexOrBase64ToBytes(ciphertext));
-  } else {
-    throw new Error('Ciphertext must be hex or base64');
+  if (enc === 'hex') return ciphertext.trim().toLowerCase();
+  if (enc === 'base64') return bytesToHex(decodeHexOrBase64ToBytes(ciphertext));
+  throw new Error('Ciphertext must be hex or base64');
+}
+
+/**
+ * Verify C3 for a ciphertext that carries no C2 payload.
+ *
+ * sm-crypto-v2 returns a zero-length buffer both when the C3 check fails and
+ * when the plaintext is legitimately empty, so this ambiguous case is resolved
+ * here: SM3(x2 || M || y2) with M empty equals SM3(x2 || y2).
+ */
+function assertEmptyPlaintextIntegrity(parsed: ParsedCiphertext, privHex: string): void {
+  if (parsed.c2Hex.length !== 0) throw new Error(DECRYPT_INTEGRITY_ERROR);
+  const shared = sm2.ecdh(privHex, SEC1_UNCOMPRESSED_TAG + parsed.c1Hex, false); // 04 || x2 || y2
+  const expectedC3 = sm3(shared.subarray(1));
+  if (expectedC3.toLowerCase() !== parsed.c3Hex.toLowerCase()) {
+    throw new Error(DECRYPT_INTEGRITY_ERROR);
   }
-  
-  // Handle ciphertext with the 04 prefix produced by Bouncy Castle
-  // sm-crypto-v2 expects: X(64 chars) + Y(64 chars) + C3(64 chars) + C2
-  // Bouncy Castle outputs: 04 + X(64 chars) + Y(64 chars) + C3(64 chars) + C2
-  if (hex.startsWith('04') && hex.length > 130) {
-    // Strip the 04 prefix
-    hex = hex.substring(2);
+}
+
+function decryptCipherHexToBytes(cipherHex: string, privHex: string): Uint8Array {
+  const parsed = parseCiphertextHex(cipherHex);
+  let plain: Uint8Array;
+  try {
+    plain = sm2.doDecrypt(
+      parsed.c1Hex + parsed.c3Hex + parsed.c2Hex,
+      privHex,
+      CIPHER_MODE_C1C3C2,
+      { output: 'array', asn1: false }
+    );
+  } catch {
+    throw new Error(DECRYPT_INTEGRITY_ERROR);
   }
-  
-  return hex;
+  // A successful decryption of a non-empty C2 is always non-empty; the library
+  // only returns a zero-length buffer when C3 does not match (or C2 is empty).
+  if (plain.length === 0) assertEmptyPlaintextIntegrity(parsed, privHex);
+  return plain;
 }
 
 function normalizeSignatureToHex(signature: string): string {
@@ -86,19 +166,21 @@ export class SM2Util {
     };
   }
 
+  /**
+   * Encrypt to raw bytes of the canonical wire format
+   * 04 || C1(X||Y) || C3 || C2, i.e. the same bytes as `encryptToHex`.
+   */
   static encryptToBytes(content: Uint8Array, publicKey: KeyInput): Uint8Array {
-    const pubHex = sm2PublicKeyToRawHex(publicKey);
-    const cipherHex = sm2.doEncrypt(content, pubHex, CIPHER_MODE_C1C3C2);
-    return hexToBytes(cipherHex);
+    return hexToBytes(this.encryptToHex(content, publicKey));
   }
 
   static encryptToHex(content: string | Uint8Array, publicKey: KeyInput): string {
     const pubHex = sm2PublicKeyToRawHex(publicKey);
+    if (!isOnSm2Curve(pubHex)) throw new Error('SM2 加密失败：公钥不在 SM2 曲线上');
     const cipherHex = sm2.doEncrypt(typeof content === 'string' ? utf8ToBytes(content) : content, pubHex, CIPHER_MODE_C1C3C2);
-    // sm-crypto-v2 produces C1 without 04 prefix (64-byte C1: X+Y).
-    // Go/Java BouncyCastle expects C1 with 04 prefix (65-byte C1: 04+X+Y).
-    // Add 04 prefix for cross-language compatibility.
-    return '04' + cipherHex;
+    // sm-crypto-v2 produces C1 without the SEC1 tag (X||Y only).
+    // The unified cross-language wire format requires C1 = 04 || X || Y.
+    return SEC1_UNCOMPRESSED_TAG + cipherHex;
   }
 
   static encryptToBase64(content: string | Uint8Array, publicKey: KeyInput): string {
@@ -112,20 +194,17 @@ export class SM2Util {
 
   static decryptToBytes(cipherBytes: Uint8Array, privateKey: KeyInput): Uint8Array {
     const privHex = sm2PrivateKeyToRawHex(privateKey);
-    const cipherHex = bytesToHex(cipherBytes);
-    return sm2.doDecrypt(cipherHex, privHex, CIPHER_MODE_C1C3C2, { output: 'array', asn1: false });
+    return decryptCipherHexToBytes(bytesToHex(cipherBytes), privHex);
   }
 
   static decryptToUtf8(cipherHexOrBase64: string, privateKey: KeyInput): string {
     const privHex = sm2PrivateKeyToRawHex(privateKey);
-    const cipherHex = normalizeCiphertextToHex(cipherHexOrBase64);
-    return sm2.doDecrypt(cipherHex, privHex, CIPHER_MODE_C1C3C2, { output: 'string', asn1: false });
+    return bytesToUtf8(decryptCipherHexToBytes(ciphertextToStringHex(cipherHexOrBase64), privHex));
   }
 
   static decryptToBytesFromString(cipherHexOrBase64: string, privateKey: KeyInput): Uint8Array {
     const privHex = sm2PrivateKeyToRawHex(privateKey);
-    const cipherHex = normalizeCiphertextToHex(cipherHexOrBase64);
-    return sm2.doDecrypt(cipherHex, privHex, CIPHER_MODE_C1C3C2, { output: 'array', asn1: false });
+    return decryptCipherHexToBytes(ciphertextToStringHex(cipherHexOrBase64), privHex);
   }
 
   static decrypt(cipherHexOrBase64: string, privateKey: KeyInput): string {

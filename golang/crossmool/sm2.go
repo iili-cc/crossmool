@@ -7,10 +7,31 @@ import (
 	"encoding/asn1"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 
 	"github.com/emmansun/gmsm/sm2"
 	"github.com/emmansun/gmsm/smx509"
+)
+
+// Sentinels callers can test with errors.Is to tell a genuine authentication
+// failure apart from an internal/format error.
+var (
+	// ErrDecrypt marks a decryption failure caused by a wrong key or by a
+	// tampered/forged ciphertext (C3 hash mismatch, invalid curve point).
+	ErrDecrypt = errors.New("sm2: decrypt failed (wrong key or tampered ciphertext)")
+
+	// ErrEmptyPlaintext is returned when the plaintext to encrypt is empty.
+	// See EncryptBytes for the rationale.
+	ErrEmptyPlaintext = errors.New("sm2: plaintext is empty")
+
+	// ErrInvalidPrivateScalar is returned when a raw private scalar or a
+	// signature scalar falls outside the range required by GB/T 32918.
+	ErrInvalidPrivateScalar = errors.New("sm2: scalar out of range")
+
+	// ErrVerify is returned by the verify-then-decrypt helper when the
+	// signature does not authenticate the ciphertext.
+	ErrVerify = errors.New("sm2: signature verification failed")
 )
 
 // GenerateKeyPair returns raw DER-encoded public and private keys.
@@ -99,22 +120,60 @@ func parsePublicKeyFromBytes(b []byte) (*ecdsa.PublicKey, error) {
 	}
 	// try SM2-aware PKIX parse
 	pk, err := smx509.ParsePKIXPublicKey(b)
-	if err == nil {
-		if pub, ok := pk.(*ecdsa.PublicKey); ok {
-			return pub, nil
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse sm2 public key: %w", err)
+	}
+	if pub, ok := pk.(*ecdsa.PublicKey); ok {
+		return pub, nil
+	}
+	return nil, fmt.Errorf("failed to parse sm2 public key: unsupported key type %T", pk)
+}
+
+// privateScalarUpperBound returns the exclusive upper bound n-1 for a private
+// scalar. GB/T 32918.1-2016 requires a long-term private key to satisfy
+// 1 <= d <= n-2: n-1 is excluded because it is the additive inverse of 1 and
+// yields a degenerate (non-interoperable) key pair.
+func privateScalarUpperBound() *big.Int {
+	n := sm2.P256().Params().N
+	return new(big.Int).Sub(n, big.NewInt(1))
+}
+
+// validatePrivateScalar enforces 1 <= d <= n-2 as required by GB/T 32918.1.
+func validatePrivateScalar(d *big.Int) error {
+	if d == nil {
+		return fmt.Errorf("%w: private scalar is nil", ErrInvalidPrivateScalar)
+	}
+	if d.Sign() <= 0 || d.Cmp(privateScalarUpperBound()) >= 0 {
+		return fmt.Errorf("%w: private scalar must satisfy 1 <= d <= n-2", ErrInvalidPrivateScalar)
+	}
+	return nil
+}
+
+// validateSignatureScalars enforces the GB/T 32918.2 nonce range on the
+// signature values derived from the nonce k: 1 <= r, s <= n-1 must hold, so an
+// out-of-range k-derived value is reported instead of being emitted as a
+// signature no compliant verifier would accept.
+//
+// The gmsm signer draws k internally, so its range cannot be influenced from
+// this package; this is the reachable post-condition check.
+func validateSignatureScalars(r, s *big.Int) error {
+	n := sm2.P256().Params().N
+	for _, v := range []*big.Int{r, s} {
+		if v == nil || v.Sign() <= 0 || v.Cmp(n) >= 0 {
+			return fmt.Errorf("%w: signature scalar derived from k must satisfy 1 <= value <= n-1", ErrInvalidPrivateScalar)
 		}
 	}
-	return nil, errors.New("failed to parse sm2 public key")
+	return nil
 }
 
 // parseRawPrivateKeyScalar builds an SM2 private key from a raw 32-byte
-// big-endian scalar, validating the range [1, n-1].
+// big-endian scalar, validating the GB/T 32918 range [1, n-2].
 func parseRawPrivateKeyScalar(b []byte) (*sm2.PrivateKey, error) {
 	d := new(big.Int).SetBytes(b)
-	curve := sm2.P256()
-	if d.Sign() <= 0 || d.Cmp(curve.Params().N) >= 0 {
-		return nil, errors.New("invalid sm2 private scalar: out of range [1, n-1]")
+	if err := validatePrivateScalar(d); err != nil {
+		return nil, err
 	}
+	curve := sm2.P256()
 	x, y := curve.ScalarBaseMult(b)
 	return &sm2.PrivateKey{PrivateKey: ecdsa.PrivateKey{
 		PublicKey: ecdsa.PublicKey{Curve: curve, X: x, Y: y},
@@ -134,43 +193,77 @@ func parsePrivateKeyFromBytes(b []byte) (*sm2.PrivateKey, error) {
 		return parseRawPrivateKeyScalar(b)
 	}
 	// try SM2-aware PKCS#8 parse
-	key, err := smx509.ParsePKCS8PrivateKey(b)
-	if err == nil {
+	key, pkcs8Err := smx509.ParsePKCS8PrivateKey(b)
+	if pkcs8Err == nil {
 		if kp, ok := key.(*sm2.PrivateKey); ok {
 			return kp, nil
 		}
 		if ecdsaPriv, ok := key.(*ecdsa.PrivateKey); ok {
 			return &sm2.PrivateKey{PrivateKey: *ecdsaPriv}, nil
 		}
+		if key != nil {
+			pkcs8Err = fmt.Errorf("unsupported private key type %T", key)
+		}
 	}
 	// try SEC1 EC private key parse (SM2 aware)
-	if kp2, err2 := smx509.ParseSM2PrivateKey(b); err2 == nil {
+	kp2, sec1Err := smx509.ParseSM2PrivateKey(b)
+	if sec1Err == nil {
 		return kp2, nil
 	}
-	return nil, errors.New("failed to parse sm2 private key")
+	return nil, fmt.Errorf("failed to parse sm2 private key: %w", errors.Join(pkcs8Err, sec1Err))
 }
 
-// EncryptBytes takes raw content and public key in DER bytes
+// EncryptBytes encrypts `content` with the public key `pubDer` and returns the
+// raw C1C3C2 ciphertext.
+//
+// An empty plaintext is rejected with ErrEmptyPlaintext. The underlying
+// SM2 implementation emits no ciphertext at all for zero-length input (which
+// then cannot be decrypted by any implementation), and the Java
+// (SM2Util.encryptToBytes throws "the content is null.") and Python (gmssl
+// returns no plaintext for an empty C2) bindings of this toolkit reject it as
+// well. Returning a typed error keeps the cross-language contract honest
+// instead of handing back an unusable empty ciphertext.
 func EncryptBytes(content []byte, pubDer []byte) ([]byte, error) {
+	if len(content) == 0 {
+		return nil, ErrEmptyPlaintext
+	}
 	pub, err := parsePublicKeyFromBytes(pubDer)
 	if err != nil {
 		return nil, err
 	}
 	// use library Encrypt with randomness and plain encrypter opts (C1C3C2)
 	opts := sm2.NewPlainEncrypterOpts(sm2.MarshalUncompressed, sm2.C1C3C2)
-	return sm2.Encrypt(rand.Reader, pub, content, opts)
+	ct, err := sm2.Encrypt(rand.Reader, pub, content, opts)
+	if err != nil {
+		return nil, fmt.Errorf("sm2 encrypt: %w", err)
+	}
+	return ct, nil
 }
 
-// DecryptBytes decrypts SM2 ciphertext using a private key in DER form.
+// DecryptBytes decrypts SM2 ciphertext using a private key in DER or raw
+// 32-byte scalar form.
 //
 // `ciphertext` is the raw SM2 ciphertext bytes and `privDer` is the private
-// key encoded in a PKCS#8 or SEC1 format that `smx509` can parse.
+// key encoded in a PKCS#8 or SEC1 format that `smx509` can parse, or a raw
+// 32-byte scalar.
+//
+// A wrong key or a tampered ciphertext (C3 mismatch, invalid curve point) is
+// reported as an error wrapping ErrDecrypt, so callers can distinguish an
+// authentication failure from a parsing/internal error. The underlying cause
+// is preserved for diagnostics.
 func DecryptBytes(ciphertext []byte, privDer []byte) ([]byte, error) {
 	priv, err := parsePrivateKeyFromBytes(privDer)
 	if err != nil {
 		return nil, err
 	}
-	return sm2.Decrypt(priv, ciphertext)
+	pt, err := sm2.Decrypt(priv, ciphertext)
+	if err != nil {
+		if errors.Is(err, sm2.ErrDecryption) {
+			return nil, fmt.Errorf("%w: %w", ErrDecrypt, err)
+		}
+		return nil, fmt.Errorf("sm2 decrypt: %w", err)
+	}
+	return pt, nil
 }
 
 // defaultSM2UserID is the default USER_ID used for SM2 signing/verification,
@@ -191,6 +284,9 @@ func SignBytes(content []byte, privDer []byte) ([]byte, error) {
 	// sm2.SignWithSM2 follows GB/T 32918.2-2016, includes ZA calculation with uid
 	r, s, err := sm2.SignWithSM2(rand.Reader, &priv.PrivateKey, defaultSM2UserID, content)
 	if err != nil {
+		return nil, fmt.Errorf("sm2 sign: %w", err)
+	}
+	if err := validateSignatureScalars(r, s); err != nil {
 		return nil, err
 	}
 	return asn1.Marshal(struct{ R, S *big.Int }{r, s})
@@ -229,7 +325,7 @@ func Encrypt(content string, encPublicKey string, toBase64 bool) (string, error)
 	}
 	pubDer, err := ConvertStringToBytes(encPublicKey)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("sm2 encrypt error: invalid public key: %w", err)
 	}
 	plaintext := []byte(content)
 	ct, err := EncryptBytes(plaintext, pubDer)
@@ -257,11 +353,11 @@ func Decrypt(ciphertext string, privKey string) (string, error) {
 	}
 	ctBytes, err := ConvertStringToBytes(ciphertext)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("sm2 decrypt error: invalid ciphertext encoding: %w", err)
 	}
 	privDer, err := ConvertStringToBytes(privKey)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("sm2 decrypt error: invalid private key encoding: %w", err)
 	}
 	pt, err := DecryptBytes(ctBytes, privDer)
 	if err != nil {
@@ -348,7 +444,7 @@ func VerifyDecrypt(ciphertext string, signature string, signPublicKey string, de
 		return "", err
 	}
 	if !ok {
-		return "", errors.New("sm2 verify failed")
+		return "", fmt.Errorf("%w: ciphertext signature mismatch", ErrVerify)
 	}
 	return Decrypt(ciphertext, decPrivateKey)
 }

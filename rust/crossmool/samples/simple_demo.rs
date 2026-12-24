@@ -6,8 +6,8 @@ fn main() {
     println!("SM2 simple demo");
 
     let keys = generate_keypair().expect("keygen");
-    let public_pem = keys.public_key_pem;
-    let private_pem = keys.private_key_pem;
+    let public_pem = keys.public_key_pem.clone();
+    let private_pem = keys.private_key_pem.clone();
 
     println!("Public PEM:\n{}", public_pem);
     println!("Private PEM:\n{}", private_pem);

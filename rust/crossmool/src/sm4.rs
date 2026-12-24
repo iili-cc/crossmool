@@ -200,9 +200,9 @@ fn gf128_mul(x: &[u8; 16], y: &[u8; 16]) -> [u8; 16] {
     let mut z = [0u8; 16];
     let mut v = *y;
 
-    for i in 0..16 {
+    for &x_byte in x.iter() {
         for j in 0..8 {
-            if (x[i] >> (7 - j)) & 1 != 0 {
+            if (x_byte >> (7 - j)) & 1 != 0 {
                 for k in 0..16 {
                     z[k] ^= v[k];
                 }
@@ -329,7 +329,7 @@ fn gcm_decrypt(
         computed_tag[i] = ghash_out[i] ^ j0_enc[i];
     }
 
-    if bool::from(computed_tag.ct_eq(&tag)) == false {
+    if !bool::from(computed_tag.ct_eq(tag)) {
         return Err("GCM authentication failed".into());
     }
 
@@ -414,6 +414,31 @@ mod tests {
         let tampered = &encrypted[..encrypted.len() - 2].to_string();
         let tampered = format!("{}XX", tampered);
         assert!(decrypt_gcm_base64(&key, &tampered).is_err());
+    }
+
+    #[test]
+    fn test_gcm_tag_tamper_rejected_hex() {
+        let key = hex::decode("0123456789abcdeffedcba9876543210").unwrap();
+        let iv: Vec<u8> = (0u8..12).collect();
+        let plain = b"tag tamper detection";
+
+        let ciphertext_hex = encrypt_gcm_hex_with_iv(&key, plain, &iv).unwrap();
+        let mut bytes = hex::decode(&ciphertext_hex).unwrap();
+        // Flip one bit in the final tag byte (last byte of IV||CT||Tag).
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        let tampered_hex = hex::encode(&bytes);
+        let result = decrypt_gcm_from_hex(&key, &tampered_hex);
+        assert!(result.is_err(), "tampered GCM tag must be rejected");
+
+        // Flipping a ciphertext bit (not the tag) must also be rejected.
+        let mut bytes = hex::decode(&ciphertext_hex).unwrap();
+        bytes[GCM_IV_LEN] ^= 0x80;
+        let tampered_ct = hex::encode(&bytes);
+        assert!(decrypt_gcm_from_hex(&key, &tampered_ct).is_err());
+
+        // Untampered ciphertext still decrypts.
+        assert_eq!(decrypt_gcm_from_hex(&key, &ciphertext_hex).unwrap(), plain);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import hmac
 from os import urandom
 from crossmool.encoding import (
     bytes_to_hex, hex_to_bytes, bytes_to_base64, base64_to_bytes,
@@ -55,10 +56,18 @@ def _ghash(h: bytes, aad: bytes, ciphertext: bytes) -> bytes:
     return y.to_bytes(16, 'big')
 
 def _sm4_ecb_encrypt_block(key: bytes, block: bytes) -> bytes:
-    """Encrypt a single 16-byte block using SM4 ECB (no padding)"""
+    """Encrypt exactly one 16-byte block with SM4 (ECB, no padding).
+
+    gmssl's ``crypt_ecb`` applies PKCS#7 padding internally and returns 32
+    bytes for a 16-byte input, so truncating its output to 16 bytes relied on a
+    side effect. ``one_round`` performs the raw 32-round block transformation,
+    which is the primitive GCM/CTR needs.
+    """
+    if len(block) != BLOCK_SIZE:
+        raise ValueError('SM4 block must be exactly 16 bytes')
     crypt = sm4.CryptSM4()
     crypt.set_key(key, sm4.SM4_ENCRYPT)
-    return crypt.crypt_ecb(block)[:16]
+    return bytes(crypt.one_round(crypt.sk, list(block)))
 
 def _sm4_ctr_encrypt(key: bytes, counter: bytes, plaintext: bytes) -> bytes:
     """SM4 CTR mode encryption"""
@@ -138,7 +147,7 @@ class SM4Util:
         j0_encrypted = _sm4_ecb_encrypt_block(key, j0)
         computed_tag = _xor_bytes(ghash_result, j0_encrypted)
 
-        if computed_tag != tag:
+        if not hmac.compare_digest(computed_tag, tag):
             raise ValueError('SM4 GCM decryption failed (authentication failed)')
 
         return _sm4_ctr_encrypt(key, _inc32(j0), ciphertext)
@@ -160,27 +169,3 @@ class SM4Util:
     @staticmethod
     def decrypt_gcm_to_string(key: bytes, ciphertext_str: str) -> str:
         return SM4Util.decrypt_gcm(key, ciphertext_str).decode('utf-8')
-
-if __name__ == '__main__':
-    key = SM4Util.generate_key()
-    hex_key = SM4Util.generate_key_hex()
-    print(f'Key (HEX): {hex_key}')
-
-    plain_text = 'Hello, 這是国密SM4測試數據'
-    print(f'Plaintext: {plain_text}')
-
-    encrypted_hex = SM4Util.encrypt_gcm_string(key, plain_text)
-    print(f'Encrypted (Hex): {encrypted_hex}')
-
-    encrypted_b64 = SM4Util.encrypt_gcm_string(key, plain_text, to_base64=True)
-    print(f'Encrypted (Base64): {encrypted_b64}')
-
-    decrypted = SM4Util.decrypt_gcm_to_string(key, encrypted_hex)
-    print(f'Decrypted from Hex: {decrypted}')
-
-    decrypted_b64 = SM4Util.decrypt_gcm_to_string(key, encrypted_b64)
-    print(f'Decrypted from Base64: {decrypted_b64}')
-
-    assert decrypted == plain_text, 'Decryption failed!'
-    assert decrypted_b64 == plain_text, 'Decryption from Base64 failed!'
-    print('GCM test passed!')
