@@ -73,11 +73,29 @@ func GenerateKeyPairBase64() (pubB64 string, privB64 string, err error) {
 	return EncodeBase64(pub), EncodeBase64(priv), nil
 }
 
-// parsePublicKeyFromBytes accepts canonical raw SEC1 uncompressed (65B, 0x04||X||Y)
-// and X.509/PKIX DER public keys.
+// parsePublicKeyFromBytes accepts canonical raw public keys (65B 0x04||X||Y,
+// 64B unprefixed X||Y, 33B compressed 0x02/0x03||X) and X.509/PKIX DER public
+// keys.
+//
+// Length decides the branch on purpose. Raw point coordinates may start with
+// any byte value, including 0x04 or 0x30, so no prefix/tag heuristic is used to
+// disqualify a valid raw point.
 func parsePublicKeyFromBytes(b []byte) (*ecdsa.PublicKey, error) {
-	if len(b) == 65 && b[0] == 0x04 {
+	switch {
+	case len(b) == 65 && b[0] == 0x04:
 		return sm2.ParseUncompressedPublicKey(b)
+	case len(b) == 64:
+		// Unprefixed X||Y: restore the SEC1 uncompressed marker.
+		pointBytes := make([]byte, 65)
+		pointBytes[0] = 0x04
+		copy(pointBytes[1:], b)
+		return sm2.ParseUncompressedPublicKey(pointBytes)
+	case len(b) == 33 && (b[0] == 0x02 || b[0] == 0x03):
+		x, y := elliptic.UnmarshalCompressed(sm2.P256(), b)
+		if x == nil {
+			return nil, errors.New("failed to parse sm2 public key: invalid compressed point")
+		}
+		return &ecdsa.PublicKey{Curve: sm2.P256(), X: x, Y: y}, nil
 	}
 	// try SM2-aware PKIX parse
 	pk, err := smx509.ParsePKIXPublicKey(b)
@@ -89,20 +107,31 @@ func parsePublicKeyFromBytes(b []byte) (*ecdsa.PublicKey, error) {
 	return nil, errors.New("failed to parse sm2 public key")
 }
 
+// parseRawPrivateKeyScalar builds an SM2 private key from a raw 32-byte
+// big-endian scalar, validating the range [1, n-1].
+func parseRawPrivateKeyScalar(b []byte) (*sm2.PrivateKey, error) {
+	d := new(big.Int).SetBytes(b)
+	curve := sm2.P256()
+	if d.Sign() <= 0 || d.Cmp(curve.Params().N) >= 0 {
+		return nil, errors.New("invalid sm2 private scalar: out of range [1, n-1]")
+	}
+	x, y := curve.ScalarBaseMult(b)
+	return &sm2.PrivateKey{PrivateKey: ecdsa.PrivateKey{
+		PublicKey: ecdsa.PublicKey{Curve: curve, X: x, Y: y},
+		D:         d,
+	}}, nil
+}
+
 // parsePrivateKeyFromBytes accepts canonical raw 32-byte private scalar
 // and PKCS#8/SEC1 DER private keys.
+//
+// Length is the only discriminator between a raw scalar and DER: a raw scalar
+// is exactly 32 bytes while every accepted DER encoding is longer, and the
+// scalar's most significant byte may legitimately be 0x30 (the ASN.1 SEQUENCE
+// tag). Using that byte to classify the input rejects ~1 of 256 generated keys.
 func parsePrivateKeyFromBytes(b []byte) (*sm2.PrivateKey, error) {
-	if len(b) == 32 && b[0] != 0x30 {
-		d := new(big.Int).SetBytes(b)
-		curve := sm2.P256()
-		if d.Sign() <= 0 || d.Cmp(curve.Params().N) >= 0 {
-			return nil, errors.New("invalid sm2 private scalar: out of range [1, n-1]")
-		}
-		x, y := curve.ScalarBaseMult(b)
-		return &sm2.PrivateKey{PrivateKey: ecdsa.PrivateKey{
-			PublicKey: ecdsa.PublicKey{Curve: curve, X: x, Y: y},
-			D:         d,
-		}}, nil
+	if len(b) == 32 {
+		return parseRawPrivateKeyScalar(b)
 	}
 	// try SM2-aware PKCS#8 parse
 	key, err := smx509.ParsePKCS8PrivateKey(b)

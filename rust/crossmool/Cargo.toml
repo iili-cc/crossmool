@@ -1,6 +1,6 @@
 [package]
 name = "crossmool"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2021"
 authors = ["crossmool authors <iilicc@outlook.com>"]
 description = "Rust utilities for SM2/SM3/SM4 compatible with 8-languages-implementation."

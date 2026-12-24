@@ -13,30 +13,78 @@ from crossmool.der import DerReader
 # SM2 signature/verification user ID (kept identical to Java BouncyCastle)
 USER_ID = b"1234567812345678"
 
+# Raw public key sizes in bytes: 64 (X||Y), 65 (0x04||X||Y), 33 (compressed point).
+RAW_PUBLIC_KEY_LENGTHS = (64, 65, 33)
+
+# Raw private scalar size in bytes.
+RAW_PRIVATE_KEY_LENGTH = 32
+
+# Raw r||s signature size in bytes. A DER-encoded SM2 signature is 8..72 bytes
+# and is therefore classified by this length as well (never by the tag byte).
+RAW_SIGNATURE_LENGTH = 64
+
+
+def _decompress_pub_hex(compressed_hex: str) -> str:
+    """Decompress a 33-byte 0x02/0x03||X point into uncompressed 0x04||X||Y hex."""
+    s = compressed_hex.strip().lower()
+    prefix = int(s[:2], 16)
+    if prefix not in (2, 3) or len(s) != 66:
+        raise ValueError('Unsupported compressed public key encoding')
+    curve_p = int(sm2.default_ecc_table['p'], 16)
+    curve_a = int(sm2.default_ecc_table['a'], 16)
+    curve_b = int(sm2.default_ecc_table['b'], 16)
+    x = int(s[2:], 16)
+    if x >= curve_p:
+        raise ValueError('Invalid compressed public key: X out of range')
+    rhs = (pow(x, 3, curve_p) + curve_a * x + curve_b) % curve_p
+    # The SM2 prime satisfies p % 4 == 3, so the square root has a closed form.
+    y = pow(rhs, (curve_p + 1) // 4, curve_p)
+    if pow(y, 2, curve_p) != rhs:
+        raise ValueError('Invalid compressed public key: X is not on the SM2 curve')
+    if (y & 1) != (prefix - 2):
+        y = curve_p - y
+    return '04%064x%064x' % (x, y)
+
+
 def _ensure_uncompressed_pubhex(hexstr: str) -> str:
-    """Ensure the public key is in uncompressed form (04 + X + Y, 66 bytes / 130 hex chars)."""
+    """Ensure the public key is in uncompressed form (04 + X + Y, 65 bytes / 130 hex chars).
+
+    Length decides the branch: raw coordinates may start with any byte value
+    (0x04 and 0x30 included), so no tag/prefix heuristic is applied.
+    """
     s = hexstr.strip().lower()
     if len(s) == 128:
         return '04' + s
     if len(s) == 130 and s.startswith('04'):
         return s
+    if len(s) == 66 and s[:2] in ('02', '03'):
+        return _decompress_pub_hex(s)
     raise ValueError('Unsupported public key hex length')
 
 def sm2_public_key_to_raw_hex(key_input) -> str:
     """
     Convert a public key to raw uncompressed form (04 + X + Y, 66 bytes / 130 hex chars).
-    Supports X.509 SPKI DER (HEX/Base64/bytes) and raw 64/128-char HEX.
+    Supports X.509 SPKI DER (HEX/Base64/bytes) and raw 65/64/33-byte forms
+    (0x04||X||Y, X||Y, compressed 0x02/0x03||X) in HEX/Base64/bytes.
     """
     if isinstance(key_input, bytes):
         b = key_input
     else:
         s = key_input.strip()
         if is_hex_string(s):
+            # Raw shapes are classified by length, never by the leading byte:
+            # a raw coordinate may legitimately start with 0x04 or 0x30.
+            if len(s) in (128, 66):
+                return _ensure_uncompressed_pubhex(s)
             b = hex_to_bytes(s)
         elif is_base64_string(s):
             b = base64_to_bytes(s)
         else:
             return _ensure_uncompressed_pubhex(s)
+
+    # Raw byte forms, again classified by length only.
+    if len(b) in RAW_PUBLIC_KEY_LENGTHS:
+        return _ensure_uncompressed_pubhex(bytes_to_hex(b))
 
     # X.509 SPKI DER format (starts with 0x30)
     if len(b) > 2 and b[0] == 0x30:
@@ -61,7 +109,7 @@ def sm2_public_key_to_raw_hex(key_input) -> str:
         except Exception as e:
             raise ValueError(f'Failed to parse X.509 public key: {e}')
 
-    # fallback: assume hex string
+    # fallback: treat the input as raw bytes
     return _ensure_uncompressed_pubhex(bytes_to_hex(b))
 
 def sm2_private_key_to_raw_hex(key_input) -> str:
@@ -74,16 +122,20 @@ def sm2_private_key_to_raw_hex(key_input) -> str:
     else:
         s = key_input.strip()
         if is_hex_string(s):
-            if s.startswith('30'):
-                b = hex_to_bytes(s)
-            else:
-                if len(s) == 64:
-                    return s.lower()
-                b = hex_to_bytes(s)
+            # A raw scalar is exactly 64 hex chars. It is classified by length,
+            # never by the leading byte: the scalar may start with 0x30, which is
+            # also the ASN.1 SEQUENCE tag.
+            if len(s) == 64:
+                return s.lower()
+            b = hex_to_bytes(s)
         elif is_base64_string(s):
             b = base64_to_bytes(s)
         else:
             raise ValueError('Unsupported private key format')
+
+    # A raw scalar is exactly 32 bytes; every accepted DER encoding is longer.
+    if len(b) == RAW_PRIVATE_KEY_LENGTH:
+        return bytes_to_hex(b)
 
     if len(b) > 2 and b[0] == 0x30:
         # parse PKCS#8 DER format
@@ -394,8 +446,12 @@ class SM2Util:
             else:
                 raise ValueError('Unsupported signature encoding')
 
-        # if DER (starts with 0x30) decode
-        if len(sig_bytes) > 0 and sig_bytes[0] == 0x30:
+        # A raw r||s signature is exactly 64 bytes; DER signatures are 8..72 bytes
+        # and may coincidentally start with the 0x30 SEQUENCE tag, so the length
+        # decides first and the tag byte is only consulted for non-64-byte input.
+        if len(sig_bytes) == RAW_SIGNATURE_LENGTH:
+            sig_raw = sig_bytes.hex()
+        elif len(sig_bytes) > 0 and sig_bytes[0] == 0x30:
             r_hex, s_hex = der_to_raw_rs(sig_bytes)
             sig_raw = (r_hex + s_hex)
         else:
