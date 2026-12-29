@@ -217,7 +217,7 @@ namespace Crossmool.Crypto.Tests
             Assert.Equal(legacy, SM4Util.EncryptGcmWithIV(key, Encoding.UTF8.GetBytes("字符串等价"), iv, Encoding.UTF8.GetBytes(string.Empty), false));
 
             var withEmptyText = SM4Util.EncryptGcmString(key, "字符串等价", string.Empty, false);
-            var withNullText = SM4Util.EncryptGcmString(key, "字符串等价", (string?)null, false);
+            var withNullText = SM4Util.EncryptGcmString(key, "字符串等价", null, false); // 1.9.0: 裸 null 唯一解析（= 无 AAD）
             // 随机 IV，两次输出必然不同；用各自抽出的 IV 复算，证明二者走的是同一条“无 AAD”路径
             Assert.Equal(withEmptyText,
                 SM4Util.EncryptGcmWithIV(key, Encoding.UTF8.GetBytes("字符串等价"), EncodingUtils.FromHex(withEmptyText)[..12]));
@@ -237,7 +237,7 @@ namespace Crossmool.Crypto.Tests
             Assert.Equal(plain, SM4Util.DecryptGcmFromHex(key, legacy, null));
             Assert.Equal(plain, SM4Util.DecryptGcmFromHex(key, legacy, Array.Empty<byte>()));
             Assert.Equal(plain, SM4Util.DecryptGcm(key, legacy, Array.Empty<byte>(), TextFormat.Hex));
-            Assert.Equal("legacy ct readable through aad overloads", SM4Util.DecryptGcmToString(key, legacy, (string?)null));
+            Assert.Equal("legacy ct readable through aad overloads", SM4Util.DecryptGcmToString(key, legacy, null)); // 1.9.0: 裸 null 不再 CS0121
             Assert.Equal("legacy ct readable through aad overloads", SM4Util.DecryptGcmToString(key, legacy, Array.Empty<byte>(), TextFormat.Hex));
         }
 
@@ -378,12 +378,12 @@ namespace Crossmool.Crypto.Tests
 
             // 无 AAD 字符串入口 vs 显式空 AAD 字符串入口
             var noAad = SM4Util.EncryptGcmString(key, "abc");
-            var nullAad = SM4Util.EncryptGcmString(key, "abc", (string?)null, false);
+            var nullAad = SM4Util.EncryptGcmString(key, "abc", null, false); // 1.9.0: 裸 null 唯一解析到 byte[]? 重载
 
             // 随机 IV 下密文不同，但解密侧完全等价（任一 aad 写法都能解回 "abc"）
             Assert.Equal("abc", SM4Util.DecryptGcmToString(key, noAad));
             Assert.Equal("abc", SM4Util.DecryptGcmToString(key, nullAad));
-            Assert.Equal("abc", SM4Util.DecryptGcmToString(key, noAad, (string?)null));
+            Assert.Equal("abc", SM4Util.DecryptGcmToString(key, noAad, null)); // 1.9.0: 裸 null 不再 CS0121
             Assert.Equal("abc", SM4Util.DecryptGcmToString(key, nullAad, Array.Empty<byte>()));
             Assert.Equal("abc", SM4Util.DecryptGcmToString(key, noAad, Array.Empty<byte>(), TextFormat.Hex));
 
@@ -394,27 +394,28 @@ namespace Crossmool.Crypto.Tests
         }
 
         /// <summary>
-        /// 重载二义核查（只验证与记录，不修改签名）。
-        ///
-        /// 用一份临时探针源码实测得到的结论（编译期诊断，非推测）：
+        /// 重载解析核查：1.8.0 的调用摩擦在 1.9.0 已闭环（实测编译期诊断，非推测）。
         /// <list type="bullet">
-        /// <item><description><c>EncryptGcm(key, plain, false, null)</c> → <b>CS1503</b>（参数 3 无法从 bool 转为 byte[]?）：
-        /// 这不是“二义”，而是<b>没有适用重载</b>——4 参只有 <c>(key, plain, aad, to_base64)</c> 一个候选，
-        /// 因此第三参给 <c>false</c>、第四参给 <c>null</c> 全部不匹配。正确写法是
-        /// <c>EncryptGcm(key, plain, null, false)</c>；「不传 aad」请直接用 3 参 <c>EncryptGcm(key, plain[, toBase64])</c>。</description></item>
-        /// <item><description><c>EncryptGcm(key, plain, null)</c> / <c>EncryptGcmString(key, "abc", null)</c> /
-        /// <c>EncryptGcmWithIV(key, plain, iv, null)</c> → <b>CS1503</b>（null 无法转为 bool）：
-        /// 同样不是二义；因为带 aad 的重载的 <c>toBase64</c> 没有默认值，参数个数对不上。
-        /// 这正是「无 aad 重载必须存在」的原因——用户不该靠省略 aad 来表达无 AAD。</description></item>
-        /// <item><description><c>DecryptGcmToString(key, ct, null)</c> → <b>CS0121 二义</b>：
-        /// 同时匹配 <c>(byte[], string, byte[]?)</c> 与 <c>(byte[], string, string?)</c> 两个引用类型候选，
-        /// 编译器无法择一。这是唯一确认的真实二义，调用方必须显式转型
-        /// （<c>(byte[]?)null</c> 或 <c>(string?)null</c>）。按任务要求不做签名变更，仅记录。</description></item>
+        /// <item><description><c>EncryptGcm(key, plain, false, null)</c> → 仍是 <b>CS1503</b>，且这是<b>正确的拒绝</b>：
+        /// 4 参只有 <c>(key, plain, aad, to_base64)</c> 一个候选，第三参给 <c>false</c> 永远不匹配。
+        /// 正确写法是 <c>EncryptGcm(key, plain, null, false)</c>；本条按设计不改。</description></item>
+        /// <item><description><c>EncryptGcm(key, plain, null)</c>、<c>EncryptGcmWithIV(key, plain, iv, null)</c>、
+        /// <c>EncryptGcmString(key, "abc", null)</c>：1.8.0 是 <b>CS1503</b>（带 aad 的重载 <c>toBase64</c> 无默认值，参数个数对不上）；
+        /// 1.9.0 给全部带 AAD 的加密重载末位 <c>toBase64</c> 补默认值 <c>false</c> 后<b>编译通过</b>，
+        /// 唯一解析到 aad 形参为 <c>byte[]?</c> 的重载，语义 = 无 AAD。</description></item>
+        /// <item><description><c>DecryptGcmToString(key, ct, null)</c>：1.8.0 是 <b>CS0121 二义</b>（同时匹配
+        /// <c>(byte[], string, byte[]?)</c> 与 <c>(byte[], string, string?)</c> 两个引用类型候选，编译器无法择一）；
+        /// 1.9.0 把 UTF-8 AAD 重载的形参改为 <c>in string?</c>——<c>in</c> 形参不接收字面量，
+        /// 于是裸 <c>null</c> 只匹配 <c>byte[]?</c> 重载（= 无 AAD），<b>唯一解析</b>；
+        /// 既有 <c>"aad"</c>、<c>string</c> 变量、字符串表达式、<c>(string?)null</c> 调用全部照旧可用（按值传入，不必写 <c>in</c>）。
+        /// 之所以不用「新增 <c>ReadOnlySpan&lt;char&gt;</c> 重载」，是因为实测 <c>null</c> 经 <c>string</c> 的隐式转换仍可到达
+        /// span 形参，二义照旧；<c>[OverloadResolutionPriority]</c> 在 C# 12 下直接 CS9202 编译失败，
+        /// 会连累只用 net8.0 默认语言版本的调用方。<c>in</c> 方案不依赖语言版本、不改调用点、不改编码语义。</description></item>
         /// <item><description><c>DecryptGcm(key, ct, null)</c> / <c>DecryptGcmFromHex(key, ct, null)</c> /
         /// <c>DecryptGcm(key, ct, null, TextFormat.Hex)</c> → 编译通过，解析到 aad 形参为 <c>byte[]?</c> 的重载
         /// （<see cref="TextFormat"/> 是值类型，<c>null</c> 不能匹配，故不构成二义）。</description></item>
         /// </list>
-        /// 本测试把上述结论中可执行的部分固化下来。
+        /// 本测试把上述结论中可执行的部分固化下来：裸 <c>null</c> 调用能编译，就是编译期证据本身。
         /// </summary>
         [Fact]
         public void OverloadResolution_NoAadForms_Verified()
@@ -437,20 +438,66 @@ namespace Crossmool.Crypto.Tests
             Assert.Equal(viaAad, SM4Util.EncryptGcmWithIV(key, plain, EncodingUtils.FromHex(viaAad)[..12], (byte[]?)null, false));
             Assert.Equal(plain, SM4Util.DecryptGcm(key, viaAad));
 
-            // 3) 唯一真实二义的重载对：两个引用类型 3 参 DecryptGcmToString 候选
-            var thirdParamTypes = typeof(SM4Util).GetMethods()
-                .Where(m => m.Name == nameof(SM4Util.DecryptGcmToString) && m.GetParameters().Length == 3)
-                .Select(m => m.GetParameters()[2].ParameterType)
-                .ToList();
-            Assert.Contains(typeof(byte[]), thirdParamTypes);
-            Assert.Contains(typeof(string), thirdParamTypes);
-            Assert.Contains(typeof(TextFormat), thirdParamTypes);
-            Assert.Equal(2, thirdParamTypes.Count(t => !t.IsValueType)); // 两个引用候选 → 裸 null 二义（CS0121）
+            // 3) 1.9.0 摩擦闭环：下面这些行在 1.8.0 全部编译不过，能编译即为证据
+            //    a. 带 AAD 的重载补上默认 toBase64 后，裸 null 唯一解析（1.8.0 CS1503）
+            var fromNullAad = SM4Util.EncryptGcm(key, plain, null);
+            var fromNullAadIv = SM4Util.EncryptGcmWithIV(key, plain, iv, null);
+            var fromNullAadText = SM4Util.EncryptGcmString(key, "resolve", null);
+            //    b. 只想给 AAD，不再被迫写 toBase64
+            var fromAadOnly = SM4Util.EncryptGcm(key, plain, Encoding.UTF8.GetBytes("k1"));
+            var fromTextAadOnly = SM4Util.EncryptGcmString(key, "resolve", "k1");
+            //    c. 裸 null 的 DecryptGcmToString（1.8.0 CS0121）
+            Assert.Equal("resolve", SM4Util.DecryptGcmToString(key, SM4Util.EncryptGcmString(key, "resolve"), null));
+            Assert.Equal("resolve", SM4Util.DecryptGcmToString(key, fromNullAadText, null));
+            Assert.Equal("resolve", SM4Util.DecryptGcmToString(key, fromTextAadOnly, "k1"));
+            Assert.Throws<CryptographicException>(() => SM4Util.DecryptGcmToString(key, fromTextAadOnly, "wrong-aad"));
+            Assert.Equal(plain, SM4Util.DecryptGcm(key, fromNullAad, null));
+            Assert.Equal(plain, SM4Util.DecryptGcm(key, fromAadOnly, Encoding.UTF8.GetBytes("k1")));
+            Assert.Equal(plain, SM4Util.DecryptGcm(key, fromNullAadIv, null));
+            // 裸 null AAD 与「显式 byte[]? null」逐字节等价（同一 IV 才能比密文）
+            Assert.Equal(
+                SM4Util.EncryptGcmWithIV(key, plain, iv, (byte[]?)null, false),
+                SM4Util.EncryptGcmWithIV(key, plain, iv, null));
 
-            // 4) 显式转型后两个候选都可用且解密结果一致
+            // 4) 3 参 DecryptGcmToString 候选：裸 null 的唯一目标是 (byte[], string, byte[]?)，
+            //    UTF-8 文本重载靠 in 修饰退出字面量匹配（不是靠改名或砍能力）
+            var thirdParams = typeof(SM4Util).GetMethods()
+                .Where(m => m.Name == nameof(SM4Util.DecryptGcmToString) && m.GetParameters().Length == 3)
+                .Select(m => m.GetParameters()[2])
+                .ToList();
+            Assert.Contains(thirdParams, p => p.ParameterType == typeof(byte[]));
+            Assert.Contains(thirdParams, p => p.ParameterType == typeof(TextFormat));
+            var textAadParam = Assert.Single(thirdParams.Where(p => p.ParameterType == typeof(string).MakeByRefType()));
+            Assert.True(textAadParam.IsIn, "UTF-8 AAD 形参应为 in string?，否则裸 null 仍会 CS0121");
+            Assert.DoesNotContain(thirdParams, p => p.ParameterType == typeof(string)); // 按值 string 候选已不存在
+
+            // 5) 两个候选的显式转型写法仍可用且解密结果一致
             var textCt = SM4Util.EncryptGcmString(key, "resolve", false);
             Assert.Equal("resolve", SM4Util.DecryptGcmToString(key, textCt, (byte[]?)null));
-            Assert.Equal("resolve", SM4Util.DecryptGcmToString(key, textCt, (string?)null));
+            var textNullAad = (string?)null;
+            Assert.Equal("resolve", SM4Util.DecryptGcmToString(key, textCt, textNullAad));
+
+            // 6) 带 AAD 的加密重载末位 toBase64 必须有默认值 false（否则三参裸 null 写法回到 CS1503）
+            Assert.False((bool)DefaultOfLastBool(nameof(SM4Util.EncryptGcm), 4, typeof(byte[]))!);
+            Assert.False((bool)DefaultOfLastBool(nameof(SM4Util.EncryptGcmWithIV), 5, typeof(byte[]))!);
+            Assert.False((bool)DefaultOfLastBool(nameof(SM4Util.EncryptGcmString), 4, typeof(byte[]))!);
+            Assert.False((bool)DefaultOfLastBool(nameof(SM4Util.EncryptGcmString), 4, typeof(string).MakeByRefType())!);
+        }
+
+        /// <summary>
+        /// 取「名字 + 形参个数 + AAD 形参类型」唯一定位的重载的末位 <c>bool</c> 形参默认值，
+        /// 并断言默认值存在；找不到或多于一个都让测试失败。
+        /// </summary>
+        private static object? DefaultOfLastBool(string methodName, int arity, Type aadType)
+        {
+            var parameters = typeof(SM4Util).GetMethods()
+                .Where(m => m.Name == methodName && m.GetParameters().Length == arity)
+                .Select(m => m.GetParameters())
+                .Where(ps => ps[^1].ParameterType == typeof(bool) && ps[^2].ParameterType == aadType)
+                .Single();
+            var last = parameters[^1];
+            Assert.True(last.HasDefaultValue, $"{methodName}/{arity} 的末位 toBase64 缺少默认值");
+            return last.DefaultValue;
         }
 
         private static byte[] FromHex(string hex) => EncodingUtils.FromHex(hex);

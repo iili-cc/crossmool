@@ -1,0 +1,16 @@
+# crossmool 1.5.0 Rust interop probe.
+#
+# Standalone crate so the probe never pollutes the library's own test count.
+# JSON is hand-rolled (no serde / third-party dependency).
+[package]
+name = "probe_rust"
+version = "1.5.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "probe"
+path = "src/main.rs"
+
+[dependencies]
+crossmool = { path = "../../../rust/crossmool" }

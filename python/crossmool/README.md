@@ -10,6 +10,16 @@ Cross-language SM2/SM3/SM4 cryptographic utilities. The Python implementation is
 - Hex and Base64 encodings supported throughout.
 - Guaranteed cross-language interop (simplified Chinese, traditional Chinese and English Unicode input).
 
+> **1.9.1（当前）**：无 API、无行为变化；只是 `__version__` / `pyproject.toml` 推进到 `1.9.1`。1.9.0 的关键字专用 `iv` 与 `b''` 报错语义原样保留。
+
+## 1.9.0 变更（`encrypt_gcm_string` 增加关键字专用 `iv`）
+
+1.9.0 不改任何既有函数名、参数顺序与线格式，只给字符串入口补了一个**关键字专用**参数，并把 AAD 的取用口径写死：
+
+1. **`encrypt_gcm_string(key, plain_text, aad=b'', to_base64=False, *, iv=None)`**：`iv` 在 `*` 之后，只能按关键字传，默认 `None` = 随机 12 字节 IV。以前"字符串明文 + 固定 IV"必须先自己 `encode()` 再调 `encrypt_gcm`，现在一行写完，跨语言复现向量不用再绕。既有的按位置调用 `encrypt_gcm_string(key, text, aad, to_base64)` **语义与输出不变**，不需要改一行。
+2. **`aad` 省略即无 AAD**：默认值仍是 `b''`，`aad=None` 等价；只有「上下文不随密文一起传输、但接收方能用同样规则确定性重算、且需要防重放/绑定」时才带 AAD。决策规则见 `userdoc/public_function_specification.md` §2.5，8 语言逐入口调用样例见 `userdoc/sm4-gcm-call-samples.md`。
+3. 本轮实测用例数：**155 项**（`pytest -q`）。
+
 ## 1.8.0 参数顺序变更（Breaking）
 
 1.8.0 把 8 种语言的全部公开函数统一成同一套参数顺序：**密钥最前，数据其次，IV / 签名 / AAD 居中，编码开关垫底**。函数名、返回类型、异常类型与线格式一律不变。
@@ -32,12 +42,12 @@ Cross-language SM2/SM3/SM4 cryptographic utilities. The Python implementation is
 > Python 完全能跑，只会静默产出错误结果（或者把 key 当明文解）。必须逐个核对调用点，
 > 关键字参数（`aad=`、`iv=`、`to_base64=`）形式的调用不受影响。
 >
-> 跨语言完整迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见 [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md)。
+> 跨语言完整迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见 [userdoc/1.9.0-canonical-api.md](../../userdoc/1.9.0-canonical-api.md)。
 
 ## Installation
 
 ```bash
-pip install crossmool==1.8.0
+pip install crossmool==1.9.1
 ```
 
 Requires Python 3.8+.
@@ -107,9 +117,17 @@ cipher = SM4Util.encrypt_gcm_string(key, 'hello 国密', aad=aad)   # Hex by def
 plain = SM4Util.decrypt_gcm_to_string(key, cipher, aad=aad)      # raises ValueError if aad differs
 ```
 
-Canonical order: `(key, plaintext, iv=None, aad=b'', to_base64=False)`. `aad=None`
-equals empty AAD; passing a `str` raises `TypeError` (encode it yourself). Full
-contract: `userdoc/public_function_specification.md` §2.5.
+Canonical order: `encrypt_gcm(key, plaintext, iv=None, aad=b'', to_base64=False)`; the string
+entry is `encrypt_gcm_string(key, plain_text, aad=b'', to_base64=False, *, iv=None)` — since
+1.9.0 its `iv` is keyword-only, so the positional calls of 1.8.0 keep their meaning. `aad=None`
+equals empty AAD; passing a `str` raises `TypeError` (encode it yourself).
+
+**AAD off by default.** Reach for AAD only when the context does *not* travel with the
+ciphertext, can be recomputed deterministically by the receiver, and needs replay protection
+or binding to the ciphertext (a header `orderId`, a protocol version). When in doubt, omit
+`aad` — an empty AAD is byte-identical to no AAD. Full contract:
+`userdoc/public_function_specification.md` §2.5; per-entry call samples for all eight
+languages: `userdoc/sm4-gcm-call-samples.md`.
 
 **不关心 AAD 就不传**：10 个 GCM 入口的 `aad` 默认值都是 `b''`，直接省略即可，
 `aad=None` 也一样。省略 / `None` / `b''` 三种写法在固定 IV 下**输出逐字节相同**，
@@ -254,6 +272,17 @@ pytest -q
 
 ## 变更记录
 
+### 1.9.1
+
+- 打包/门禁补丁：`__version__` 与 `pyproject.toml` 推进到 `1.9.1`；公开函数、参数顺序、异常类型与线格式一律不变。
+- `testcase/` 改为「只收能重跑门禁的最小集」，版本/漂移/互通矩阵三道门禁首次进入源码管理。
+- 1.9.0 的 `iv` 语义不变：`iv=None` → 随机 12 字节；显式 `b''` 仍抛 `ValueError`（不静默降级为随机）。
+
+### 1.9.0
+
+- `encrypt_gcm_string()` 新增**关键字专用** `iv`（`*, iv=None`，默认随机 12 字节 IV）；既有按位置调用语义与输出不变。
+- 其余公开函数名、参数顺序、异常类型与线格式不变；本轮实测 155 项用例全绿。
+
 ### 1.8.0（破坏性：仅参数顺序）
 
 - 全语言统一参数顺序：密钥在前、数据在后、IV / 签名 / AAD 居中、编码开关垫底。
@@ -264,7 +293,7 @@ pytest -q
   docstring 里的 `Deprecated since 1.6.0` 标注、以及全部线格式；1.7.x 与 1.8.0 的密文与
   签名逐字节一致。
 - 迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，
-  规范原文见 [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md)。
+  规范原文见 [userdoc/1.9.0-canonical-api.md](../../userdoc/1.9.0-canonical-api.md)。
 
 ### 1.6.0
 

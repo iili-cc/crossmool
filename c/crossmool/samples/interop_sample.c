@@ -67,15 +67,15 @@ int main(void)
                                  NULL, &decrypted);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
-        free(ciphertext_hex);
+        crossmool_free(ciphertext_hex);
         goto cleanup_keypair;
     }
 
     printf("  Decrypted ::: %s\n", decrypted);
     printf("  Match    ::: %s\n\n",
            strcmp(message, decrypted) == 0 ? "true" : "false");
-    free(decrypted);
-    free(ciphertext_hex);
+    crossmool_free(decrypted);
+    crossmool_free(ciphertext_hex);
 
     /* ==================== 4. SM2 签名 → 其他语言可验签 ==================== */
     printf(">>> 4. SM2 签名（其他语言可验签）\n");
@@ -98,7 +98,7 @@ int main(void)
                                               signature_hex);
     printf("  Self-Verify       ::: %s\n\n",
            verify_result == 1 ? "PASS" : "FAIL");
-    free(signature_hex);
+    crossmool_free(signature_hex);
 
     /* ==================== 5. SM3 摘要 ==================== */
     printf(">>> 5. SM3 摘要\n");
@@ -127,7 +127,7 @@ int main(void)
                                   &hmac_hex);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
-        free(sm3_digest);
+        crossmool_free(sm3_digest);
         goto cleanup_keypair;
     }
 
@@ -142,8 +142,8 @@ int main(void)
     ret = crossmool_sm4_generate_key_hex(&sm4_key_hex);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
-        free(sm3_digest);
-        free(hmac_hex);
+        crossmool_free(sm3_digest);
+        crossmool_free(hmac_hex);
         goto cleanup_keypair;
     }
 
@@ -156,9 +156,9 @@ int main(void)
                                              &sm4_ciphertext);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
-        free(sm3_digest);
-        free(hmac_hex);
-        free(sm4_key_hex);
+        crossmool_free(sm3_digest);
+        crossmool_free(hmac_hex);
+        crossmool_free(sm4_key_hex);
         goto cleanup_keypair;
     }
 
@@ -168,10 +168,10 @@ int main(void)
     printf("  → 将密钥和 Hex 密文复制到其他语言版本的 SM4 解密接口即可\n\n");
 
     /* 清理 */
-    free(sm3_digest);
-    free(hmac_hex);
-    free(sm4_key_hex);
-    free(sm4_ciphertext);
+    crossmool_free(sm3_digest);
+    crossmool_free(hmac_hex);
+    crossmool_free(sm4_key_hex);
+    crossmool_free(sm4_ciphertext);
 
 cleanup_keypair:
     crossmool_sm2_keypair_free(keypair);

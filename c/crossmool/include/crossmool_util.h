@@ -28,7 +28,7 @@ CROSSMOOL_API int crossmool_is_base64_string(const char* str);
  * @param data_len 数据长度
  * @param hex_str 输出参数，存储 HEX 编码字符串
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 hex_str 内存
+ * @note hex_str 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_hex_encode(const unsigned char* data, size_t data_len, char** hex_str);
 
@@ -38,7 +38,7 @@ CROSSMOOL_API int crossmool_hex_encode(const unsigned char* data, size_t data_le
  * @param data 输出参数，存储解码后的数据
  * @param data_len 输出参数，存储数据长度
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 data 内存
+ * @note data 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_hex_decode(const char* hex_str, unsigned char** data, size_t* data_len);
 
@@ -48,7 +48,7 @@ CROSSMOOL_API int crossmool_hex_decode(const char* hex_str, unsigned char** data
  * @param data_len 数据长度
  * @param base64_str 输出参数，存储 Base64 编码字符串
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 base64_str 内存
+ * @note base64_str 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_base64_encode(const unsigned char* data, size_t data_len, char** base64_str);
 
@@ -58,7 +58,7 @@ CROSSMOOL_API int crossmool_base64_encode(const unsigned char* data, size_t data
  * @param data 输出参数，存储解码后的数据
  * @param data_len 输出参数，存储数据长度
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 data 内存
+ * @note data 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_base64_decode(const char* base64_str, unsigned char** data, size_t* data_len);
 
@@ -69,7 +69,7 @@ CROSSMOOL_API int crossmool_base64_decode(const char* base64_str, unsigned char*
  * @param data 输出参数，存储字节数组
  * @param data_len 输出参数，存储字节长度
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 data 内存
+ * @note data 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_string_to_bytes(
     const char* str,
@@ -85,7 +85,7 @@ CROSSMOOL_API int crossmool_string_to_bytes(
  * @param charset 字符集
  * @param str 输出参数，存储字符串
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 str 内存
+ * @note str 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_bytes_to_string(
     const unsigned char* data,

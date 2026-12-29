@@ -105,7 +105,7 @@ CROSSMOOL_API void crossmool_sm2_keypair_cleanup(crossmool_sm2_keypair_t* keypai
  * @param charset  Character set (can be NULL for UTF-8)
  * @param ciphertext_hex Output HEX format ciphertext
  * @return 0 on success, negative error code on failure
- * @note Caller must call free() to release ciphertext_hex
+ * @note 出参 ciphertext_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_encrypt(
     const char* public_key,
@@ -122,7 +122,7 @@ CROSSMOOL_API int crossmool_sm2_encrypt(
  * @param charset Character set (can be NULL)
  * @param plaintext_str Output plaintext string
  * @return 0 on success, negative error code on failure
- * @note Caller must call free() to release plaintext_str
+ * @note 出参 plaintext_str 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_decrypt(
     const char* private_key,
@@ -140,6 +140,7 @@ CROSSMOOL_API int crossmool_sm2_decrypt(
  * @param ciphertext Output ciphertext
  * @param ciphertext_len Output ciphertext length
  * @return 0 on success, negative error code on failure
+ * @note 出参 ciphertext 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_encrypt_bytes(
     const char* public_key,
@@ -151,6 +152,7 @@ CROSSMOOL_API int crossmool_sm2_encrypt_bytes(
 
 /**
  * SM2 encryption (returns HEX string, byte array input)
+ * @note 出参 ciphertext_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_encrypt_to_hex(
     const char* public_key,
@@ -162,6 +164,7 @@ CROSSMOOL_API int crossmool_sm2_encrypt_to_hex(
 
 /**
  * SM2 encryption (returns Base64 string, byte array input)
+ * @note 出参 ciphertext_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_encrypt_to_base64(
     const char* public_key,
@@ -173,6 +176,7 @@ CROSSMOOL_API int crossmool_sm2_encrypt_to_base64(
 
 /**
  * SM2 decryption (returns byte array)
+ * @note 出参 plaintext 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_decrypt_bytes(
     const char* private_key,
@@ -183,6 +187,7 @@ CROSSMOOL_API int crossmool_sm2_decrypt_bytes(
 
 /**
  * SM2 decryption and convert to string
+ * @note 出参 plaintext_str 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_decrypt_to_string(
     const char* private_key,
@@ -203,7 +208,7 @@ CROSSMOOL_API int crossmool_sm2_decrypt_to_string(
  * @param charset Character set (can be NULL)
  * @param signature_hex Output HEX format signature
  * @return 0 on success, negative error code on failure
- * @note Caller must call free() to release signature_hex
+ * @note 出参 signature_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_sign(
     const char* private_key,
@@ -267,6 +272,7 @@ CROSSMOOL_API int crossmool_sm2_verify_ex(
 
 /**
  * SM2 signing (byte array input, returns byte array)
+ * @note 出参 signature 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_sign_bytes(
     const char* private_key,
@@ -278,6 +284,7 @@ CROSSMOOL_API int crossmool_sm2_sign_bytes(
 
 /**
  * SM2 signing (byte array input, returns HEX string)
+ * @note 出参 signature_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_sign_to_hex(
     const char* private_key,
@@ -289,6 +296,7 @@ CROSSMOOL_API int crossmool_sm2_sign_to_hex(
 
 /**
  * SM2 signing (byte array input, returns Base64 string)
+ * @note 出参 signature_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_sign_to_base64(
     const char* private_key,
@@ -341,6 +349,7 @@ CROSSMOOL_API int crossmool_sm2_encrypt_sign(
  * @param charset Character set (can be NULL)
  * @param plaintext Output plaintext string
  * @return 0 on success, negative error code on failure
+ * @note 出参 plaintext 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_verify_decrypt(
     const char* sign_public_key,
@@ -354,6 +363,11 @@ CROSSMOOL_API int crossmool_sm2_verify_decrypt(
 /**
  * Encrypt and sign (byte array input, supports HEX or Base64 output)
  * @param to_base64 0=HEX, 1=Base64
+ * @note 本入口写入调用方自带的结构体，只分配 ciphertext / signature 两个成员；
+ *       释放时对这两个成员分别调用 crossmool_free()。
+ *       不要对栈上的结构体调用 crossmool_sm2_cipher_sig_pair_free()——它连结构体
+ *       本身一起 free，传栈地址会破坏堆。出参由库内分配，必须用 crossmool_free()
+ *       释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下同样会破坏堆。
  */
 CROSSMOOL_API int crossmool_sm2_encrypt_sign_ex(
     const char* enc_public_key,
@@ -367,6 +381,12 @@ CROSSMOOL_API int crossmool_sm2_encrypt_sign_ex(
 
 /**
  * Free ciphertext-signature pair memory (pointer version)
+ *
+ * ⚠️ 该函数先释放 6 个成员，再 free(pair) 释放结构体本身：
+ * 只接受 crossmool_sm2_encrypt_sign() 这类由库分配的堆结构体指针；
+ * 对栈上的 crossmool_sm2_cipher_sig_pair_t 调用会 free 掉栈地址（堆破坏）。
+ * 栈结构体（如 crossmool_sm2_encrypt_sign_ex() 的用法）请对成员
+ * ciphertext / signature 分别调用 crossmool_free()。
  */
 CROSSMOOL_API void crossmool_sm2_cipher_sig_pair_free(crossmool_sm2_cipher_sig_pair_t* pair);
 
@@ -377,8 +397,9 @@ CROSSMOOL_API void crossmool_sm2_cipher_sig_pair_free(crossmool_sm2_cipher_sig_p
 /**
  * Export public key as PEM string (X.509 SubjectPublicKeyInfo).
  * @param public_key_hex  public key in hex format (04+X+Y, 130 chars)
- * @param pem_out         output PEM string (caller must free())
+ * @param pem_out         output PEM string (caller must call crossmool_free())
  * @return 0 on success, negative on error
+ * @note 出参 pem_out 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_export_public_key_pem(const char* public_key_hex, char** pem_out);
 
@@ -386,24 +407,27 @@ CROSSMOOL_API int crossmool_sm2_export_public_key_pem(const char* public_key_hex
  * Export private key as PEM string (PKCS#8 PrivateKeyInfo).
  * @param private_key_hex private key in hex format (64 chars)
  * @param public_key_hex  public key in hex format (to embed in PKCS#8)
- * @param pem_out         output PEM string (caller must free())
+ * @param pem_out         output PEM string (caller must call crossmool_free())
  * @return 0 on success, negative on error
+ * @note 出参 pem_out 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_export_private_key_pem(const char* private_key_hex, const char* public_key_hex, char** pem_out);
 
 /**
  * Import public key from PEM string, returning hex key (04+X+Y, 130 chars).
  * @param pem        PEM string (X.509 SubjectPublicKeyInfo)
- * @param hex_out    output hex public key (caller must free())
+ * @param hex_out    output hex public key (caller must call crossmool_free())
  * @return 0 on success, negative on error
+ * @note 出参 hex_out 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_import_public_key_pem(const char* pem, char** hex_out);
 
 /**
  * Import private key from PEM string, returning hex key (64 chars).
  * @param pem        PEM string (PKCS#8 PrivateKeyInfo)
- * @param hex_out    output hex private key (caller must free())
+ * @param hex_out    output hex private key (caller must call crossmool_free())
  * @return 0 on success, negative on error
+ * @note 出参 hex_out 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_import_private_key_pem(const char* pem, char** hex_out);
 

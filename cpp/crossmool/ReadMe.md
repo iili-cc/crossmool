@@ -11,6 +11,39 @@ produced by one language can be consumed by another.
 - SM4: GCM with a 96-bit IV and a 128-bit tag, wire format `Hex(IV||CT||Tag)`.
 - SM3/HMAC-SM3: 32-byte digest.
 
+> **1.9.1 (current)**: no API change. C++ is byte-identical to 1.9.0 — the only edits live in `CROSSMOOL_CPP_VERSION` (`"1.9.1"`) and the test that pins it. Relink only if you were already relinking for 1.9.0.
+
+## 1.9.0 changes（header-only: brace disambiguation + version macro）
+
+1.9.0 keeps every public type, function name, argument order, exception type and wire
+format from 1.8.0: `SM4Util.cpp` is untouched, nothing existing was removed, and every new
+declaration lives in the headers.
+
+1. **Braces in the `aad` position are now legal.** `SM4Util.h` includes
+   `<initializer_list>` and adds an inline forwarding overload
+   `encryptGcmWithAad(key, input, iv, std::initializer_list<unsigned char> aad)`:
+   `encryptGcmWithAad(k, d, iv, {})` is an empty AAD, and
+   `encryptGcmWithAad(k, d, iv, {0x61, 0x62})` is exactly those two AAD bytes, and the
+   overload takes the same trailing `bool toBase64 = false` as the `std::vector` version, so
+   `encryptGcmWithAad(k, d, iv, {0x61}, true)` gives Base64 too.
+2. **Braces in the `bool toBase64` position still fail — now with a clear error.**
+   `encryptGcm(k, d, {})`, `encryptGcmWithIv(k, d, iv, {})` and
+   `encryptGcmWithAad(k, d, iv, aad, {})` now bind to a `= delete` overload, so MSVC reports
+   **C2280** (attempting to reference a deleted function) instead of silently treating `{}`
+   as `false`. For Hex output just omit the argument; for Base64 write `true` / `false`
+   explicitly.
+3. **`include/crossmool_config.h` gained `CROSSMOOL_CPP_VERSION`**: the string `"1.9.0"`
+   plus `CROSSMOOL_CPP_VERSION_MAJOR` / `_MINOR` / `_PATCH`, so a consumer can print the
+   version without linking a symbol.
+4. **Ship header, `.lib` and DLL from the same 1.9.0 build.** `SM4Util` is
+   `__declspec(dllexport)`, so the new forwarding overload also appears in the export /
+   import library: a mismatched 1.8.0 `.lib` can surface **LNK2019** for
+   `encryptGcmWithAad(..., std::initializer_list<unsigned char>, bool)`. Code that never
+   writes the brace form keeps linking against the old DLL unchanged.
+5. SM4-GCM keeps **AAD off by default** — see the AAD section below; per-entry call samples
+   for all eight languages: `userdoc/sm4-gcm-call-samples.md`.
+6. Measured test count for this release: **225** (`ctest -C Release`).
+
 ## 1.8.0 参数顺序变更
 
 1.8.0 把 8 种语言的全部公开函数统一成同一套参数顺序：**密钥最前，数据其次，IV / 签名 / AAD 居中，编码开关垫底**。函数名、返回类型、异常类型与线格式一律不变。
@@ -32,7 +65,7 @@ produced by one language can be consumed by another.
 
 > ⚠️ **同类型相邻参数换序，编译器不会报错**：`const std::string&, const std::string&` 这类重载换序后照样编译通过（甚至挑到另一个重载），必须逐个核对调用点，不要依赖编译报错。
 >
-> 跨语言完整迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见 [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md)。
+> 跨语言完整迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见 [userdoc/1.9.0-canonical-api.md](../../userdoc/1.9.0-canonical-api.md)。
 
 ## Install and consume (downstream project)
 
@@ -144,7 +177,16 @@ std::string opened  = crossmool::SM4Util::decryptGcmToStringWithAad(key, sealed_
 ```
 
 > 未启用 GmSSL 的构建（`USE_GMSSL` 未定义）下，带 AAD 的入口同样抛 `std::runtime_error`，
-> 不会退化成假实现。完整契约见 `userdoc/public_function_specification.md` §2.5。
+> 不会退化成假实现。
+
+**AAD 默认不用。** 只有「上下文不随密文一起传输、但接收方能用同样规则确定性重算、且需要防止
+重放或把该上下文绑到密文」时才带 AAD（典型：报文头里的 `orderId`、协议版本号）；拿不准就直接
+用不带 `aad` 的重载，空 AAD 与不带 AAD 的输出逐字节相同。1.9.0 起花括号写法也可用：
+`encryptGcmWithAad(key, msg, iv, {})` 是空 AAD、`{0x61, 0x62}` 是两字节 AAD，要 Base64 再加
+一个 `true`（`encryptGcmWithAad(key, msg, iv, {0x61, 0x62}, true)`）；但花括号**不能**
+落在 `bool toBase64` 位上（`encryptGcm(k, input, {})` 会编译报 C2280），要 Base64 请显式写
+`true`。决策规则见 `userdoc/public_function_specification.md` §2.5，8 语言逐入口调用样例见
+`userdoc/sm4-gcm-call-samples.md`。
 
 ### SM4-CBC / SM4-ECB（⚠️ DEPRECATED，仅用于兼容老系统）
 
@@ -290,7 +332,7 @@ crossmoolcpp_copy_runtime(myapp)
    are unchanged.** The CBC/ECB deprecation added in 1.6.0 still applies; 1.8.0 only aligns
    their argument order.
 3. Full migration table: [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md);
-   canonical spec: [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md).
+   canonical spec: [userdoc/1.9.0-canonical-api.md](../../userdoc/1.9.0-canonical-api.md).
 
 ## 1.6.0 changes
 

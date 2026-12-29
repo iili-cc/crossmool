@@ -89,7 +89,7 @@ int main(void)
     printf("  WhetherVerifyDecryptEqualsOriginalContent ::: %s\n\n",
            strcmp(original_content, verify_decrypt) == 0 ? "true" : "false");
 
-    free(verify_decrypt);
+    crossmool_free(verify_decrypt);
 
     /* ==================== 3. 仅加密/解密 ==================== */
     printf(">>> 3. 公钥加密 → 私钥解密\n");
@@ -109,7 +109,7 @@ int main(void)
                                  NULL, &decrypted);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
-        free(ciphertext);
+        crossmool_free(ciphertext);
         goto cleanup_pair;
     }
 
@@ -117,8 +117,8 @@ int main(void)
     printf("  WhetherDecryptEqualsOriginalContent ::: %s\n\n",
            strcmp(original_content, decrypted) == 0 ? "true" : "false");
 
-    free(ciphertext);
-    free(decrypted);
+    crossmool_free(ciphertext);
+    crossmool_free(decrypted);
 
     /* ==================== 4. 签名/验签 ==================== */
     printf(">>> 4. 私钥签名 → 公钥验签\n");
@@ -139,7 +139,7 @@ int main(void)
     printf("  WhetherVerifyEqualsOriginalContent ::: %s\n\n",
            verify_result == 1 ? "true" : "false");
 
-    free(signature_hex);
+    crossmool_free(signature_hex);
 
     printf("=== SM2 Sample 完成 ===\n");
 

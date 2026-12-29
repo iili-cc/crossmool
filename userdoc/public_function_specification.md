@@ -3,7 +3,7 @@
 > 本文档为 Crossmool 跨语言国密工具集（SM2 / SM3 / SM4）的公有函数接口规范。
 > 涵盖 8 种编程语言实现：C、C++、C#、Java、Python、Go、Rust、JavaScript。
 >
-> **版本**: v1.0 | **文档日期**: 2026-06-29
+> **版本**: v1.0 | **文档日期**: 2026-06-29 | **对应产品版本**: **1.9.1（现行；1.9.1 相对 1.9.0 无 API 变化）**
 >
 > ⚠️ **1.5.0 增量说明（2026-12-24）**：下列 1.5.0 新增/变更的签名已并入正文各语言小节（本轮 1.8.0 回填时逐条对齐源码），规范原文仍见 [`contract-1.5.0.md`](contract-1.5.0.md)、[`1.5.0-release-notes.md`](1.5.0-release-notes.md)：
 >
@@ -33,6 +33,19 @@
 > 本文档各语言的签名列**已按 1.8.0 官方包参数序回填**，可直接照抄。**1.7.x 及更早（数据在前、密钥在后）的参数序见 [`1.8.0-release-notes.md`](1.8.0-release-notes.md) 第 3 节迁移对照表。**
 >
 > ⚠️ **升级必读**：把相邻的同类型参数互换位置（如 `encrypt(String content, String publicKey)` → `encrypt(String publicKey, String content)`）**编译器/类型检查不会报错**——两处都是 `String`（或都是 `byte[]`/`&[u8]`/指针），代码照样编译通过，只会在运行时抛密钥解析异常、验签失败或解出乱码。因此升级 1.8.0 时**必须逐处人工审计所有调用点**，不能依赖编译期检查发现漏改。
+>
+> 🟢 **1.9.0 增量说明（必读）**：本文各语言的签名列已**逐条对齐 1.9.0 源码**（校验方式：`node testcase/check-api-drift.mjs` 通过）。上文的「1.5.0 / 1.7.0 / 1.8.0 起」一律是**特性引入版本**的历史标注，**保持原样不动**；凡本文写「当前版本 / 本版本」处均指 **1.9.0**。1.9.0 的公有面变化（**旧函数一个不删、参数顺序一个不改**）：
+>
+> | 语言 | 1.9.0 变化 |
+> |---|---|
+> | C | 公有签名无变化；文档层修正两处易错点：出参一律用 `crossmool_free()` 释放（**不要用 `free()`**，跨 CRT / 不同 VS 运行时版本会破坏堆），成功判据只认 `CROSSMOOL_SUCCESS`（本库**没有** `CROSSMOOL_OK` 宏） |
+> | C++ | 新增花括号处理：`std::initializer_list<unsigned char>` **转发**重载（花括号落在 `aad` 位置 = 空 AAD / 真实 AAD，语义正确）+ 3 个 `= delete` 兜底（花括号落在 `bool toBase64` 位置 = 编译错误 C2280）。本文 §4.3 同时补齐此前漏列的既有重载（`generateKeyAsBase64`、`encryptGcmWithIv`、无 AAD 的 `encryptGcmWithAad`、2 参 `decryptGcmWithAad` / `encryptGcmStringWithAad` / `decryptGcmToStringWithAad`） |
+> | C# | 4 个带编码开关的 AAD 重载补默认值 `bool toBase64 = false`（`EncryptGcm`、`EncryptGcmWithIV`、两个 `EncryptGcmString`）；两个 `string? aad` 形参加 `in`（`EncryptGcmString`、`DecryptGcmToString`），使裸 `null` 唯一绑定 `byte[]?` 重载、CS0121 消失。⚠️ **加 `in` 是签名变化**：源码级调用点不变，但已编译的二进制需重新编译 |
+> | Java | **公有签名与 1.8.0 完全一致**（54 个 `public static` 方法，`javap` 核验）：1.9.0 只补齐本文 §6.3 漏列的重载行，并把 GCM 实现收敛为私有 `gcmSeal` / `gcmOpen` / `wireGcm` / `splitGcmWire` |
+> | Python | `encrypt_gcm_string` 追加**关键字专用** `iv`：`(key, plain_text, aad=b'', to_base64=False, *, iv=None)`。原有位置参数调用逐字节不变 |
+> | Go | 新增 `DecryptGcmToStringWithAAD(key, ciphertextEncoded, aad)`；**IV 形参语义统一**（`nil`/空 = 随机 12 字节，非空且 ≠12 字节报错）——这是 1.9.0 的**行为变更**，见 §8.3 |
+> | JavaScript | `iv` / `aad` 形参类型放宽为 `Uint8Array \| null`：省略 / `undefined` / `null` 三者等价（`iv` 三者都 = 随机 12 字节 IV）；不再共享可变的 `EMPTY_AAD` 实例（改为每次 `emptyAad()` 新建） |
+> | Rust | crate 根新增再导出：`pub use hex;` + `pub use encoding::*; pub use sm2::*; pub use sm3::*; pub use sm4::*;`，故 `crossmool::encrypt_gcm_hex` 与新写法并存，旧写法 `crossmool::sm4::encrypt_gcm_hex` **仍然可用**，`crossmool::hex::decode` 也可直接用 |
 
 ---
 
@@ -150,7 +163,18 @@ Crossmool 是一个基于国密算法（SM2 / SM3 / SM4）的跨语言工具集�
 | 兼容 | 旧函数 / 旧重载**一个不删**，参数位置不动 |
 | 传递 | AAD **不能随密文传递**，必须由业务协议另行约定（例如报文头里的 `orderId`） |
 | 不适用 | CBC / ECB **不支持** AAD（仅为老系统兼容，已在 API 层废弃，见第 11 章） |
-| 不传 aad 的写法 | 每门语言都有一条「不传 aad」的等价入口：C/Go/Rust 是同族不带 `_aad` / `WithAAD` / `_with_aad` 的函数，C++/C#/Java 是少传 aad 的同名重载，JS 直接省略参数（或传 `undefined`/`null`），Python 用默认 `b''`。它们**只是带 aad 版本的薄包装**（内部传空值），不得复制密码逻辑；8 语言完整对照表见 [`1.8.0-canonical-api.md` §6](1.8.0-canonical-api.md) |
+| 不传 aad 的写法 | 每门语言都有一条「不传 aad」的等价入口：C/Go/Rust 是同族不带 `_aad` / `WithAAD` / `_with_aad` 的函数，C++/C#/Java 是少传 aad 的同名重载，JS 直接省略参数（或传 `undefined`/`null`），Python 用默认 `b''`。它们**只是带 aad 版本的薄包装**（内部传空值），不得复制密码逻辑；8 语言完整对照表见 [`1.9.0-canonical-api.md` §6](1.9.0-canonical-api.md) |
+
+**AAD 与 IV 是两套规则，别混用**：本节只约束 `aad`。`iv` 的「缺省是什么意思」在 1.9.0 **并未**全语言统一——Go（`nil` / 空切片 = 随机）与 JavaScript（省略 / `undefined` / `null` = 随机）把缺省解释为随机 IV；C / C++ / C# / Rust 的带 IV 入口仍要求**恰好 12 字节**（传空值报错，要随机就用不带 IV 形参的入口）；Python 用**关键字专用** `iv=None` 表示随机。语义细节以各语言小节为准。
+
+**要不要用 AAD？按这四问决定，默认答案是"不用"**（普通业务报文占绝大多数，传 AAD 只是给自己的互通埋一个必须两侧严格对齐的隐性契约）：
+
+1. **这段上下文会不会跟着密文一起传输？** 会 → **不要用 AAD**（它已经在密文里，Tag 已经认证过了）。
+2. **双方能不能确定性重算出同一个值？** 不能（时钟、随机数、本地计数器）→ **不要用 AAD**，改用报文里的显式字段并在业务层校验。
+3. **密文会不会脱离这段上下文被搬到别的场景重放？** 会（例如把租户 A 的密文塞进租户 B 的请求）→ **该用 AAD**，把租户/订单号/协议版本放进 AAD。
+4. **跨语言/跨系统对接，对方实现能否稳定传同一个 AAD？** 不确定 → **不要用 AAD**，先保证互通，再按需加固。
+
+一句话记法：**AAD 是"给密文绑一条不随密文走、但双方都能算出来的绳索"。绑不上或算不齐，就不要绑。**
 
 **固定向量**（16 字节 key、12 字节 IV；与 `python/crossmool/tests/test_sm4_aad.py`、`javascript/crossmool/test/sm4-aad.test.ts` 的 `aad_ascii` 常量逐字一致，向量由独立实现 OpenSSL `sm4-gcm` 冻结）：
 
@@ -184,6 +208,20 @@ Base64    = AAECAwQFBgcICQoLBmwsvPby5D8lwceLsjISMPqWWY0wMMfTKdXNkbl4+TA5zfiW3Bav
 
 **头文件位置**: `c/crossmool/include/`  
 **链接库**: `libcrossmool` (基于 GmSSL)
+
+**两条全局约定（1.9.0 文档明确）**：
+
+**① 成功判据**：所有返回 `int` 的入口，`CROSSMOOL_SUCCESS`（值为 `0`）为成功，负数为错误码；本库**没有** `CROSSMOOL_OK` 宏（写 `CROSSMOOL_OK` 会编译不过）。
+
+```c
+#include "crossmool_error.h"   /* 或直接包含 crossmool.h */
+
+if (ret != CROSSMOOL_SUCCESS) {   /* 不要写 CROSSMOOL_OK */
+    /* 失败处理 */
+}
+```
+
+**② 内存释放**：凡标注「由库内分配」的出参（`ciphertext_hex`、`plaintext`、`key_hex`、`digest_hex`、`pem_out` …）**必须**用 `crossmool_free()` 释放，**不要**用 `free()`——库与调用方的 CRT / VS 运行时版本可能不同，直接用 `free()` 会破坏堆。例外：`crossmool_sm2_keypair_t*` / `crossmool_sm2_cipher_sig_pair_t*` 这类**整结构体由库分配**的指针，用对应的 `crossmool_sm2_keypair_free()` / `crossmool_sm2_cipher_sig_pair_free()` 释放（它们内部逐个成员 `crossmool_free()` 后再释放结构体本身）。
 
 ### 3.1 C — SM2
 
@@ -303,7 +341,7 @@ SM2 加密（字符串输入，输出 HEX 密文）。
 | | `charset` — 字符集（NULL 表示 UTF-8） |
 | **出参** | `ciphertext_hex` — HEX 格式密文 |
 | **返回值** | 成功返回 0，失败返回负数错误码 |
-| **注意** | 调用者需调用 `free()` 释放 `ciphertext_hex` |
+| **注意** | 调用者需调用 `crossmool_free()` 释放 `ciphertext_hex`；不要用 `free()`（跨 CRT / 不同 VS 运行时版本会破坏堆） |
 
 ##### `crossmool_sm2_decrypt`
 
@@ -317,7 +355,7 @@ SM2 解密（自动检测格式，输出字符串）。
 | | `charset` — 字符集（NULL 表示 UTF-8） |
 | **出参** | `plaintext_str` — 明文字符串 |
 | **返回值** | 成功返回 0，失败返回负数错误码 |
-| **注意** | 调用者需调用 `free()` 释放 `plaintext_str` |
+| **注意** | 调用者需调用 `crossmool_free()` 释放 `plaintext_str`；不要用 `free()`（跨 CRT / 不同 VS 运行时版本会破坏堆） |
 
 ##### `crossmool_sm2_encrypt_bytes`
 
@@ -379,9 +417,9 @@ if (ret == 0) {
     ret = crossmool_sm2_decrypt(private_key, ciphertext_hex, NULL, &plaintext);
     if (ret == 0) {
         printf("Plaintext: %s\n", plaintext);
-        free(plaintext);
+        crossmool_free(plaintext);
     }
-    free(ciphertext_hex);
+    crossmool_free(ciphertext_hex);
 }
 ```
 
@@ -401,7 +439,7 @@ SM2 签名（字符串输入，输出 HEX 签名）。
 | | `charset` — 字符集（NULL 表示 UTF-8） |
 | **出参** | `signature_hex` — HEX 格式签名 |
 | **返回值** | 成功返回 0，失败返回负数错误码 |
-| **注意** | 调用者需调用 `free()` 释放 `signature_hex` |
+| **注意** | 调用者需调用 `crossmool_free()` 释放 `signature_hex`；不要用 `free()`（跨 CRT / 不同 VS 运行时版本会破坏堆） |
 
 ##### `crossmool_sm2_verify`
 
@@ -509,7 +547,7 @@ SM3 杂凑（字节数组输入，返回 HEX 字符串）。
 | 字段 | 描述 |
 |------|------|
 | **签名** | `int crossmool_sm3_digest_to_hex(const unsigned char* data, size_t data_len, char** digest_hex)` |
-| **注意** | 调用者需调用 `free()` 释放 `digest_hex` |
+| **注意** | 调用者需调用 `crossmool_free()` 释放 `digest_hex`；不要用 `free()`（跨 CRT / 不同 VS 运行时版本会破坏堆） |
 
 ##### `crossmool_sm3_digest_to_base64`
 
@@ -545,7 +583,7 @@ crossmool_sm3_digest(data, strlen((char*)data), digest);
 char* digest_hex = NULL;
 crossmool_sm3_digest_str("Hello, SM3!", NULL, &digest_hex);
 printf("SM3: %s\n", digest_hex);
-free(digest_hex);
+crossmool_free(digest_hex);
 ```
 
 ---
@@ -561,7 +599,7 @@ free(digest_hex);
 | **签名** | `int crossmool_sm3_generate_hmac_key(size_t key_length, unsigned char** key)` |
 | **入参** | `key_length` — 密钥长度（至少 32 字节） |
 | **出参** | `key` — 生成的密钥 |
-| **注意** | 调用者需调用 `free()` 释放 `key` |
+| **注意** | 调用者需调用 `crossmool_free()` 释放 `key`；不要用 `free()`（跨 CRT / 不同 VS 运行时版本会破坏堆） |
 
 ##### `crossmool_sm3_hmac`
 
@@ -634,7 +672,7 @@ HMAC 验证。
 | 字段 | 描述 |
 |------|------|
 | **签名** | `int crossmool_sm4_generate_key_hex(char** key_hex)` |
-| **注意** | 调用者需调用 `free()` 释放 `key_hex` |
+| **注意** | 调用者需调用 `crossmool_free()` 释放 `key_hex`；不要用 `free()`（跨 CRT / 不同 VS 运行时版本会破坏堆） |
 
 ##### `crossmool_sm4_parse_hex_key`
 
@@ -666,7 +704,7 @@ SM4 GCM 加密（返回 HEX 字符串）。
 | **入参** | `key` — 密钥（16 字节） |
 | | `plaintext` — 明文数据, `plaintext_len` — 明文长度 |
 | **出参** | `ciphertext_hex` — HEX(IV[12]+密文+Tag[16]) |
-| **注意** | 调用者需调用 `free()` 释放 `ciphertext_hex` |
+| **注意** | 调用者需调用 `crossmool_free()` 释放 `ciphertext_hex`；不要用 `free()`（跨 CRT / 不同 VS 运行时版本会破坏堆） |
 
 ##### `crossmool_sm4_encrypt_gcm_base64`
 
@@ -675,7 +713,7 @@ SM4 GCM 加密（返回 Base64 字符串）。
 | 字段 | 描述 |
 |------|------|
 | **签名** | `int crossmool_sm4_encrypt_gcm_base64(const unsigned char* key, const unsigned char* plaintext, size_t plaintext_len, char** ciphertext_base64)` |
-| **注意** | 调用者需调用 `free()` 释放 `ciphertext_base64` |
+| **注意** | 调用者需调用 `crossmool_free()` 释放 `ciphertext_base64`；不要用 `free()`（跨 CRT / 不同 VS 运行时版本会破坏堆） |
 
 ##### `crossmool_sm4_encrypt_gcm_base64_iv`
 
@@ -686,7 +724,7 @@ SM4 GCM 加密（调用方指定 IV，返回 Base64 字符串），与 `crossmoo
 | **签名** | `int crossmool_sm4_encrypt_gcm_base64_iv(const unsigned char* key, const unsigned char* plaintext, size_t plaintext_len, const unsigned char* iv, char** ciphertext_base64)` |
 | **入参** | `key` — 密钥（16 字节）；`plaintext`/`plaintext_len` — 明文；`iv` — IV（12 字节） |
 | **出参** | `ciphertext_base64` — Base64(IV‖密文‖Tag) |
-| **注意** | 需 `free()`；用于复现固定 IV 的 Base64 向量，常规业务用不带 `_iv` 的版本 |
+| **注意** | 需 `crossmool_free()` 释放；用于复现固定 IV 的 Base64 向量，常规业务用不带 `_iv` 的版本 |
 
 ##### `crossmool_sm4_decrypt_gcm_hex` ⭐ 推荐
 
@@ -698,7 +736,7 @@ SM4 GCM 解密（从 HEX 字符串）。
 | **入参** | `key` — 密钥（16 字节） |
 | | `ciphertext_hex` — HEX(IV+密文+Tag) |
 | **出参** | `plaintext` — 明文, `plaintext_len` — 明文长度 |
-| **注意** | 调用者需调用 `free()` 释放 `plaintext` |
+| **注意** | 调用者需调用 `crossmool_free()` 释放 `plaintext`；不要用 `free()`（跨 CRT / 不同 VS 运行时版本会破坏堆） |
 
 ##### `crossmool_sm4_decrypt_gcm_base64`
 
@@ -722,8 +760,8 @@ size_t decrypted_len = 0;
 crossmool_sm4_decrypt_gcm_hex(key, ciphertext_hex, &decrypted, &decrypted_len);
 printf("Decrypted: %.*s\n", (int)decrypted_len, decrypted);
 
-free(ciphertext_hex);
-free(decrypted);
+crossmool_free(ciphertext_hex);
+crossmool_free(decrypted);
 ```
 
 #### 3.3.3 GCM 带 AAD（`aad` 在 `iv` 之后、编码开关之前）
@@ -732,7 +770,7 @@ free(decrypted);
 
 | 函数 | 什么时候用 |
 |------|------|
-| `crossmool_sm4_encrypt_gcm_hex_aad(key, plaintext, plaintext_len, aad, aad_len, &ct_hex)` | 随机 IV + Hex 出口，业务报文默认选这条 |
+| `crossmool_sm4_encrypt_gcm_hex_aad(key, plaintext, plaintext_len, aad, aad_len, &ct_hex)` | 随机 IV + Hex 出口；**只有需要绑定上下文（订单号/租户/序号等）时才选这条**，普通业务报文用无 AAD 的 `crossmool_sm4_encrypt_gcm_hex` |
 | `crossmool_sm4_encrypt_gcm_hex_iv_aad(key, plaintext, plaintext_len, iv, aad, aad_len, &ct_hex)` | 固定 IV + Hex 出口，只用于复现向量 |
 | `crossmool_sm4_encrypt_gcm_base64_aad(key, plaintext, plaintext_len, aad, aad_len, &ct_b64)` | 随机 IV + Base64 出口 |
 | `crossmool_sm4_encrypt_gcm_base64_iv_aad(key, plaintext, plaintext_len, iv, aad, aad_len, &ct_b64)` | 固定 IV + Base64 出口 |
@@ -761,8 +799,8 @@ int rc = crossmool_sm4_decrypt_gcm_hex_aad(key, ciphertext_hex,
                                            &plaintext_out, &plaintext_out_len);
 if (rc == CROSSMOOL_ERR_ENCRYPT_DECRYPT) { /* AAD 或密文被改过，不返回明文 */ }
 
-free(ciphertext_hex);
-free(plaintext_out);
+crossmool_free(ciphertext_hex);
+crossmool_free(plaintext_out);
 ```
 
 ---
@@ -979,19 +1017,57 @@ auto mac = SM3Util::hmacToStr(key, std::vector<unsigned char>(data, data+len));
 
 | 方法 | 签名 | 出参 |
 |------|------|------|
+下表为 `cpp/crossmool/include/SM4Util.h` 的**全部** GCM 相关 `public static` 重载（含 `= delete` 的兜底项），共 21 行：
+
+| 方法 | 签名 | 出参 / 说明 |
+|------|------|------|
 | `generateKey` | `static std::vector<unsigned char> generateKey()` | 16 字节随机密钥 |
 | `generateKeyAsHex` | `static std::string generateKeyAsHex()` | HEX 密钥 |
+| `generateKeyAsBase64` | `static std::string generateKeyAsBase64()` | Base64 密钥 |
 | `parseHexKey` | `static std::vector<unsigned char> parseHexKey(const std::string& hexKey)` | 解析后的密钥字节 |
-| `encryptGcm` | `static std::string encryptGcm(const std::vector<unsigned char>& key, const std::vector<unsigned char>& input, bool toBase64 = false)` | HEX/Base64 密文 |
+| `encryptGcm` | `static std::string encryptGcm(const std::vector<unsigned char>& key, const std::vector<unsigned char>& input, bool toBase64 = false)` | HEX/Base64 密文（随机 IV） |
+| `encryptGcm`（**删除**） | `static std::string encryptGcm(const std::vector<unsigned char>& key, const std::vector<unsigned char>& input, std::initializer_list<unsigned char> ambiguousBraces) = delete` | **不存在**：`{}` 落在 `toBase64` 位置 → 编译错误 C2280 |
+| `encryptGcmWithIv` | `static std::string encryptGcmWithIv(const std::vector<unsigned char>& key, const std::vector<unsigned char>& input, const std::vector<unsigned char>& iv, bool toBase64 = false)` | HEX/Base64 密文（指定 12 字节 IV） |
+| `encryptGcmWithIv`（**删除**） | `static std::string encryptGcmWithIv(const std::vector<unsigned char>& key, const std::vector<unsigned char>& input, const std::vector<unsigned char>& iv, std::initializer_list<unsigned char> ambiguousBraces) = delete` | **不存在**：`{}` 落在 `toBase64` 位置 → C2280 |
+| `encryptGcmWithAad` | `static std::string encryptGcmWithAad(const std::vector<unsigned char>& key, const std::vector<unsigned char>& input, const std::vector<unsigned char>& iv, const std::vector<unsigned char>& aad, bool toBase64 = false)` | HEX/Base64 密文（指定 IV + AAD） |
+| **`encryptGcmWithAad`（花括号转发 ⭐）** | `static std::string encryptGcmWithAad(const std::vector<unsigned char>& key, const std::vector<unsigned char>& input, const std::vector<unsigned char>& iv, std::initializer_list<unsigned char> aad)` | HEX 密文；**转发**到上一行的 vector 版本：`{}` = 空 AAD、`{0x61,0x62}` = 2 字节 AAD |
+| `encryptGcmWithAad`（无 AAD 重载） | `static std::string encryptGcmWithAad(const std::vector<unsigned char>& key, const std::vector<unsigned char>& input, const std::vector<unsigned char>& iv, bool toBase64 = false)` | HEX/Base64 密文（等价空 AAD） |
+| `encryptGcmWithAad`（**删除**） | `static std::string encryptGcmWithAad(const std::vector<unsigned char>& key, const std::vector<unsigned char>& input, const std::vector<unsigned char>& iv, const std::vector<unsigned char>& aad, std::initializer_list<unsigned char> ambiguousBraces) = delete` | **不存在**：`{}` 落在第 5 参 `toBase64` 位置 → C2280 |
+| `encryptGcmString` | `static std::string encryptGcmString(const std::vector<unsigned char>& key, const std::string& plainText)` | **HEX** 密文（随机 IV） |
 | `decryptGcm` | `static std::vector<unsigned char> decryptGcm(const std::vector<unsigned char>& key, const std::string& ciphertextEncoded)` | 明文字节（自动检测 HEX/Base64） |
-| `encryptGcmString` | `static std::string encryptGcmString(const std::vector<unsigned char>& key, const std::string& plainText)` | Base64 密文 |
-| `decryptGcmToString` | `static std::string decryptGcmToString(const std::vector<unsigned char>& key, const std::string& ciphertextBase64)` | UTF-8 明文 |
-| `encryptGcmWithAad` | `static std::string encryptGcmWithAad(const std::vector<unsigned char>& key, const std::vector<unsigned char>& input, const std::vector<unsigned char>& iv, const std::vector<unsigned char>& aad, bool toBase64 = false)` | HEX/Base64 密文 |
-| `decryptGcmWithAad` | `static std::vector<unsigned char> decryptGcmWithAad(const std::vector<unsigned char>& key, const std::string& ciphertextEncoded, const std::vector<unsigned char>& aad)` | 明文字节（自动检测） |
+| `decryptGcmWithAad` | `static std::vector<unsigned char> decryptGcmWithAad(const std::vector<unsigned char>& key, const std::string& ciphertextEncoded, const std::vector<unsigned char>& aad)` | 明文字节（自动检测 HEX/Base64） |
+| `decryptGcmWithAad`（无 AAD 重载） | `static std::vector<unsigned char> decryptGcmWithAad(const std::vector<unsigned char>& key, const std::string& ciphertextEncoded)` | 明文字节（等价空 AAD，与 `decryptGcm` 完全等价） |
 | `encryptGcmStringWithAad` | `static std::string encryptGcmStringWithAad(const std::vector<unsigned char>& key, const std::string& plainText, const std::vector<unsigned char>& aad)` | HEX 密文（随机 IV） |
+| `encryptGcmStringWithAad`（无 AAD 重载） | `static std::string encryptGcmStringWithAad(const std::vector<unsigned char>& key, const std::string& plainText)` | HEX 密文（等价空 AAD，与 `encryptGcmString` 逐字节相同） |
+| `decryptGcmToString` | `static std::string decryptGcmToString(const std::vector<unsigned char>& key, const std::string& ciphertextEncoded)` | UTF-8 明文（自动检测 HEX/Base64） |
 | `decryptGcmToStringWithAad` | `static std::string decryptGcmToStringWithAad(const std::vector<unsigned char>& key, const std::string& ciphertextEncoded, const std::vector<unsigned char>& aad)` | UTF-8 明文 |
+| `decryptGcmToStringWithAad`（无 AAD 重载） | `static std::string decryptGcmToStringWithAad(const std::vector<unsigned char>& key, const std::string& ciphertextEncoded)` | UTF-8 明文（等价空 AAD） |
 
-上述 4 个 AAD 入口的 `aad` 均位于 `iv`（或明文）之后、`toBase64` 之前；`toBase64` 是最后一个参数，编码开关不会出现在 `aad` 之前。空 `std::vector` = 无 AAD（语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)）；AAD 不一致抛 `std::runtime_error`；无 GmSSL 构建下带 AAD 调用同样抛 `std::runtime_error`（不会退化成假实现）。
+所有 AAD 入口的 `aad` 均位于 `iv`（或明文）之后、`toBase64` 之前；`toBase64` 是最后一个参数，编码开关不会出现在 `aad` 之前。空 `std::vector` / 空花括号 `{}` = 无 AAD（语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)）；AAD 不一致抛 `std::runtime_error`；无 GmSSL 构建下带 AAD 调用同样抛 `std::runtime_error`（不会退化成假实现）。
+
+**⚠️ 花括号 `{}` 在 C++ 里的两种归宿（1.9.0 必读，这是 C++ 与其他语言最大的差别）**
+
+`std::vector<unsigned char>` 可由 `{...}` 构造，`bool` 也能由 `{}`（值初始化 = `false`）得到，所以「同一个 `{}` 落在不同形参位置」在 1.8.0 会被静默解析成两种完全不同的语义。1.9.0 按位置把规则**定死**，不再靠调用方记头文件：
+
+| 花括号出现在 | 例子 | 1.9.0 结果 |
+|---|---|---|
+| **`aad` 位置（第 4 参）** | `encryptGcmWithAad(key, in, iv, {})` / `encryptGcmWithAad(key, in, iv, {0x61,0x62})` | **转发**重载接住花括号 → 构造 `std::vector` → 转调 vector 版本：`{}` = **空 AAD**（无 AAD），`{0x61,0x62}` = **2 字节 AAD**。语义正确、零歧义，1.8.0 合法的非空花括号写法继续可用 |
+| **`bool toBase64` 位置（第 3 / 第 5 参）** | `encryptGcm(key, in, {})` / `encryptGcmWithIv(key, in, iv, {})` / `encryptGcmWithAad(key, in, iv, aad, {})` | **`= delete`** → **MSVC C2280 编译错误**。那里没有「空 AAD / 空数据」的合理语义，静默取 `toBase64=false` 只会让调用方误判输出编码 |
+
+正确写法一览：
+
+```cpp
+// ① 想要默认输出（Hex）：不写编码开关
+std::string c1 = SM4Util::encryptGcm(key, in);            // Hex
+// ② 想要 Base64：显式写 true，不要用 {}
+std::string c2 = SM4Util::encryptGcm(key, in, true);      // Base64
+// ③ 要空明文：显式构造空容器，不要用 {}
+std::string c3 = SM4Util::encryptGcm(key, std::vector<unsigned char>());
+// ④ 要传 AAD：写在 aad 位置（花括号或容器都行）
+std::string c4 = SM4Util::encryptGcmWithAad(key, in, iv, {});                 // 空 AAD
+std::string c5 = SM4Util::encryptGcmWithAad(key, in, iv, {'o','r','d'});      // 3 字节 AAD
+std::string c6 = SM4Util::encryptGcmWithAad(key, in, iv, {'o','r','d'}, true); // 3 字节 AAD + Base64
+```
 
 **调用示例**：
 
@@ -1142,6 +1218,7 @@ bool valid = SM2Util.verify(publicKeyHex, "Hello", signature);
 |------|------|------|
 | `GenerateKey` | `public static byte[] GenerateKey()` | 16 字节随机密钥 |
 | `GenerateKeyAsHex` | `public static string GenerateKeyAsHex()` | HEX 密钥 |
+| `GenerateKeyAsBase64` | `public static string GenerateKeyAsBase64()` | Base64 密钥 |
 | `ParseHexKey` | `public static byte[] ParseHexKey(string hexKey)` | 解析后的密钥 |
 | `EncryptGcm` | `public static string EncryptGcm(byte[] key, byte[] plaintext, bool toBase64 = false)` | HEX/Base64(IV+密文+Tag) |
 | `EncryptGcmWithIV` | `public static string EncryptGcmWithIV(byte[] key, byte[] plaintext, byte[] iv, bool toBase64 = false)` | HEX/Base64(IV+密文+Tag) |
@@ -1150,15 +1227,30 @@ bool valid = SM2Util.verify(publicKeyHex, "Hello", signature);
 | `DecryptGcmFromHex` | `public static byte[] DecryptGcmFromHex(byte[] key, string ciphertextHex)` | 明文字节 |
 | `EncryptGcmString` | `public static string EncryptGcmString(byte[] key, string plainText, bool toBase64 = false)` | HEX/Base64 密文 |
 | `DecryptGcmToString` | `public static string DecryptGcmToString(byte[] key, string ciphertextEncoded)` | UTF-8 明文 |
-| `EncryptGcm`（AAD 重载） | `public static string EncryptGcm(byte[] key, byte[] plaintext, byte[]? aad, bool toBase64)` | HEX/Base64(IV+密文+Tag) |
-| `EncryptGcmWithIV`（AAD 重载） | `public static string EncryptGcmWithIV(byte[] key, byte[] plaintext, byte[] iv, byte[]? aad, bool toBase64)` | HEX/Base64(IV+密文+Tag) |
+| `EncryptGcm`（AAD 重载） | `public static string EncryptGcm(byte[] key, byte[] plaintext, byte[]? aad, bool toBase64 = false)` | HEX/Base64(IV+密文+Tag) |
+| `EncryptGcmWithIV`（AAD 重载） | `public static string EncryptGcmWithIV(byte[] key, byte[] plaintext, byte[] iv, byte[]? aad, bool toBase64 = false)` | HEX/Base64(IV+密文+Tag) |
 | `EncryptGcmHex`（AAD 重载） | `public static string EncryptGcmHex(byte[] key, byte[] plaintext, byte[]? aad)` | HEX(IV+密文+Tag) |
+| `DecryptGcm`（`TextFormat` 重载） | `public static byte[] DecryptGcm(byte[] key, string ciphertextEncoded, TextFormat ciphertextFormat)` | 明文字节 |
 | `DecryptGcm`（AAD 重载） | `public static byte[] DecryptGcm(byte[] key, string ciphertextEncoded, byte[]? aad)` / `(..., byte[]? aad, TextFormat ciphertextFormat)` | 明文字节 |
 | `DecryptGcmFromHex`（AAD 重载） | `public static byte[] DecryptGcmFromHex(byte[] key, string ciphertextHex, byte[]? aad)` | 明文字节 |
-| `EncryptGcmString`（AAD 重载） | `public static string EncryptGcmString(byte[] key, string plainText, byte[]? aad, bool toBase64)` / `(..., string? aad, bool toBase64)` | HEX/Base64 密文 |
-| `DecryptGcmToString`（AAD 重载） | `public static string DecryptGcmToString(byte[] key, string ciphertextEncoded, byte[]? aad)` / `(..., string? aad)` / `(..., byte[]? aad, TextFormat ciphertextFormat)` | UTF-8 明文 |
+| `EncryptGcmString`（AAD 重载 · **`in string?`** ⭐） | `public static string EncryptGcmString(byte[] key, string plainText, in string? aad, bool toBase64 = false)` | HEX/Base64 密文（字符串 AAD 按 UTF-8 取字节） |
+| `EncryptGcmString`（AAD 重载 · `byte[]?`） | `public static string EncryptGcmString(byte[] key, string plainText, byte[]? aad, bool toBase64 = false)` | HEX/Base64 密文（字节 AAD） |
+| `DecryptGcmToString`（AAD 重载） | `public static string DecryptGcmToString(byte[] key, string ciphertextEncoded, byte[]? aad)` | UTF-8 明文 |
+| `DecryptGcmToString`（AAD 重载 · **`in string?`** ⭐） | `public static string DecryptGcmToString(byte[] key, string ciphertextEncoded, in string? aad)` | UTF-8 明文 |
+| `DecryptGcmToString`（AAD + `TextFormat`） | `public static string DecryptGcmToString(byte[] key, string ciphertextEncoded, byte[]? aad, TextFormat ciphertextFormat)` | UTF-8 明文 |
+| `DecryptGcmToString`（`TextFormat` 重载） | `public static string DecryptGcmToString(byte[] key, string ciphertextEncoded, TextFormat ciphertextFormat)` | UTF-8 明文 |
 
 C# 的 `aad` 位于 `iv`/密文之后、`toBase64` 与 `TextFormat` 之前（参数序 `key → data → iv → aad → toBase64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)）：`byte[] aad` 是**原始字节**，`string aad` 按 **UTF-8 字面量**取字节；AAD 不一致抛 `CryptographicException`；空 AAD 走旧路径，密文逐字节不变。
+
+**⚠️ 两个 1.9.0 关键细节**
+
+1. **`toBase64` 一律有默认值 `= false`**：只想传 AAD 时直接写 `EncryptGcm(key, plain, aad)`，不用补 `false`。
+2. **`in string? aad` 是为了消 `null` 二义**：`EncryptGcmString` / `DecryptGcmToString` 同时有 `byte[]? aad` 与 `string? aad` 两个重载，裸 `null` 会同时匹配两者（CS0121）。`in` 形参**不接收 `null` 字面量**，于是：
+   - `EncryptGcmString(key, text, null)` / `EncryptGcmToString(key, ct, null)` → 唯一解析到 **`byte[]? aad`** 重载（= 无 AAD），1.8.0 的 CS0121 消失；
+   - 传字符串 AAD 照旧：`EncryptGcmString(key, text, "orderId=1")` 绑定 `in string?` 重载（调用点**不需要**写 `in` 关键字，`string` 变量与表达式同样可用）；
+   - 显式声明「无 AAD」也可以写 `(byte[]?)null` 或 `Array.Empty<byte>()`；
+   - 反射取形参时该形参类型是 `String&`（`in` 即 `[In] ref`）。
+   该 `in` 修饰属于**签名变化**：源码级调用点不变，但已编译的程序集需依赖方重新编译。
 
 **调用示例**：
 
@@ -1172,6 +1264,17 @@ Console.WriteLine(Encoding.UTF8.GetString(decrypted));
 byte[] aad = Encoding.UTF8.GetBytes("orderId=20261228");
 string sealed_ = SM4Util.EncryptGcm(key, Encoding.UTF8.GetBytes("Hello, SM4!"), aad, false);
 byte[] opened = SM4Util.DecryptGcm(key, sealed_, aad);
+
+// 1.9.0：toBase64 有默认值，只想传 AAD 时不用补 false
+string sealed2 = SM4Util.EncryptGcm(key, Encoding.UTF8.GetBytes("Hello, SM4!"), aad);
+
+// 1.9.0：裸 null 不再 CS0121 —— in string? 不接收 null，唯一解析到 byte[]? 重载（= 无 AAD）
+string noAad = SM4Util.EncryptGcmString(key, "Hello, SM4!", null);
+string plain1 = SM4Util.DecryptGcmToString(key, noAad, null);
+
+// 字符串 AAD 照旧绑定 in string? 重载，调用点不写 in
+string textAad = SM4Util.EncryptGcmString(key, "Hello, SM4!", "orderId=20261228");
+string plain2 = SM4Util.DecryptGcmToString(key, textAad, "orderId=20261228");
 ```
 
 ---
@@ -1362,6 +1465,7 @@ String mac = SM3Util.hmacToStr(hmacKey, someData);
 | `parseHexKey` | `public static byte[] parseHexKey(String hexKey)` | 解析后的密钥 |
 | `parseBase64Key` | `public static byte[] parseBase64Key(String base64Key)` | 解析后的密钥 |
 | `parseKey` | `public static byte[] parseKey(String key)` | 自动检测 HEX/Base64 |
+| `generateKeyAsString` | `public static String generateKeyAsString(boolean toBase64)` | `true` = Base64 密钥，`false` = HEX 密钥 |
 | `generateGcmIv` | `public static byte[] generateGcmIv()` | 12 字节随机 IV |
 | `encryptGcmNative` | `public static String encryptGcmNative(byte[] key, byte[] input)` | Base64(IV+密文) |
 | `encryptGcmNative` | `public static String encryptGcmNative(byte[] key, byte[] input, byte[] iv)` | Base64(IV+密文) |
@@ -1370,12 +1474,21 @@ String mac = SM3Util.hmacToStr(hmacKey, someData);
 | `encryptGcmJca` | `public static String encryptGcmJca(byte[] key, String plainText)` | Base64(IV+密文) |
 | `encryptGcmJca` | `public static String encryptGcmJca(byte[] key, String plainText, byte[] iv)` | Base64(IV+密文) |
 | `decryptGcmJca` | `public static String decryptGcmJca(byte[] key, String encodedData)` | UTF-8 明文 |
+| `decryptGcmJcaToBytes` | `public static byte[] decryptGcmJcaToBytes(byte[] key, String encodedData)` | 明文字节 |
+| `encryptGcmHex` | `public static String encryptGcmHex(byte[] key, byte[] plaintext)` | HEX(IV+密文+Tag)，随机 IV |
+| `encryptGcmBase64` | `public static String encryptGcmBase64(byte[] key, byte[] plaintext)` | Base64(IV+密文+Tag)，随机 IV |
+| `encryptGcmHex`（固定 IV） | `public static String encryptGcmHex(byte[] key, byte[] plaintext, byte[] iv)` | HEX(IV+密文+Tag) |
+| `encryptGcmBase64`（固定 IV） | `public static String encryptGcmBase64(byte[] key, byte[] plaintext, byte[] iv)` | Base64(IV+密文+Tag) |
+| `encryptToHex` | `public static String encryptToHex(byte[] key, byte[] plaintext)` | HEX 密文（= `encryptGcmHex` 随机 IV 语义） |
+| `encryptToBase64` | `public static String encryptToBase64(byte[] key, byte[] plaintext)` | Base64 密文（= `encryptGcmBase64` 随机 IV 语义） |
 | **`encrypt` ⭐** | `public static String encrypt(byte[] key, byte[] plaintext, boolean toBase64)` | HEX/Base64 密文 |
 | **`encrypt` ⭐** | `public static String encrypt(byte[] key, byte[] plaintext)` | HEX 密文 |
 | **`encrypt` ⭐** | `public static String encrypt(String key, String plaintext, boolean toBase64)` | HEX/Base64 密文 |
 | **`encrypt` ⭐** | `public static String encrypt(String key, String plaintext)` | HEX 密文 |
 | **`decrypt` ⭐** | `public static String decrypt(byte[] key, String ciphertext)` | UTF-8 明文 |
 | **`decrypt` ⭐** | `public static String decrypt(String key, String ciphertext)` | UTF-8 明文 |
+| `decryptToBytes` | `public static byte[] decryptToBytes(byte[] key, String ciphertext)` | 明文字节 |
+| `decryptGcm` | `public static byte[] decryptGcm(byte[] key, String encodedData)` | 明文字节（自动检测 HEX/Base64） |
 | `encryptGcmNative`（AAD 重载） | `public static String encryptGcmNative(byte[] key, byte[] input, byte[] iv, byte[] aad)` | Base64(IV+密文+Tag) |
 | `decryptGcmNative`（AAD 重载） | `public static byte[] decryptGcmNative(byte[] key, String encodedData, byte[] aad)` | 明文字节 |
 | `decryptGcmNativeToString`（AAD 重载） | `public static String decryptGcmNativeToString(byte[] key, String encodedData, byte[] aad)` | UTF-8 明文 |
@@ -1389,6 +1502,11 @@ String mac = SM3Util.hmacToStr(hmacKey, someData);
 
 Java 的 `aad` 位于 `iv` 之后、编码开关之前（参数序 `key → data → iv → aad → toBase64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)），`null` = 无 AAD；Native 路径走 BC `AEADParameters`、JCA 路径走 `Cipher.updateAAD`（`GCMParameterSpec(...,aad)` 要到 JDK 22 才有）；失败统一抛 `SecurityException("SM4 GCM authentication failed: ciphertext or AAD has been tampered with", cause)`。
 注意：全表参数顺序已按 1.8.0 统一为**密钥在前、数据在后**（`encryptGcmNative(key, input, iv, aad)`、`encryptGcmJca(key, plainText, iv, aad)`、`encrypt(key, plaintext, toBase64)`）；1.5.0 之前的 `(input, key)` 旧序已不再支持。
+
+**1.9.0 说明（文档补齐，不是 API 变更）**：
+
+- 本表已按 `SM4Util.java` 的 `public static` 成员逐条补齐：GCM 与密钥管理共 **40** 个入口（含上面新补的 `generateKeyAsString`、`encryptToHex`、`encryptToBase64`、`decryptToBytes`、`decryptGcm`、`encryptGcmHex` / `encryptGcmBase64` 的 2 参与 3 参版本、`decryptGcmJcaToBytes` 2 参版本），另有 14 个 CBC / ECB 入口（已在第 11 章标注废弃），合计 **54** 个 `public static` 方法，与 `javap -public` 输出一致（本类无 public 字段）。
+- **公有签名与 1.8.0 完全一致**：1.9.0 只把内部 GCM 实现收敛为 4 个**私有**辅助方法——`gcmSeal(key, iv, plain, aad)`、`gcmOpen(key, iv, cipherText, aad)`、`wireGcm(iv, cipherText)`、`splitGcmWire(data)`。它们是 `private static`，**不属于公有 API**，上层调用方不需要（也无法）直接使用；这里写出名称只为解释「为什么各行实现看起来都只有一行委托」，旧代码无需改动。
 
 **调用示例**：
 
@@ -1539,12 +1657,13 @@ mac = SM3Util.hmac_to_hex(key, b"data")
 |------|------|------|
 | `generate_key` | `@staticmethod generate_key() -> bytes` | 16 字节随机密钥 |
 | `generate_key_hex` | `@staticmethod generate_key_hex() -> str` | HEX 密钥 |
+| `generate_key_base64` | `@staticmethod generate_key_base64() -> str` | Base64 密钥 |
 | `parse_hex_key` | `@staticmethod parse_hex_key(hex_key: str) -> bytes` | 解析后的密钥 |
 | `encrypt_gcm` | `@staticmethod encrypt_gcm(key: bytes, plaintext: bytes, iv: Optional[bytes] = None, aad: Optional[bytes] = b'', to_base64: bool = False) -> str` | HEX/Base64 密文 |
 | `encrypt_gcm_hex` | `@staticmethod encrypt_gcm_hex(key: bytes, plaintext: bytes, iv: Optional[bytes] = None, aad: Optional[bytes] = b'') -> str` | HEX 密文 |
 | `decrypt_gcm` | `@staticmethod decrypt_gcm(key: bytes, ciphertext_str: str, aad: Optional[bytes] = b'') -> bytes` | 明文字节（自动检测） |
 | `decrypt_gcm_from_hex` | `@staticmethod decrypt_gcm_from_hex(key: bytes, hex_str: str, aad: Optional[bytes] = b'') -> bytes` | 明文字节 |
-| **`encrypt_gcm_string` ⭐** | `@staticmethod encrypt_gcm_string(key: bytes, plain_text: str, aad: Optional[bytes] = b'', to_base64: bool = False) -> str` | HEX/Base64 密文 |
+| **`encrypt_gcm_string` ⭐** | `@staticmethod encrypt_gcm_string(key: bytes, plain_text: str, aad: Optional[bytes] = b'', to_base64: bool = False, *, iv: Optional[bytes] = None) -> str` | HEX/Base64 密文；`iv` 是 **1.9.0 新增关键字专用**参数 |
 | **`decrypt_gcm_to_string` ⭐** | `@staticmethod decrypt_gcm_to_string(key: bytes, ciphertext_str: str, aad: Optional[bytes] = b'') -> str` | UTF-8 明文 |
 | `encrypt_gcm_base64` | `@staticmethod encrypt_gcm_base64(key: bytes, plaintext: bytes, iv: Optional[bytes] = None, aad: Optional[bytes] = b'') -> str` | Base64 密文 |
 | `decrypt_gcm_from_base64` | `@staticmethod decrypt_gcm_from_base64(key: bytes, base64_str: str, aad: Optional[bytes] = b'') -> bytes` | 明文字节（仅 Base64 输入） |
@@ -1552,6 +1671,18 @@ mac = SM3Util.hmac_to_hex(key, b"data")
 | `encrypt_gcm_string_with_iv_base64` | `@staticmethod encrypt_gcm_string_with_iv_base64(key: bytes, plain_text: str, iv: Optional[bytes] = None, aad: Optional[bytes] = b'') -> str` | Base64 密文（固定 IV） |
 
 Python 的 `aad` 位于 `iv` 之后、`to_base64` 之前（参数序 `key → plaintext → iv → aad → to_base64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)）：`aad=None` 等同空 AAD（`b''`）；传 `str` 抛 `TypeError`；AAD 不一致抛 `ValueError`。
+
+**⚠️ 1.9.0：`encrypt_gcm_string` 的 `iv` 是「关键字专用」（`*` 之后）**
+
+```python
+# 位置参数顺序一个字没变（1.8.0 老代码逐字节不变）
+ct1 = SM4Util.encrypt_gcm_string(key, "Hello", b"orderId=1", True)
+# 想指定 IV 只能写关键字（1.9.0 新增能力）
+ct2 = SM4Util.encrypt_gcm_string(key, "Hello", iv=b"\x00" * 12, aad=b"orderId=1")
+# ct3 = SM4Util.encrypt_gcm_string(key, "Hello", b"orderId=1", True, b"\x00"*12)  # ❌ TypeError
+```
+
+`iv=None`（默认）= 随机 12 字节 IV；给了 IV 就**必须**正好 12 字节，否则抛 `ValueError('SM4 GCM IV must be 12 bytes')`。固定 IV 只用于可复现场景（已知答案测试、跨语言夹具、老报文互通），生产调用方必须省略。
 
 **调用示例**：
 
@@ -1696,19 +1827,37 @@ mac, _ := crossmool.HMACToStr(EncodeHex(key), "data", false)
 | 函数 | 签名 | 出参 |
 |------|------|------|
 | `GenerateKey` | `func GenerateKey() ([]byte, error)` | 16 字节随机密钥 |
-| `EncryptGcm` | `func EncryptGcm(key, plain []byte, toBase64 bool) (string, error)` | HEX/Base64 密文 |
-| `EncryptGcmWithIV` | `func EncryptGcmWithIV(key, plain, iv []byte, toBase64 bool) (string, error)` | HEX/Base64 密文 |
+| `GenerateKeyHex` | `func GenerateKeyHex() (string, error)` | HEX 密钥 |
+| `EncryptGcm` | `func EncryptGcm(key, plain []byte, toBase64 bool) (string, error)` | HEX/Base64 密文（随机 IV = `EncryptGcmWithAAD(key, plain, nil, nil, toBase64)`） |
+| `EncryptGcmWithIV` | `func EncryptGcmWithIV(key, plain, iv []byte, toBase64 bool) (string, error)` | HEX/Base64 密文（IV 规则见下） |
+| `EncryptGcmWithIVAndAAD` | `func EncryptGcmWithIVAndAAD(key, plain, iv, aad []byte, toBase64 bool) (string, error)` | HEX/Base64 密文（`iv=nil`/空 → 随机 12 字节） |
+| `EncryptGcmWithAAD` | `func EncryptGcmWithAAD(key, plain, iv, aad []byte, toBase64 bool) (string, error)` | HEX/Base64 密文（等价 `EncryptGcmWithIVAndAAD`） |
 | `EncryptGcmHex` | `func EncryptGcmHex(key, plain []byte) (string, error)` | HEX 密文 |
-| `DecryptGcm` | `func DecryptGcm(key []byte, encodedData string) ([]byte, error)` | 明文字节（自动检测） |
-| `DecryptGcmHex` | `func DecryptGcmHex(key []byte, hexStr string) ([]byte, error)` | 明文字节 |
+| `EncryptGcmHexWithAAD` | `func EncryptGcmHexWithAAD(key, plain, aad []byte) (string, error)` | HEX 密文（随机 IV） |
+| `DecryptGcm` | `func DecryptGcm(key []byte, encodedData string) ([]byte, error)` | 明文字节（自动检测 HEX/Base64） |
+| `DecryptGcmWithAAD` | `func DecryptGcmWithAAD(key []byte, encodedData string, aad []byte) ([]byte, error)` | 明文字节（自动检测） |
+| `DecryptGcmHex` | `func DecryptGcmHex(key []byte, hexStr string) ([]byte, error)` | 明文字节（仅 HEX 输入） |
+| `DecryptGcmHexWithAAD` | `func DecryptGcmHexWithAAD(key []byte, hexStr string, aad []byte) ([]byte, error)` | 明文字节（仅 HEX 输入） |
 | **`DecryptGcmToString` ⭐** | `func DecryptGcmToString(key []byte, encodedData string) (string, error)` | UTF-8 明文 |
-| `EncryptGcmWithAAD` | `func EncryptGcmWithAAD(key, plain, iv, aad []byte, toBase64 bool) (string, error)` | HEX/Base64 密文（`iv=nil` → 随机 12 字节） |
-| `EncryptGcmHexWithAAD` | `func EncryptGcmHexWithAAD(key, plain, aad []byte) (string, error)` | HEX 密文 |
-| `DecryptGcmHexWithAAD` | `func DecryptGcmHexWithAAD(key []byte, hexStr string, aad []byte) ([]byte, error)` | 明文字节 |
-| `EncryptGcmStringWithAAD` | `func EncryptGcmStringWithAAD(keyHex string, plainText string, aad []byte) (string, error)` | HEX 密文 |
+| **`DecryptGcmToStringWithAAD` ⭐（1.9.0 新增）** | `func DecryptGcmToStringWithAAD(key []byte, ciphertextEncoded string, aad []byte) (string, error)` | UTF-8 明文 |
+| `EncryptGcmString` | `func EncryptGcmString(keyHex string, plain string) (string, error)` | HEX 密文；**`keyHex` 是 HEX 字符串**（不是 `[]byte`） |
+| `DecryptGcmString` | `func DecryptGcmString(keyHex string, cipherHex string) (string, error)` | UTF-8 明文；`keyHex` / `cipherHex` 都是字符串 |
+| `EncryptGcmStringWithAAD` | `func EncryptGcmStringWithAAD(keyHex string, plainText string, aad []byte) (string, error)` | HEX 密文（随机 IV） |
 | `DecryptGcmStringWithAAD` | `func DecryptGcmStringWithAAD(keyHex string, cipherHex string, aad []byte) (string, error)` | UTF-8 明文 |
 
-Go 的 AAD 入口把 `aad` 放在明文/密文之后、`toBase64` 之前（参数序 `key → data → iv → aad → toBase64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)），`nil` / `[]byte{}` = 无 AAD；Go 无重载，故为独立函数，`EncryptGcmWithIVAndAAD` / `DecryptGcmWithAAD` 亦保持 key 在前的同一序；AAD 不一致时 `errors.Is(err, ErrGCMAuth)` 为真，不返回明文。
+Go 的 AAD 入口把 `aad` 放在明文/密文之后、`toBase64` 之前（参数序 `key → data → iv → aad → toBase64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)），`nil` / `[]byte{}` = 无 AAD；Go 无重载，故为独立函数，`EncryptGcmWithAAD` 只是 `EncryptGcmWithIVAndAAD` 的同签名转发（两者完全等价）；AAD 不一致时 `errors.Is(err, ErrGCMAuth)` 为真，不返回明文。
+
+**⚠️ 1.9.0 行为变更：IV 形参语义统一（`resolveGCMIV`）**
+
+四个带 IV 形参的入口——`EncryptGcm`、`EncryptGcmWithIV`、`EncryptGcmWithAAD`、`EncryptGcmWithIVAndAAD`——现在共用**同一条规则、同一份实现**（`resolveGCMIV`）：
+
+| `iv` 实参 | 1.9.0 行为 | 1.8.0 行为 |
+|---|---|---|
+| `nil` 或 `[]byte{}`（长度 0） | **生成随机 12 字节 IV** | `EncryptGcmWithIV` / `EncryptGcmWithIVAndAAD` 返回**错误** |
+| 长度恰为 12 | 原样使用 | 原样使用 |
+| 非空且 ≠12 | 返回错误：`GCM IV must be 12 bytes (or nil/empty for a random IV), got N` | 返回错误（措辞不同） |
+
+即：`EncryptGcmWithIV(key, plain, nil, false)` 在 1.8.0 会失败，在 1.9.0 会**成功**并自动随机 IV。曾经靠「传 nil 报错」做参数校验的调用方需注意这一变化（IV 不复用的安全要求不变：生产必须传 `nil` 让库生成）。变更前只有 `EncryptGcm`（内部传 `nil`）和 `EncryptGcmWithAAD` 把 `nil` 当随机，`EncryptGcmWithIV` / `EncryptGcmWithIVAndAAD` 直接报错——「`nil` 是什么意思」取决于函数名，调用方无法从签名推断；1.9.0 把这处不对称收敛为一条规则。
 
 **调用示例**：
 
@@ -1718,11 +1867,15 @@ encrypted, _ := crossmool.EncryptGcm(key, []byte("Hello, SM4!"), false)
 decrypted, _ := crossmool.DecryptGcmToString(key, encrypted)
 fmt.Println(decrypted)  // Hello, SM4!
 
-// 带 AAD：iv 传 nil 即随机 IV，aad 在 toBase64 之前；失败时 errors.Is(err, ErrGCMAuth)
+// 带 AAD：iv 传 nil 即随机 IV（1.9.0 起四个入口都是这个规则），aad 在 toBase64 之前
 sealed, _ := crossmool.EncryptGcmWithAAD(key, []byte("Hello, SM4!"), nil, []byte("orderId=20261228"), false)
 opened, err := crossmool.DecryptGcm(key, sealed)  // 空 AAD → 认证失败
 if errors.Is(err, crossmool.ErrGCMAuth) { /* AAD 不同 */ }
 opened, err = crossmool.DecryptGcmWithAAD(key, sealed, []byte("orderId=20261228"))
+text, err := crossmool.DecryptGcmToStringWithAAD(key, sealed, []byte("orderId=20261228")) // 1.9.0 新增
+
+// 固定 IV 复现测试向量：长度必须恰为 12
+fixed, err := crossmool.EncryptGcmWithIV(key, []byte("Hello, SM4!"), make([]byte, 12), false)
 ```
 
 ---
@@ -1744,8 +1897,30 @@ opened, err = crossmool.DecryptGcmWithAAD(key, sealed, []byte("orderId=20261228"
 ## 9. Rust 语言接口
 
 **Crate**: `crossmool`  
-**模块**: `sm2`, `sm3`, `sm4`, `encoding`  
+**模块**: `sm2`, `sm3`, `sm4`, `encoding`（另再导出 `hex`）  
 **底层库**: `sm2`, `sm3`, `sm4`, `hmac`
+
+**⚠️ 1.9.0：crate 根新增再导出，两种调用路径都合法**
+
+`rust/crossmool/src/lib.rs` 现在除了声明 4 个模块，还在 crate 根做了 glob 再导出：
+
+```rust
+pub use hex;                 // 直接用 crossmool::hex::decode / encode
+pub use encoding::*;
+pub use sm2::*;
+pub use sm3::*;
+pub use sm4::*;
+```
+
+因此下面所有函数既可以写全模块路径，也可以直接从 crate 根调用，**两者指向同一实现、可混用**：
+
+```rust
+// 等价的两行（任选其一，不需要为了升级改老代码）
+let a = crossmool::sm4::encrypt_gcm_hex(&key, b"Hello")?;   // 老写法，继续可用
+let b = crossmool::encrypt_gcm_hex(&key, b"Hello")?;        // 1.9.0 新写法
+```
+
+注意：`pub use encoding::*;` 与 `pub use sm4::*;` 同名项在 crate 根是同一批符号，不存在两套 API；若调用方自己 `use crossmool::*;` 后与本地同名项冲突，改用显式模块路径即可。
 
 ### 9.1 Rust — SM2 模块
 
@@ -1873,21 +2048,31 @@ let valid = sm2::verify_with_public_pem(&keypair.public_key_pem, b"Hello", &sig)
 | `decrypt_gcm_to_string_with_aad` | `pub fn decrypt_gcm_to_string_with_aad(key: &[u8], encoded: &str, aad: &[u8]) -> Result<String, String>` | UTF-8 明文 |
 | `decrypt_gcm_base64_to_string_with_aad` | `pub fn decrypt_gcm_base64_to_string_with_aad(key: &[u8], encoded: &str, aad: &[u8]) -> Result<String, String>` | UTF-8 明文 |
 
-Rust 的 `aad` 位于 `iv`（或明文）之后、`to_base64` 之前（参数序 `key → data → iv → aad → to_base64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)），空切片 `&[]` = 无 AAD；全部返回 `Result<_, String>`，AAD 不一致时是 `Err(String)`，不返回明文。
+Rust 的 `aad` 位于 `iv`（或明文）之后、`to_base64` 之前（参数序 `key → data → iv → aad → to_base64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)），空切片 `&[]` / `b""` = 无 AAD；全部返回 `Result<_, String>`，AAD 不一致时是 `Err(String)`，不返回明文。
+
+**IV 规则（与 C / C++ / C# 一致，1.9.0 未变）**：带 `iv` 形参的入口（`encrypt_gcm_with_iv`、`encrypt_gcm_hex_with_iv`、`encrypt_gcm_base64_with_iv`、`encrypt_gcm_iv_with_aad`、`encrypt_gcm_hex_iv_with_aad`、`encrypt_gcm_base64_iv_with_aad`）**要求 `iv.len() == 12`**，否则返回 `Err("GCM IV must be 12 bytes")`；传 `&[]` **不是**「随机 IV」，而是错误——要随机 IV 就用不带 `iv` 形参的版本（`encrypt_gcm` / `encrypt_gcm_hex` / `encrypt_gcm_with_aad` …）。这一点与 Go / JavaScript 的 `nil`/`null` 语义**不同**，跨语言移植时别照搬。
 
 **调用示例**：
 
 ```rust
-use crossmool::sm4;
+use crossmool::sm4;   // 也可以不用这行，直接写 crossmool::encrypt_gcm_string(...)（1.9.0 再导出）
 
 let key = sm4::generate_key();
 let encrypted = sm4::encrypt_gcm_string(&key, "Hello, SM4!", false).unwrap();
 let decrypted = sm4::decrypt_gcm_to_string(&key, &encrypted).unwrap();
 println!("{}", decrypted);  // Hello, SM4!
 
-// 带 AAD：aad 在 iv 之后、to_base64 之前；空 aad 与不带 AAD 的密文逐字节相同
+// 1.9.0：crate 根再导出后，下面两种写法完全等价
+let via_module = crossmool::sm4::encrypt_gcm_hex(&key, b"Hello, SM4!").unwrap();
+let via_root = crossmool::encrypt_gcm_hex(&key, b"Hello, SM4!").unwrap();
+assert_eq!(crossmool::decrypt_gcm_from_hex(&key, &via_module).unwrap(), b"Hello, SM4!");
+
+// 带 AAD：aad 在 to_base64 之前；空 aad 与不带 AAD 的密文逐字节相同
 let sealed = sm4::encrypt_gcm_string_with_aad(&key, "Hello, SM4!", b"orderId=20261228", false).unwrap();
 let opened = sm4::decrypt_gcm_to_string_with_aad(&key, &sealed, b"orderId=20261228").unwrap();
+
+// 固定 IV：长度必须恰为 12，传 &[] 是错误而不是「随机」
+let fixed = sm4::encrypt_gcm_hex_with_iv(&key, b"Hello, SM4!", &[0u8; 12]).unwrap();
 ```
 
 ---
@@ -2032,25 +2217,41 @@ const plain = SM2Util.verifyDecrypt(signPubKey, decPrivKey, pair.ciphertext, pai
 | `generateKeyBase64` | `static generateKeyBase64(): string` | Base64 密钥 |
 | `parseHexKey` | `static parseHexKey(hexKey: string): Uint8Array` | 解析后的密钥 |
 | `generateGcmIV` | `static generateGcmIV(): Uint8Array` | 12 字节随机 IV |
-| `encryptGcm` | `static encryptGcm(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array, aad?: Uint8Array, toBase64 = false): string` | HEX/Base64 密文 |
-| `encryptGcmHex` | `static encryptGcmHex(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array, aad?: Uint8Array): string` | HEX 密文 |
-| `encryptGcmBase64` | `static encryptGcmBase64(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array, aad?: Uint8Array): string` | Base64 密文 |
-| `decryptGcm` | `static decryptGcm(key: Uint8Array \| string, ciphertextHexOrBase64: string, aad?: Uint8Array): Uint8Array` | 明文字节（自动检测） |
-| `decryptGcmFromHex` | `static decryptGcmFromHex(key: Uint8Array \| string, ciphertextHex: string, aad?: Uint8Array): Uint8Array` | 明文字节 |
-| **`encryptGcmString` ⭐** | `static encryptGcmString(key: Uint8Array \| string, plainText: string, iv?: Uint8Array, aad?: Uint8Array, toBase64 = false): string` | HEX/Base64 密文 |
-| **`decryptGcmToString` ⭐** | `static decryptGcmToString(key: Uint8Array \| string, ciphertextHexOrBase64: string, aad?: Uint8Array): string` | UTF-8 明文 |
-| `encryptGcmWithAad` | `static encryptGcmWithAad(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array, aad?: Uint8Array \| null): string` | HEX 密文 |
-| `encryptGcmWithAadHex` | `static encryptGcmWithAadHex(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array, aad?: Uint8Array \| null): string` | HEX 密文（同上的显式编码别名） |
-| `encryptGcmWithAadBase64` | `static encryptGcmWithAadBase64(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array, aad?: Uint8Array \| null): string` | Base64 密文 |
+| `encryptGcm` | `static encryptGcm(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array \| null, aad?: Uint8Array \| null, toBase64 = false): string` | HEX/Base64 密文（随机 IV） |
+| `encryptGcmWithIv` | `static encryptGcmWithIv(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array \| null, aad?: Uint8Array \| null, toBase64 = false): string` | HEX/Base64 密文（`iv` 语义同 `encryptGcm`） |
+| `encryptGcmHex` | `static encryptGcmHex(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array \| null, aad?: Uint8Array \| null): string` | HEX 密文 |
+| `encryptGcmBase64` | `static encryptGcmBase64(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array \| null, aad?: Uint8Array \| null): string` | Base64 密文 |
+| `decryptGcm` | `static decryptGcm(key: Uint8Array \| string, ciphertextHexOrBase64: string, aad?: Uint8Array \| null): Uint8Array` | 明文字节（自动检测 HEX/Base64） |
+| `decryptGcmFromHex` | `static decryptGcmFromHex(key: Uint8Array \| string, ciphertextHex: string, aad?: Uint8Array \| null): Uint8Array` | 明文字节（仅 Hex） |
+| `decryptGcmFromBase64` | `static decryptGcmFromBase64(key: Uint8Array \| string, ciphertextBase64: string, aad?: Uint8Array \| null): Uint8Array` | 明文字节（仅 Base64） |
+| **`encryptGcmString` ⭐** | `static encryptGcmString(key: Uint8Array \| string, plainText: string, iv?: Uint8Array \| null, aad?: Uint8Array \| null, toBase64 = false): string` | HEX/Base64 密文 |
+| **`decryptGcmToString` ⭐** | `static decryptGcmToString(key: Uint8Array \| string, ciphertextHexOrBase64: string, aad?: Uint8Array \| null): string` | UTF-8 明文 |
+| `encryptGcmWithAad` | `static encryptGcmWithAad(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array \| null, aad?: Uint8Array \| null): string` | HEX 密文 |
+| `encryptGcmWithAadHex` | `static encryptGcmWithAadHex(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array \| null, aad?: Uint8Array \| null): string` | HEX 密文（同上的显式编码别名） |
+| `encryptGcmWithAadBase64` | `static encryptGcmWithAadBase64(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array \| null, aad?: Uint8Array \| null): string` | Base64 密文 |
 | `decryptGcmWithAad` | `static decryptGcmWithAad(key: Uint8Array \| string, ciphertextHexOrBase64: string, aad?: Uint8Array \| null): Uint8Array` | 明文字节（自动检测） |
 | `decryptGcmWithAadFromHex` | `static decryptGcmWithAadFromHex(key: Uint8Array \| string, ciphertextHex: string, aad?: Uint8Array \| null): Uint8Array` | 明文字节（仅 Hex） |
 | `decryptGcmWithAadFromBase64` | `static decryptGcmWithAadFromBase64(key: Uint8Array \| string, ciphertextBase64: string, aad?: Uint8Array \| null): Uint8Array` | 明文字节（仅 Base64） |
-| `encryptGcmStringWithAad` | `static encryptGcmStringWithAad(key: Uint8Array \| string, plainText: string, iv?: Uint8Array, aad?: Uint8Array \| null): string` | HEX 密文 |
-| `encryptGcmStringWithAadBase64` | `static encryptGcmStringWithAadBase64(key: Uint8Array \| string, plainText: string, iv?: Uint8Array, aad?: Uint8Array \| null): string` | Base64 密文 |
+| `encryptGcmStringWithAad` | `static encryptGcmStringWithAad(key: Uint8Array \| string, plainText: string, iv?: Uint8Array \| null, aad?: Uint8Array \| null): string` | HEX 密文 |
+| `encryptGcmStringWithAadBase64` | `static encryptGcmStringWithAadBase64(key: Uint8Array \| string, plainText: string, iv?: Uint8Array \| null, aad?: Uint8Array \| null): string` | Base64 密文 |
 | `decryptGcmToStringWithAad` | `static decryptGcmToStringWithAad(key: Uint8Array \| string, ciphertextHexOrBase64: string, aad?: Uint8Array \| null): string` | UTF-8 明文 |
 
-JS 的 `aad` 位于 `iv` 之后、`to_base64` 之前（参数序 `key → plaintext → iv → aad → toBase64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)）：`null` / 省略 = 无 AAD，`aad` 非 `Uint8Array` 抛 `TypeError`。
-注意：1.8.0 起主入口已是 `encryptGcm(key, plaintext, iv?, aad?, toBase64?)`，编码开关移到参数表末位；1.7.0 及更早的 `encryptGcm(..., toBase64?, aad?)` 写法需按 [1.8.0 迁移对照表](1.8.0-release-notes.md#3-迁移对照表) 调整——这两个参数一个是布尔、一个是 `Uint8Array`，位置颠倒至少会抛 `TypeError`，比同类型相邻参数更容易暴露。
+JS 的 `aad` 位于 `iv` 之后、`toBase64` 之前（参数序 `key → plaintext → iv → aad → toBase64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)）。
+
+**⚠️ 1.9.0：`iv` 与 `aad` 的类型都放宽为 `Uint8Array | null`**
+
+| 实参 | `iv`（1.9.0） | `aad`（1.9.0） |
+|---|---|---|
+| 省略 / `undefined` / `null` | 三者**完全等价** → 生成随机 12 字节 IV | 三者**完全等价** → 无 AAD（内部 `new Uint8Array(0)`），密文逐字节与不带 AAD 相同 |
+| `Uint8Array`，长度 12 | 原样使用 | 原样参与 Tag |
+| `Uint8Array`，其他长度 | 抛 `Error('GCM IV must be 12 bytes')` | 任意长度都合法（含 `new Uint8Array([0])` = 1 字节 AAD，不会被当成「无 AAD」） |
+| 其他类型（`true`、字符串等） | — | 抛 `TypeError('GCM AAD must be a Uint8Array')`，不再把错误值送进 GHASH 后报无意义的 NaN/BigInt 错误 |
+
+其它要点：
+
+- 1.8.0 时 `iv` / `aad` 的声明是 `Uint8Array`（不带 `| null`），传 `null` 在 TypeScript 下报类型错；1.9.0 明确 `null` = 省略，**不需要**再写 `iv ?? undefined` 之类的绕行。
+- **不再有共享的 `EMPTY_AAD` 常量**：1.8.0 内部用模块级 `const EMPTY_AAD = new Uint8Array(0)`，所有「无 AAD」调用拿到的是**同一个可变对象**（一旦被某处写入，后续所有调用都会带上脏 AAD）。1.9.0 改成每次由工厂 `emptyAad()` 现场新建空 `Uint8Array`，字节等价但互不共享。
+- 注意：1.8.0 起主入口已是 `encryptGcm(key, plaintext, iv?, aad?, toBase64?)`，编码开关移到参数表末位；1.7.0 及更早的 `encryptGcm(..., toBase64?, aad?)` 写法需按 [1.8.0 迁移对照表](1.8.0-release-notes.md#3-迁移对照表) 调整——这两个参数一个是布尔、一个是 `Uint8Array`，位置颠倒至少会抛 `TypeError`，比同类型相邻参数更容易暴露。
 
 **调用示例**：
 

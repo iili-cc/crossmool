@@ -28,6 +28,8 @@ jobs:
           node-version: "20"
       - name: Check all version declarations
         run: node testcase/check-version.mjs
+      - name: Check public API drift across 8 languages
+        run: node testcase/check-api-drift.mjs
 
   # ---------------------------------------------------------------------------
   # Gate 2: per-language unit and known-answer tests.

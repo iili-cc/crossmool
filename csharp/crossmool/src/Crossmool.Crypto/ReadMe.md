@@ -31,19 +31,19 @@
 > 结果只是静默产出错误数据或抛 `CryptographicException`。必须逐个核对调用点。
 >
 > 完整迁移表见 [userdoc/1.8.0-release-notes.md](../../../../userdoc/1.8.0-release-notes.md)，
-> 规范原文见 [userdoc/1.8.0-canonical-api.md](../../../../userdoc/1.8.0-canonical-api.md)。
+> 规范原文见 [userdoc/1.9.0-canonical-api.md](../../../../userdoc/1.9.0-canonical-api.md)。
 
 ## 安装
 
 ```bash
-dotnet add package Crossmool.Crypto --version 1.8.0
+dotnet add package Crossmool.Crypto --version 1.9.1
 ```
 
 或在 `.csproj` 里：
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Crossmool.Crypto" Version="1.8.0" />
+  <PackageReference Include="Crossmool.Crypto" Version="1.9.1" />
 </ItemGroup>
 ```
 
@@ -96,10 +96,10 @@ CBC / ECB **不支持** AAD。
 
 | 成员 | 用途 |
 |------|------|
-| `SM4Util.EncryptGcm(key, plaintext, aad, toBase64)` | 随机 IV 加密（`byte[]? aad`） |
-| `SM4Util.EncryptGcmWithIV(key, plaintext, iv, aad, toBase64)` | 固定 IV 加密 |
+| `SM4Util.EncryptGcm(key, plaintext, aad, toBase64 = false)` | 随机 IV 加密（`byte[]? aad`） |
+| `SM4Util.EncryptGcmWithIV(key, plaintext, iv, aad, toBase64 = false)` | 固定 IV 加密 |
 | `SM4Util.EncryptGcmHex(key, plaintext, aad)` | 随机 IV、Hex 输出 |
-| `SM4Util.EncryptGcmString(key, plainText, aad, toBase64)` | 字符串明文；`aad` 亦可是 `string?`（按 UTF-8 取字节） |
+| `SM4Util.EncryptGcmString(key, plainText, aad, toBase64 = false)` | 字符串明文；`aad` 亦可是 `string?`（按 UTF-8 取字节）；1.9.0 起末位可省略 |
 | `SM4Util.DecryptGcm(key, ciphertextEncoded, aad)` | 解密字节；亦有 `(…, aad, TextFormat)` |
 | `SM4Util.DecryptGcmFromHex(key, ciphertextHex, aad)` | 只吃 Hex 记录 |
 | `SM4Util.DecryptGcmToString(key, ciphertextEncoded, aad)` | 解密为字符串；亦有 `string? aad` / `(…, aad, TextFormat)` |
@@ -110,8 +110,13 @@ string sealedCipher = SM4Util.EncryptGcmString(key, "hello 国密", aad, false);
 string openedPlain  = SM4Util.DecryptGcmToString(key, sealedCipher, aad);
 ```
 
-> `byte[] aad` 是**原始字节**，`string aad` 是**UTF-8 字面量**，两者不要混用。完整契约见
-> [userdoc/public_function_specification.md](../../../../userdoc/public_function_specification.md) §2.5。
+> `byte[] aad` 是**原始字节**，`string aad` 是**UTF-8 字面量**，两者不要混用。
+
+**AAD 默认不用。** 只有「上下文不随密文一起传输、但接收方能用同样规则确定性重算、且需要防止
+重放或把该上下文绑到密文」时才带 AAD（典型：报文头里的 `orderId`、协议版本号）；拿不准就调不带
+`aad` 的重载，空 AAD 与不带 AAD 逐字节相同。决策规则见
+[userdoc/public_function_specification.md](../../../../userdoc/public_function_specification.md) §2.5，
+8 语言逐入口调用样例见 [userdoc/sm4-gcm-call-samples.md](../../../../userdoc/sm4-gcm-call-samples.md)。
 
 ## 老系统兼容模式（SM4-CBC / SM4-ECB，1.6.0 新增）
 
@@ -177,7 +182,9 @@ System.Console.WriteLine($"{text} | {Encoding.UTF8.GetString(back)} | {ecb} | {e
 
 ## 变更记录
 
-- **1.8.0**：**破坏性：仅参数顺序。** 全部 SM2/SM3 公开成员改为**密钥在前、数据在后、签名在原文之后**；SM4-GCM 的 AAD 重载改为 `(key, plaintext[, iv], aad, toBase64)`（1.7.0 里 `aad` 排在 `toBase64` 之后）。方法名、重载数量、返回类型、异常类型与全部线格式不变；1.7.x 与 1.8.0 的密文/签名逐字节一致。迁移表见 [userdoc/1.8.0-release-notes.md](../../../../userdoc/1.8.0-release-notes.md)，规范见 [userdoc/1.8.0-canonical-api.md](../../../../userdoc/1.8.0-canonical-api.md)。
+- **1.9.1**：**无 API、无行为变化。** `<Version>` 推进到 `1.9.1`；1.9.0 的 `toBase64` 默认值与 `in string?` 消歧原样保留。本轮实测 150 项测试全绿。
+- **1.9.0**：**只降低 SM4-GCM 调用摩擦，方法名/参数顺序/线格式/异常类型全部不变。**（1）全部带 AAD 的加密重载（`EncryptGcm(key, plain, aad[, toBase64])`、`EncryptGcmWithIV(key, plain, iv, aad[, toBase64])`、`EncryptGcmString(key, text, aad[, toBase64])`）的末位 `toBase64` 补默认值 `false`，只想给 AAD 时不必再写 `, false`；`EncryptGcm(key, plain, null)` / `EncryptGcmWithIV(key, plain, iv, null)` 从 CS1503 变为可编译（= 无 AAD）。（2）`DecryptGcmToString(key, ct, null)` 从 **CS0121 二义** 变为唯一解析（= 无 AAD）：UTF-8 AAD 重载的形参加了 `in` 修饰（`in string?`，只读引用），重载解析在"同参数类型、一个按值一个按 `in`"的两个候选之间优先按值传入的那个，裸 `null` 于是只解析到 `byte[]?` 重载；既有 `"aad"`／`string` 变量／字符串表达式／`(string?)null` 调用无需修改（`in` 形参照样接收字面量与表达式，按值传入，调用点不必写 `in`），UTF-8 编码与 Tag 语义不变，空 AAD 与不带 AAD 的密文仍逐字节相同。本轮实测 150 项测试全绿。
+- **1.8.0**：**破坏性：仅参数顺序。** 全部 SM2/SM3 公开成员改为**密钥在前、数据在后、签名在原文之后**；SM4-GCM 的 AAD 重载改为 `(key, plaintext[, iv], aad, toBase64)`（1.7.0 里 `aad` 排在 `toBase64` 之后）。方法名、重载数量、返回类型、异常类型与全部线格式不变；1.7.x 与 1.8.0 的密文/签名逐字节一致。迁移表见 [userdoc/1.8.0-release-notes.md](../../../../userdoc/1.8.0-release-notes.md)，规范见 [userdoc/1.9.0-canonical-api.md](../../../../userdoc/1.9.0-canonical-api.md)。
 - **1.7.0**：SM4-GCM 新增**可选 AAD**。AAD 只进 Tag、不进线格式（仍是 `Hex(IV‖CT‖Tag)`），不带 AAD 的输出与旧接口逐字节相同。
 - **1.6.0**：新增 SM4-CBC / SM4-ECB，均标 `[Obsolete]`（CS0618 警告），仅用于兼容固化 `SM4/CBC/PKCS7`、`SM4/ECB/PKCS7` 的老系统；新项目一律用 SM4-GCM。GCM 行为与线格式不变。
 - **1.5.1**：`SM4Util` 保持 PascalCase 命名，未改名以免破坏已有代码。

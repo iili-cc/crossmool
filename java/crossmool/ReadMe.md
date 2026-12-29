@@ -16,6 +16,17 @@ String cipher = SM2Util.encrypt(publicKeyHex, "hello 国密");
 String plain  = SM2Util.decrypt(privateKeyHex, cipher);
 ```
 
+> **1.9.1（当前）**：无 API、无行为变化，仅 POM 版本推进到 `1.9.1` 并纳入三道门禁；1.9.0 的内部重构与 §6.3 缺失重载补齐原样保留。
+
+## 1.9.0 变更（公开 API 一字不变，只收敛内部实现）
+
+1.9.0 对 Java 是**纯内部重构**：`SM4Util` / `SM2Util` / `SM3Util` 共 55 个 public 成员的签名、参数顺序、返回类型、异常类型与线格式与 1.8.0 完全一致（本版 diff 里没有任何 `public` 签名行变化），已编译的调用方**一行都不用改**。
+
+1. **四条重复的 native GCM 路径收敛成一对内部方法**：`gcmSeal(...)` / `gcmOpen(...)`。线格式拼装（`Hex/Base64(IV[12]‖CT‖Tag[16])`、Hex/Base64 自动识别、字符串转码）统一走一处；此前 hex / base64 / string 等入口各有一份等价实现，改一处容易漏三处。
+2. **行为逐字节不变**：同一 key / IV / 明文 / AAD 产出的密文、同一密文的解密结果与 1.8.0 完全一致；空 AAD ≡ 不带 AAD；AAD 不一致仍抛 `SecurityException("SM4 GCM authentication failed: …")`。
+3. **SM4-GCM 的 AAD 默认不用**：见下文 AAD 一节。决策规则见 `userdoc/public_function_specification.md` §2.5，8 语言逐入口调用样例见 `userdoc/sm4-gcm-call-samples.md`。
+4. 本轮实测用例数：**95 项**（`mvn test`；1.8.0 是 94 项，新增 1 项覆盖收敛后的统一路径）。
+
 ## 1.8.0 参数顺序变更
 
 1.8.0 把 8 种语言的全部公开函数统一成同一套参数顺序：**密钥最前，数据其次，IV / 签名 / AAD 居中，编码开关垫底**。Java 此前那批 `(数据, 密钥)` 的旧顺序全部改成密钥在前——其它 7 种语言本来就是这样，本版是把 Java 拉齐。函数名、返回类型、异常类型与线格式一律不变。
@@ -36,7 +47,7 @@ String plain  = SM2Util.decrypt(privateKeyHex, cipher);
 
 > ⚠️ **同类型相邻参数换序，编译器不会报错**：`String,String` / `byte[],byte[]` 换来换去完全能编译（只是结果错），Java 编译器给不出任何提示，必须逐个核对调用点。
 >
-> 跨语言完整迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见 [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md)。
+> 跨语言完整迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见 [userdoc/1.9.0-canonical-api.md](../../userdoc/1.9.0-canonical-api.md)。
 
 ## Install
 
@@ -44,7 +55,7 @@ String plain  = SM2Util.decrypt(privateKeyHex, cipher);
 <dependency>
   <groupId>cc.iili.tools</groupId>
   <artifactId>crossmool</artifactId>
-  <version>1.8.0</version>
+  <version>1.9.1</version>
 </dependency>
 ```
 
@@ -158,8 +169,13 @@ byte[] opened  = SM4Util.decryptGcm(key, sealed_, aad);
 ```
 
 > `aad` 传 `null` 等同空 AAD；AAD 在 BC 路径进 `AEADParameters`，在 JCA 路径进
-> `Cipher.updateAAD`（`GCMParameterSpec(…, aad)` 要到 JDK 22 才有）。完整契约见
-> [userdoc/public_function_specification.md](../../userdoc/public_function_specification.md) §2.5。
+> `Cipher.updateAAD`（`GCMParameterSpec(…, aad)` 要到 JDK 22 才有）。
+
+**AAD 默认不用。** 只有「上下文不随密文一起传输、但接收方能用同样规则确定性重算、且需要防止
+重放或把该上下文绑到密文」时才带 AAD（典型：报文头里的 `orderId`、协议版本号）；拿不准就少传
+`aad`，空 AAD 与不带 AAD 的输出逐字节相同。决策规则见
+[userdoc/public_function_specification.md](../../userdoc/public_function_specification.md) §2.5，
+8 语言逐入口调用样例见 [userdoc/sm4-gcm-call-samples.md](../../userdoc/sm4-gcm-call-samples.md)。
 
 ### SM4-CBC / SM4-ECB（⚠️ DEPRECATED，仅用于兼容老系统）
 
@@ -317,7 +333,7 @@ public class LegacySm4Demo {
    `@Deprecated` status of SM4-CBC/ECB, and every wire format (`C1C3C2`,
    `Hex/Base64(IV‖CT‖Tag)`, `Hex(IV‖CT)`, `Hex(CT)`).
 3. Migration table for all eight languages: [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md);
-   canonical spec: [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md).
+   canonical spec: [userdoc/1.9.0-canonical-api.md](../../userdoc/1.9.0-canonical-api.md).
 
 ## 1.6.0 changes
 

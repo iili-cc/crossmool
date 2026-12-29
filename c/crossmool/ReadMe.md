@@ -12,6 +12,17 @@ C 语言实现的国密算法（SM2、SM3、SM4）工具库，基于 GmSSL 开�
 - **字符集支持**: 默认 UTF-8，支持其他常用字符集
 - **跨平台**: 代码为 C99/C20 兼容写法；**已验证工具链为 MSVC（VS 2019+/VS 2022/VS 2026）**，GCC/Clang 需自行编译 GmSSL 后使用，尚未在发布流程中验证
 
+> **1.9.1（当前）**：无 API、无头文件语义变化；只修打包与教学代码——`samples/*.c` 的 54 处裸 `free()` 全部换成 `crossmool_free()`，归还包括 `crossmool_sm2_keypair_free()` / `crossmool_sm2_cipher_sig_pair_free()`（不要写成 `*_crossmool_free`，那是编不过的）；`testcase/` 改为「只收能重跑门禁的最小集」后，版本/漂移/矩阵三道门禁首次进入源码管理。
+
+## 1.9.0 变更（只固化所有权与成功判据，公开 API 不变）
+
+1.9.0 的 C 公开 API（函数名、参数顺序、错误码、线格式）与 1.8.0 **逐字一致**，改动只在头文件注释与两处容易被误用的约定上：
+
+1. **所有权统一到 `crossmool_free()`**：`crossmool_sm2.h` / `crossmool_sm3.h` / `crossmool_sm4.h` 里每个库内分配出参的 `@note` 都写明「必须用 `crossmool_free()` 释放；直接用 `free()` 在跨 CRT / 不同 VS 运行时版本下会破坏堆」。库与 EXE 链接不同 CRT / 不同 VS 运行时版本时两侧堆不同源，`free()` 会在后续某个无关分配点崩，症状看着与密文无关。
+2. **成功判据只认 `CROSSMOOL_SUCCESS`（0）**：本库**没有** `CROSSMOOL_OK` 宏（`crossmool_error.h` 已注明）。写 `CROSSMOOL_OK` 会编译不过（未定义标识符）；若自己补一个同义宏，则可能把失败当成功。判成功一律写 `rc == CROSSMOOL_SUCCESS`。
+3. **SM4-GCM 的 AAD 默认不用**：只有「上下文不随密文一起传输、但可确定性重算、且需要防止重放/把上下文绑定到密文」时才带 AAD；决策规则见 `userdoc/public_function_specification.md` §2.5，8 语言逐入口调用样例见 `userdoc/sm4-gcm-call-samples.md`。
+4. 本轮实测用例数：**356 项**（`ctest -C Release`）。
+
 ## 1.8.0 参数顺序变更
 
 1.8.0 把 8 种语言的全部公开函数统一成同一套参数顺序：**密钥最前，数据其次，IV / 签名 / AAD 居中，编码与出参垫底**；C 额外遵守「显式 `len` 紧跟其数据、`out` / `out_len` 永远最后」。函数名、返回值、错误码与线格式一律不变。
@@ -31,7 +42,7 @@ C 语言实现的国密算法（SM2、SM3、SM4）工具库，基于 GmSSL 开�
 
 > ⚠️ **同类型相邻参数换序，编译器不会报错**（`const char*` / `const unsigned char*` 互相替换只会得到更深的警告或干脆静默通过），必须逐个核对调用点，不要依赖编译报错。
 >
-> 跨语言完整迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见 [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md)。
+> 跨语言完整迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见 [userdoc/1.9.0-canonical-api.md](../../userdoc/1.9.0-canonical-api.md)。
 
 ## 构建要求
 
@@ -263,7 +274,7 @@ AAD 只进 Tag、不进密文，所以**不能随密文传给对端，必须由�
 
 | 函数 | 用途 |
 |------|------|
-| `crossmool_sm4_encrypt_gcm_hex_aad` | 随机 IV + Hex 输出，业务报文默认选这条 |
+| `crossmool_sm4_encrypt_gcm_hex_aad` | 随机 IV + Hex 输出；**只在确实需要 AAD 时用**，普通业务报文默认走不带 `_aad` 的 `crossmool_sm4_encrypt_gcm_hex` |
 | `crossmool_sm4_encrypt_gcm_hex_iv_aad` | 固定 IV + Hex 输出，只用于复现向量 |
 | `crossmool_sm4_encrypt_gcm_base64_aad` | 随机 IV + Base64 输出 |
 | `crossmool_sm4_encrypt_gcm_base64_iv_aad` | 固定 IV + Base64 输出 |
@@ -294,8 +305,9 @@ crossmool_free(sealed);
 crossmool_free(opened);
 ```
 
-`aad` 传 `NULL` 时 `aad_len` 必须为 `0`，否则返回 `CROSSMOOL_ERR_INVALID_PARAM`。完整契约见
-`userdoc/public_function_specification.md` §2.5，背景与门禁见 `userdoc/1.7.0-release-notes.md` §4.1。
+`aad` 传 `NULL` 时 `aad_len` 必须为 `0`，否则返回 `CROSSMOOL_ERR_INVALID_PARAM`。
+
+**AAD 默认不用。** 只有「上下文不随密文一起传输、但接收方能用同样规则确定性重算、且需要防止重放或把该上下文绑到密文」时才带 AAD（典型：报文头里的 `orderId`、协议版本号）；拿不准就传 `NULL`，空 AAD 与不带 AAD 逐字节相同。完整决策规则见 `userdoc/public_function_specification.md` §2.5，8 语言逐入口调用样例见 `userdoc/sm4-gcm-call-samples.md`，背景与门禁见 `userdoc/1.7.0-release-notes.md` §4.1。
 
 ### SM4-CBC / SM4-ECB（⚠️ DEPRECATED，仅用于兼容老系统）
 
@@ -513,7 +525,7 @@ GPLv3 License
 
 ## 标准发布包结构
 
-crossmool-1.8.0-x64/
+crossmool-1.9.1-x64/
 ├── include/
 │   ├── crossmool.h
 │   ├── crossmool_error.h

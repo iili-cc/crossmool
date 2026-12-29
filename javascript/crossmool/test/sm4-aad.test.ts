@@ -1,6 +1,7 @@
 import { createCipheriv, type CipherGCM } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import { SM4Util } from '../src/SM4Util';
+import * as SM4Module from '../src/SM4Util';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -202,7 +203,7 @@ describe('SM4 GCM AAD — empty AAD is byte-identical to the legacy API', () => 
   });
 });
 
-describe('SM4 GCM canonical tail order (1.8.0: aad before the encoding switch)', () => {
+describe('SM4 GCM canonical tail order (1.9.0: aad before the encoding switch)', () => {
   const plain = utf8ToBytes('legacy call sites');
   const aad = utf8ToBytes('legacy-aad');
 
@@ -340,5 +341,135 @@ describe('SM4 GCM — the omitted-AAD path is the same core with empty AAD', () 
     const hexNoAad = SM4Util.encryptGcmStringWithAadBase64(KEY, text, IV);
     expect(SM4Util.decryptGcmToStringWithAad(KEY, hexNoAad)).toBe(text);
     expect(SM4Util.decryptGcmToString(KEY, hexNoAad, new Uint8Array(0))).toBe(text);
+  });
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// 1.9.0 usability fixes (two "easy to trip over" traps closed).
+//
+// 1. `iv: null` now means exactly what omitting `iv` means: generate a random
+//    IV. Before 1.9.0 `aad: null` was accepted but `iv: null` reached the
+//    12-byte length check and threw, so the two neighbouring optional byte
+//    parameters disagreed. Only a non-null IV of the wrong length still throws.
+// 2. The empty AAD is no longer a module-level shared `Uint8Array`. A shared
+//    typed array cannot be made reliably read-only (its elements stay writable
+//    and Object.freeze throws on it), so the "no AAD" value is created fresh on
+//    demand and is never exported: there is no buffer for anyone to poison.
+// ────────────────────────────────────────────────────────────────────────────
+
+function embeddedIvHex(wireHex: string): string {
+  return wireHex.slice(0, 24);
+}
+
+describe('SM4 GCM 1.9.0 — iv: null is "generate a random IV", like omitted iv', () => {
+  const pt = utf8ToBytes('iv null payload');
+  const text = 'iv null payload';
+  const aad = utf8ToBytes('tenant=acme;v=1');
+  const wireLen = 12 + pt.length + 16;
+
+  test('every iv-taking GCM entry point accepts iv: null and embeds a fresh 12-byte IV', () => {
+    const cases: Array<[string, string, boolean]> = [
+      ['encryptGcm', SM4Util.encryptGcm(KEY, pt, null), false],
+      ['encryptGcmWithIv', SM4Util.encryptGcmWithIv(KEY, pt, null), false],
+      ['encryptGcmHex', SM4Util.encryptGcmHex(KEY, pt, null), false],
+      ['encryptGcmWithAad', SM4Util.encryptGcmWithAad(KEY, pt, null), false],
+      ['encryptGcmWithAadHex', SM4Util.encryptGcmWithAadHex(KEY, pt, null), false],
+      ['encryptGcmString', SM4Util.encryptGcmString(KEY, text, null), true],
+      ['encryptGcmStringWithAad', SM4Util.encryptGcmStringWithAad(KEY, text, null), true]
+    ];
+    for (const [name, wire, isString] of cases) {
+      expect(wire.length, name).toBe(wireLen * 2);
+      expect(embeddedIvHex(wire), name).not.toBe(bytesToHex(IV));
+      // A null IV must still produce a decryptable payload (random, not broken).
+      expect(isString ? SM4Util.decryptGcmToString(KEY, wire) : bytesToUtf8(SM4Util.decryptGcm(KEY, wire)), name).toBe(text);
+    }
+
+    // null is "random", not "reuse": two calls must not share an IV.
+    expect(embeddedIvHex(SM4Util.encryptGcm(KEY, pt, null))).not.toBe(
+      embeddedIvHex(SM4Util.encryptGcm(KEY, pt, null))
+    );
+
+    const b64 = SM4Util.encryptGcmBase64(KEY, pt, null);
+    expect(base64ToBytes(b64).length).toBe(wireLen);
+    expect(bytesToUtf8(SM4Util.decryptGcm(KEY, b64))).toBe(text);
+
+    const b64Aad = SM4Util.encryptGcmWithAadBase64(KEY, pt, null, aad);
+    expect(bytesToUtf8(SM4Util.decryptGcmWithAadFromBase64(KEY, b64Aad, aad))).toBe(text);
+    expect(
+      SM4Util.decryptGcmToStringWithAad(KEY, SM4Util.encryptGcmStringWithAadBase64(KEY, text, null, aad), aad)
+    ).toBe(text);
+  });
+
+  test('iv: null combined with AAD still authenticates the AAD (null is not "drop the AAD")', () => {
+    const ct = SM4Util.encryptGcm(KEY, pt, null, aad);
+    expect(bytesToUtf8(SM4Util.decryptGcm(KEY, ct, aad))).toBe(text);
+    expect(() => SM4Util.decryptGcm(KEY, ct)).toThrow(/authentication failed/);
+
+    const ctWithAad = SM4Util.encryptGcmWithAad(KEY, pt, null, aad);
+    expect(bytesToUtf8(SM4Util.decryptGcmWithAad(KEY, ctWithAad, aad))).toBe(text);
+    expect(() => SM4Util.decryptGcmWithAad(KEY, ctWithAad, null)).toThrow(/authentication failed/);
+  });
+
+  test('omitted, undefined and null iv are the same call path; a 12-byte IV is still deterministic', () => {
+    // Fixed IV keeps the deterministic/vector contract, unchanged by the 1.9.0
+    // `iv: null` relaxation: 12 bytes are still 12 bytes.
+    expect(SM4Util.encryptGcm(KEY, pt, IV)).toBe(opensslGcmWire(hexToBytes(KEY), IV, pt, new Uint8Array(0)));
+    expect(SM4Util.encryptGcmWithIv(KEY, pt, IV)).toBe(SM4Util.encryptGcm(KEY, pt, IV));
+    // undefined / omitted are the random-IV path, same as null (no fixed IV).
+    expect(embeddedIvHex(SM4Util.encryptGcm(KEY, pt, undefined))).not.toBe(bytesToHex(IV));
+    expect(embeddedIvHex(SM4Util.encryptGcm(KEY, pt))).not.toBe(bytesToHex(IV));
+  });
+
+  test('a non-null IV of the wrong length still throws (null is the only lenient value)', () => {
+    for (const bad of [new Uint8Array(0), new Uint8Array(11), new Uint8Array(13), new Uint8Array(16)]) {
+      expect(() => SM4Util.encryptGcm(KEY, pt, bad)).toThrow(/GCM IV must be 12 bytes/);
+      expect(() => SM4Util.encryptGcmWithIv(KEY, pt, bad)).toThrow(/GCM IV must be 12 bytes/);
+      expect(() => SM4Util.encryptGcmHex(KEY, pt, bad)).toThrow(/GCM IV must be 12 bytes/);
+      expect(() => SM4Util.encryptGcmBase64(KEY, pt, bad)).toThrow(/GCM IV must be 12 bytes/);
+      expect(() => SM4Util.encryptGcmWithAad(KEY, pt, bad, aad)).toThrow(/GCM IV must be 12 bytes/);
+      expect(() => SM4Util.encryptGcmString(KEY, text, bad)).toThrow(/GCM IV must be 12 bytes/);
+    }
+  });
+});
+
+describe('SM4 GCM 1.9.0 — the empty AAD is not shared mutable module state', () => {
+  const pt = utf8ToBytes('empty aad is not shared');
+  const baseline = SM4Util.encryptGcm(KEY, pt, IV); // fixed IV ⇒ byte comparison works
+
+  test('the module exposes no AAD buffer, so there is nothing an outsider could rewrite', () => {
+    expect('EMPTY_AAD' in SM4Module).toBe(false);
+    const exportedByteBuffers = Object.values(SM4Module as unknown as Record<string, unknown>).filter(
+      (value) => value instanceof Uint8Array
+    );
+    expect(exportedByteBuffers).toHaveLength(0);
+  });
+
+  test('no poisoning path: every "no AAD" call stays byte-identical, caller buffers are never aliased', () => {
+    expect(SM4Util.encryptGcmWithAad(KEY, pt, IV)).toBe(baseline);
+
+    // A caller-owned empty buffer is read once per call; the library keeps no
+    // reference to it, and rewriting it afterwards changes nothing.
+    const callerEmpty = new Uint8Array(0);
+    expect(SM4Util.encryptGcmWithAad(KEY, pt, IV, callerEmpty)).toBe(baseline);
+    callerEmpty[0] = 0xff; // out-of-range write on a 0-length view: ignored
+    expect(callerEmpty.byteLength).toBe(0);
+    expect(SM4Util.encryptGcmWithAad(KEY, pt, IV, callerEmpty)).toBe(baseline);
+
+    // 100 repeated empty-AAD calls: no drift, i.e. no accumulating shared state.
+    for (let i = 0; i < 100; i++) {
+      expect(SM4Util.encryptGcmWithAad(KEY, pt, IV)).toBe(baseline);
+      expect(SM4Util.encryptGcmWithAad(KEY, pt, IV, null)).toBe(baseline);
+      expect(SM4Util.encryptGcmWithAad(KEY, pt, IV, new Uint8Array(0))).toBe(baseline);
+    }
+  });
+
+  test('immutability does not rely on Object.freeze (which cannot lock typed-array elements)', () => {
+    // Object.freeze on a typed array that owns elements throws, so "freeze the
+    // shared empty buffer" is not a workable lock; the module uses "no shared
+    // buffer" instead, and a frozen empty view behaves like any other empty AAD.
+    expect(() => Object.freeze(new Uint8Array(1))).toThrow(TypeError);
+    const frozenEmpty = Object.freeze(new Uint8Array(0)) as unknown as Uint8Array;
+    expect(SM4Util.encryptGcmWithAad(KEY, pt, IV, frozenEmpty)).toBe(baseline);
+    expect(SM4Util.encryptGcmWithAad(KEY, pt, IV)).toBe(baseline);
   });
 });

@@ -448,9 +448,9 @@ class SM4Util:
         （:func:`_normalize_aad` 把 ``None`` 与 ``b''`` 统一成 ``b''``），
         输出逐字节相同，线格式不因是否传 AAD 而改变。
 
-        `iv` is optional and exists for known-answer tests and interoperable
-        fixtures. Production callers must omit it: reusing an IV with the same
-        key destroys GCM confidentiality and authenticity.
+        ``iv`` 默认 ``None``（随机 IV）。固定 IV 仅用于可复现场景
+        （已知答案测试、跨语言夹具、老报文互通）；生产调用方必须省略，同一密钥
+        重复使用 IV 会同时摧毁 GCM 的机密性与真实性。
         """
         if len(key) != 16:
             raise ValueError('SM4 key must be 16 bytes')
@@ -515,6 +515,8 @@ class SM4Util:
 
         ``aad`` 不传（默认 ``b''``）等价于不使用 AAD，Tag 语义与不带 AAD 完全一致。
         转发到 :meth:`encrypt_gcm`（单一核心），不因缺省 AAD 走独立分支。
+
+        ``iv`` 默认 ``None``（随机 IV）；固定 IV 仅用于可复现场景。
         """
         return SM4Util.encrypt_gcm(key, plaintext, iv=iv, to_base64=False, aad=aad)
 
@@ -525,6 +527,8 @@ class SM4Util:
 
         ``aad`` 不传（默认 ``b''``）等价于不使用 AAD，Tag 语义与不带 AAD 完全一致。
         转发到 :meth:`encrypt_gcm`（单一核心），不因缺省 AAD 走独立分支。
+
+        ``iv`` 默认 ``None``（随机 IV）；固定 IV 仅用于可复现场景。
         """
         return SM4Util.encrypt_gcm(key, plaintext, iv=iv, to_base64=True, aad=aad)
 
@@ -553,17 +557,27 @@ class SM4Util:
 
     @staticmethod
     def encrypt_gcm_string(key: bytes, plain_text: str, aad: Optional[bytes] = b'',
-                           to_base64: bool = False) -> str:
+                           to_base64: bool = False, *, iv: Optional[bytes] = None) -> str:
         """SM4 GCM encrypt a UTF-8 string.
 
         1.8.0 规范尾部顺序 ``(key, plain_text, aad, to_base64)``：AAD 在编码开关之前，
-        ``to_base64`` 永远是最后一个参数。
+        ``to_base64`` 永远是最后一个位置参数。1.9.0 起追加**关键字专用**的 ``iv``
+        （``*`` 之后、默认 ``None``=随机 IV）：老的位置参数调用逐字节不变，规范顺序
+        ``key → data → iv → aad`` 用关键字写成
+        ``encrypt_gcm_string(key, text, iv=iv, aad=aad)`` 即可。
 
         ``aad`` 不传（默认 ``b''``）等价于不使用 AAD，Tag 语义与不带 AAD 完全一致。
-        转发到 :meth:`encrypt_gcm`（单一核心），不因缺省 AAD 走独立分支。
+        转发到 :meth:`encrypt_gcm`（单一核心），不因缺省 AAD 走独立分支；指定 ``iv``
+        时转调既有具名出口 :meth:`encrypt_gcm_string_with_iv` /
+        :meth:`encrypt_gcm_string_with_iv_base64`（薄包装，不复制密码逻辑）。
+
+        固定 IV 仅用于可复现场景（已知答案测试、跨语言夹具、老报文互通）；生产调用方
+        必须省略，同一密钥重复使用 IV 会同时摧毁 GCM 的机密性与真实性。
         """
-        return SM4Util.encrypt_gcm(key, plain_text.encode('utf-8'),
-                                   aad=aad, to_base64=to_base64)
+        if to_base64:
+            return SM4Util.encrypt_gcm_string_with_iv_base64(
+                key, plain_text, iv=iv, aad=aad)
+        return SM4Util.encrypt_gcm_string_with_iv(key, plain_text, iv=iv, aad=aad)
 
     @staticmethod
     def encrypt_gcm_string_with_iv(key: bytes, plain_text: str, iv: Optional[bytes] = None,
@@ -574,6 +588,8 @@ class SM4Util:
 
         ``aad`` 不传（默认 ``b''``）等价于不使用 AAD，Tag 语义与不带 AAD 完全一致。
         转发到 :meth:`encrypt_gcm`（单一核心），不因缺省 AAD 走独立分支。
+
+        ``iv`` 默认 ``None``（随机 IV）；固定 IV 仅用于可复现场景。
         """
         return SM4Util.encrypt_gcm(key, plain_text.encode('utf-8'), iv=iv,
                                    to_base64=False, aad=aad)
@@ -586,6 +602,8 @@ class SM4Util:
 
         ``aad`` 不传（默认 ``b''``）等价于不使用 AAD，Tag 语义与不带 AAD 完全一致。
         转发到 :meth:`encrypt_gcm`（单一核心），不因缺省 AAD 走独立分支。
+
+        ``iv`` 默认 ``None``（随机 IV）；固定 IV 仅用于可复现场景。
         """
         return SM4Util.encrypt_gcm(key, plain_text.encode('utf-8'), iv=iv,
                                    to_base64=True, aad=aad)

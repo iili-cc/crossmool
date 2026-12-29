@@ -11,6 +11,28 @@ one language can be consumed by another.
 - SM4: GCM with a 96-bit IV and a 128-bit tag, wire format `Hex(IV||CT||Tag)`.
 - SM3/HMAC-SM3: 32-byte digest, HEX by default.
 
+> **1.9.1 (current)**: no API change. Only `const Version` moves to `"1.9.1"`; the `1.9.0` IV rule (nil/empty IV → random) is unchanged.
+
+## 1.9.0 changes (new string decrypt entry + one unified IV rule)
+
+Go's 1.9.0 keeps every function name, argument order, return type and wire format from
+1.8.0. Two things change, one of them observable:
+
+1. **New `DecryptGcmToStringWithAAD(key []byte, ciphertextEncoded string, aad []byte)`**.
+   Before it, a caller that needed AAD *and* a UTF-8 string had to either take
+   `DecryptGcmStringWithAAD` (Hex only) or decode the bytes by hand. It sits next to
+   `DecryptGcmStringWithAAD` and accepts Hex **or** Base64 records like `DecryptGcmWithAAD`.
+2. **One IV rule across the whole `EncryptGcm*` family**: `nil` or an empty `[]byte` means
+   “pick a random 12-byte IV”, and a non-empty IV of any length other than 12 bytes is an
+   error. **This is a behavior change for `EncryptGcmWithIV` and `EncryptGcmWithIVAndAAD`**:
+   in 1.8.0 (and earlier) passing `nil` there raised an error, now it produces a random IV
+   exactly like omitting the IV. Code that relied on `nil` failing as a validation gate must
+   check the length itself.
+3. SM4-GCM keeps **AAD off by default** — see the AAD section below; decision rules live in
+   `userdoc/public_function_specification.md` §2.5, and per-entry call samples for all eight
+   languages in `userdoc/sm4-gcm-call-samples.md`.
+4. Measured test count for this release: **101** (`go test ./...`).
+
 ## 1.8.0 argument order (breaking change)
 
 1.8.0 makes all eight languages use one argument order: **key first, data second, then
@@ -35,7 +57,7 @@ this section lists what moved and what to re-check.
 > stay silent while the call silently produces garbage. Check every call site by hand.
 >
 > Full cross-language migration table: [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md);
-> canonical spec: [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md).
+> canonical spec: [userdoc/1.9.0-canonical-api.md](../../userdoc/1.9.0-canonical-api.md).
 
 ## Install
 
@@ -45,7 +67,7 @@ one of these instead:
 
 ```go
 // go.mod - same repository
-require cc.iili.tools/crossmool v1.8.0
+require cc.iili.tools/crossmool v1.9.1
 replace cc.iili.tools/crossmool => ../crossmool/golang/crossmool
 ```
 
@@ -164,6 +186,7 @@ delegation to the AAD version with `nil`, so the output is byte-identical to “
 | `DecryptGcmHexWithAAD(key, hexStr, aad)` | decrypt a Hex record |
 | `DecryptGcmStringWithAAD(keyHex, cipherHex, aad)` | decrypt a Hex record to string |
 | `DecryptGcmWithAAD(key, encodedData, aad)` | auto-detect Hex/Base64 (available since 1.6.0) |
+| `DecryptGcmToStringWithAAD(key, encodedData, aad)` | decrypt to a UTF-8 string, auto-detect Hex/Base64 (**new in 1.9.0**) |
 
 ```go
 key, err := cm.GenerateKey()                                                    // 16 bytes
@@ -179,7 +202,14 @@ if errors.Is(err, cm.ErrGCMAuth) {
 fmt.Println(string(opened))
 ```
 
-> Full contract: `userdoc/public_function_specification.md` §2.5.
+> **AAD off by default.** Reach for AAD only when the context does *not* travel with the
+> ciphertext, can be recomputed deterministically by the receiver, and needs replay
+> protection or binding to the ciphertext (a header `orderId`, a protocol version). When in
+> doubt, call the function without the `WithAAD` suffix — an empty AAD is byte-identical to
+> no AAD.
+>
+> Full contract: `userdoc/public_function_specification.md` §2.5. Per-entry call samples for
+> all eight languages: `userdoc/sm4-gcm-call-samples.md`.
 
 ## Errors
 
@@ -392,7 +422,7 @@ What it does **not** guarantee:
   errors (`ErrEmptyPlaintext`, `ErrDecrypt`, `ErrGCMAuth`, `ErrSM4Padding`), the
   `// Deprecated:` status of SM4-CBC/ECB, and every wire format.
 - Full migration table: [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md);
-  canonical spec: [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md).
+  canonical spec: [userdoc/1.9.0-canonical-api.md](../../userdoc/1.9.0-canonical-api.md).
 
 ## 1.6.0 changes
 

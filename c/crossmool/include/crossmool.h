@@ -10,9 +10,9 @@
 
 // 版本信息
 #define CROSSMOOL_VERSION_MAJOR 1
-#define CROSSMOOL_VERSION_MINOR 8
-#define CROSSMOOL_VERSION_PATCH 0
-#define CROSSMOOL_VERSION_STRING "1.8.0"
+#define CROSSMOOL_VERSION_MINOR 9
+#define CROSSMOOL_VERSION_PATCH 1
+#define CROSSMOOL_VERSION_STRING "1.9.1"
 
 // 包含所有子头文件
 #include "crossmool_error.h"

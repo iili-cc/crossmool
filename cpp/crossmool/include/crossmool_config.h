@@ -1,6 +1,13 @@
 #ifndef CROSSMOOL_CONFIG_H
 #define CROSSMOOL_CONFIG_H
 
+// Library version — keep in sync with project(crossmool-cpp VERSION ...) in
+// CMakeLists.txt. Consumers can print it at runtime without linking a symbol.
+#define CROSSMOOL_CPP_VERSION "1.9.1"
+#define CROSSMOOL_CPP_VERSION_MAJOR 1
+#define CROSSMOOL_CPP_VERSION_MINOR 9
+#define CROSSMOOL_CPP_VERSION_PATCH 1
+
 // DLL export / import control
 #ifdef _MSC_VER
   #ifdef CROSSMOOL_BUILD_DLL

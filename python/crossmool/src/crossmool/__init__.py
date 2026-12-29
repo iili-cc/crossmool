@@ -8,4 +8,4 @@ __all__ = [
     "SM4Util",
 ]
 
-__version__ = "1.8.0"
+__version__ = "1.9.1"

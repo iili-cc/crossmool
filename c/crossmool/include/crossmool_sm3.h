@@ -33,7 +33,7 @@ CROSSMOOL_API int crossmool_sm3_digest(
  * @param data_len 数据长度
  * @param digest_hex 输出参数
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 digest_hex 内存
+ * @note digest_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm3_digest_to_hex(
     const unsigned char* data,
@@ -43,6 +43,7 @@ CROSSMOOL_API int crossmool_sm3_digest_to_hex(
 
 /**
  * SM3 杂凑（字节数组输入，返回 Base64 字符串）
+ * @note digest_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm3_digest_to_base64(
     const unsigned char* data,
@@ -56,7 +57,7 @@ CROSSMOOL_API int crossmool_sm3_digest_to_base64(
  * @param charset 字符集（NULL 表示 UTF-8）
  * @param digest_hex 输出 HEX 杂凑值
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 digest_hex 内存
+ * @note digest_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm3_digest_str(
     const char* str,
@@ -66,6 +67,7 @@ CROSSMOOL_API int crossmool_sm3_digest_str(
 
 /**
  * SM3 杂凑（字符串输入，返回 Base64 字符串）
+ * @note digest_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm3_digest_str_to_base64(
     const char* str,
@@ -82,7 +84,7 @@ CROSSMOOL_API int crossmool_sm3_digest_str_to_base64(
  * @param key_length 密钥长度（字节，至少 32）
  * @param key 输出参数，存储生成的密钥
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 key 内存
+ * @note key 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm3_generate_hmac_key(
     size_t key_length,
@@ -100,7 +102,7 @@ CROSSMOOL_API int crossmool_sm3_generate_hmac_key(
  * @param key_length 密钥长度（字节，至少 32，推荐 32）
  * @param key_hex 输出参数，存储 HEX 密钥字符串（小写，长度为 2*key_length）
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 crossmool_free() 释放 key_hex（或 free()）
+ * @note key_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm3_generate_hmac_key_hex(
     size_t key_length,
@@ -127,6 +129,7 @@ CROSSMOOL_API int crossmool_sm3_hmac(
 
 /**
  * HMAC-SM3（HEX 编码密钥，字节数组数据，返回 HEX 字符串）
+ * @note hmac_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm3_hmac_hex(
     const char* key_hex,
@@ -144,7 +147,7 @@ CROSSMOOL_API int crossmool_sm3_hmac_hex(
  * @param data_charset 数据字符集（NULL 表示 UTF-8）
  * @param hmac_hex 输出 HEX 格式 HMAC 值
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 hmac_hex 内存
+ * @note hmac_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm3_hmac_str(
     const char* key_str,
@@ -160,6 +163,7 @@ CROSSMOOL_API int crossmool_sm3_hmac_str(
  * @param data 输入数据（支持 HEX、Base64 或 UTF-8 字符串）
  * @param mac_hex 输出参数，存储 HEX 编码的 HMAC 值
  * @return 成功返回 0，失败返回负数错误码
+ * @note mac_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm3_hmac_to_hex(
     const char* key,
@@ -169,6 +173,7 @@ CROSSMOOL_API int crossmool_sm3_hmac_to_hex(
 
 /**
  * HMAC-SM3（字符串接口，返回 Base64）
+ * @note mac_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm3_hmac_to_base64(
     const char* key,

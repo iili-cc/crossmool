@@ -165,10 +165,10 @@ func TestSM4_GCMAuthTypedError(t *testing.T) {
 	}
 }
 
-// TestVersionReports150 keeps the probe's meta.version derivable from the
+// TestVersionReports190 keeps the probe's meta.version derivable from the
 // library constant so the vector stamp cannot drift from the release.
-func TestVersionReports180(t *testing.T) {
-	if Version != "1.8.0" {
-		t.Fatalf("Version = %q, want 1.8.0", Version)
+func TestVersionReports190(t *testing.T) {
+	if Version != "1.9.1" {
+		t.Fatalf("Version = %q, want 1.9.0", Version)
 	}
 }

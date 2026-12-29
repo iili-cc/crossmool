@@ -104,10 +104,11 @@ static void test_util(void) {
         (void)e_rt; (void)e_rt_len;
     }
 
-    /* version */
+    /* version: 同时校验宏与发布号字面量，避免头文件宏与发布版本脱节 */
     const char* ver = crossmool_version();
     TEST("version not null", ver != NULL);
-    TEST("version is 1.4.2", ver != NULL && strcmp(ver, CROSSMOOL_VERSION_STRING) == 0);
+    TEST("version is 1.9.0",
+         ver != NULL && strcmp(ver, CROSSMOOL_VERSION_STRING) == 0 && strcmp(ver, "1.9.1") == 0);
 
     /* error_string */
     TEST("error_string(0)", strcmp(crossmool_error_string(0), "Success") == 0);

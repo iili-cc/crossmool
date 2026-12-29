@@ -46,7 +46,7 @@ int main(void)
     ret = crossmool_sm4_generate_key_base64(&base64_key);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
-        free(hex_key);
+        crossmool_free(hex_key);
         return 1;
     }
 
@@ -65,8 +65,8 @@ int main(void)
                                              &encrypted_hex);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
-        free(hex_key);
-        free(base64_key);
+        crossmool_free(hex_key);
+        crossmool_free(base64_key);
         return 1;
     }
 
@@ -77,9 +77,9 @@ int main(void)
                                              &decrypted_hex);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
-        free(hex_key);
-        free(base64_key);
-        free(encrypted_hex);
+        crossmool_free(hex_key);
+        crossmool_free(base64_key);
+        crossmool_free(encrypted_hex);
         return 1;
     }
 
@@ -87,7 +87,7 @@ int main(void)
     printf("  WhetherDecryptEqualsOriginalContent (Hex) ::: %s\n\n",
            strcmp(original_content, decrypted_hex) == 0 ? "true" : "false");
 
-    free(decrypted_hex);
+    crossmool_free(decrypted_hex);
 
     /* ==================== 3. Base64 密钥 GCM 加解密 ==================== */
     printf(">>> 3. 使用 Base64 密钥进行 GCM 加解密\n");
@@ -100,9 +100,9 @@ int main(void)
                                                 &encrypted_b64);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
-        free(hex_key);
-        free(base64_key);
-        free(encrypted_hex);
+        crossmool_free(hex_key);
+        crossmool_free(base64_key);
+        crossmool_free(encrypted_hex);
         return 1;
     }
 
@@ -113,10 +113,10 @@ int main(void)
                                                 &decrypted_b64);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
-        free(hex_key);
-        free(base64_key);
-        free(encrypted_hex);
-        free(encrypted_b64);
+        crossmool_free(hex_key);
+        crossmool_free(base64_key);
+        crossmool_free(encrypted_hex);
+        crossmool_free(encrypted_b64);
         return 1;
     }
 
@@ -124,8 +124,8 @@ int main(void)
     printf("  WhetherDecryptEqualsOriginalContent (Base64) ::: %s\n\n",
            strcmp(original_content, decrypted_b64) == 0 ? "true" : "false");
 
-    free(decrypted_b64);
-    free(encrypted_b64);
+    crossmool_free(decrypted_b64);
+    crossmool_free(encrypted_b64);
 
     /* ==================== 4. GCM 防篡改验证 ==================== */
     printf(">>> 4. GCM 防篡改验证\n");
@@ -146,15 +146,15 @@ int main(void)
                crossmool_error_string(ret));
     } else {
         printf("  Tampered decrypted ::: %s\n", hacked);
-        free(hacked);
+        crossmool_free(hacked);
     }
     printf("\n");
 
     /* 清理 */
-    free(hex_key);
-    free(base64_key);
-    free(encrypted_hex);
-    free(tampered);
+    crossmool_free(hex_key);
+    crossmool_free(base64_key);
+    crossmool_free(encrypted_hex);
+    crossmool_free(tampered);
 
     printf("=== SM4 Sample 完成 ===\n");
     return 0;

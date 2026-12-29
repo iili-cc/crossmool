@@ -11,8 +11,31 @@
 //! - This crate aims to be compatible with that format. Implementations use `ckb-crypto` where available,
 //!   and fallback to commonly available crates (`sm2`, `sm3`, `sm4`) if needed. You may need to pin exact
 //!   dependency versions in `Cargo.toml` for your environment.
+//!
+//! Two calling styles are supported and both stay valid (non-breaking):
+//! - module path: `crossmool::sm4::encrypt_gcm_hex(...)`, `crossmool::sm3::digest_hex(...)`
+//! - crate root: `crossmool::encrypt_gcm_hex(...)`, `crossmool::digest_hex(...)`
+//!
+//! The four modules below expose no duplicate item names, so crate-root re-exports are unambiguous.
+//! `hex` is re-exported as well, so callers can use `crossmool::hex::decode` without adding the
+//! `hex` dependency themselves.
 
 pub mod encoding;
 pub mod sm2;
 pub mod sm3;
 pub mod sm4;
+
+// Convenience crate-root re-exports. These are additive only: `crossmool::sm4::*` and friends
+// keep working exactly as before.
+pub use encoding::*;
+pub use sm2::*;
+pub use sm3::*;
+pub use sm4::*;
+
+/// Re-export of the `hex` crate (v0.4) used by this crate's hex wire format helpers.
+///
+/// Lets callers write `crossmool::hex::decode("...")` / `crossmool::hex::encode(bytes)`
+/// without adding `hex` to their own `Cargo.toml`. The same version (`0.4`) must be used
+/// on both sides, so the re-export guarantees type compatibility with `hex::FromHexError`
+/// returned by [`encoding::from_hex`].
+pub use hex;

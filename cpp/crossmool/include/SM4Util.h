@@ -2,6 +2,7 @@
 #define SM4UTIL_H
 
 #include "crossmool_config.h"
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,24 @@ public:
     static std::string encryptGcm(const std::vector<unsigned char>& key, const std::vector<unsigned char>& input, bool toBase64 = false);
 
     /**
+     * 已删除（1.9.0）：拦下 encryptGcm(key, input, {}) 这类写法。
+     *
+     * 原因：第三参的合法形参是 bool toBase64，`{}` 会以标准转换绑定到 bool
+     * （等价于 toBase64=false），既没有任何告警，也完全看不出调用方到底想传
+     * 什么；`{}` 若被误当作「空数据 / 空 IV」会静默得到另一个结果。
+     * 用 std::initializer_list<unsigned char> 接住花括号列表，让这类调用成为
+     * 明确的编译错误，而不是靠读头文件猜。
+     *
+     * 正确写法：想用默认输出（Hex）就直接写 encryptGcm(key, input)；
+     *           想要 Base64 就写 encryptGcm(key, input, true)；
+     *           要传 AAD 请用 encryptGcmWithAad 的第四参（花括号或容器均可）；
+     *           要空明文请写 std::vector<unsigned char>()。
+     */
+    static std::string encryptGcm(const std::vector<unsigned char>& key,
+                                  const std::vector<unsigned char>& input,
+                                  std::initializer_list<unsigned char> ambiguousBraces) = delete;
+
+    /**
      * SM4 GCM 加密（使用调用方指定的 12 字节 IV）
      * 输出格式与 encryptGcm 相同：IV[12] + 密文 + Tag[16]
      *
@@ -42,6 +61,24 @@ public:
                                         bool toBase64 = false);
 
     /**
+     * 已删除（1.9.0）：拦下 encryptGcmWithIv(key, input, iv, {}) 这类写法。
+     *
+     * 原因：第四参的合法形参是 bool toBase64，`{}` 会被静默绑定成
+     * toBase64=false（MSVC 无任何告警），调用方却往往以为在传「空 AAD」或
+     * 「空数据」，于是拿到看似正常、实际与预期不同的结果。
+     * 删除函数把这种歧义调用变成编译错误。
+     *
+     * 正确写法：不传 AAD 就用 encryptGcmWithIv(key, input, iv) 或
+     *           encryptGcmWithIv(key, input, iv, true)；
+     *           要传 AAD（含空 AAD 的花括号写法）请用第四参的
+     *           encryptGcmWithAad(key, input, iv, {}) 或 (…, std::vector<unsigned char>())。
+     */
+    static std::string encryptGcmWithIv(const std::vector<unsigned char>& key,
+                                        const std::vector<unsigned char>& input,
+                                        const std::vector<unsigned char>& iv,
+                                        std::initializer_list<unsigned char> ambiguousBraces) = delete;
+
+    /**
      * SM4 GCM 加密（指定 IV + 指定 AAD），输出 Hex(IV[12] ‖ 密文 ‖ Tag[16])，
      * toBase64=true 时输出 Base64。
      *
@@ -52,16 +89,26 @@ public:
      *
      * 1.8.0 规范参数序：(key, input, iv, aad, toBase64)。
      *
-     * ⚠ 重载解析风险（1.8.0 起，必读）：
+     * ⚠ 重载解析风险与 1.9.0 的处理（必读）：
      *   本类同时提供 (key, input, iv, aad, toBase64=false) 与本文件下方
      *   (key, input, iv, toBase64=false) 两个重载。第四参若写字面量花括号 `{}`
      *   （如 encryptGcmWithAad(key, input, iv, {})），`{}` 既能构造
      *   std::vector<unsigned char>（空 AAD），又能初始化 bool（toBase64=false）。
-     *   MSVC /std:c++14 实测结果不是报错，而是**静默选中 bool 重载**
-     *   （{} → bool 是标准转换，优先级高于构造 vector 的用户自定义转换），
+     *   1.8.0 实测（MSVC /std:c++17 与 /std:c++20）：不报错，而是**静默选中 bool
+     *   重载**（{} → bool 是标准转换，优先级高于构造 vector 的用户自定义转换），
      *   调用方以为在传“空 AAD”，实际写的是 toBase64 实参。
-     *   → 不传 AAD 请直接调三/四参重载 encryptGcmWithAad(key, input, iv, toBase64)，
-     *     不要写 `{}`；确实要显式传空 AAD 请写 std::vector<unsigned char>()。
+     *
+     *   1.9.0 按「花括号落在哪个位置」分两种处理：
+     *   (a) 落在 **aad 位置**（第四参）——**转发**。下方
+     *       encryptGcmWithAad(key, input, iv, std::initializer_list<unsigned char>)
+     *       会优先接住花括号，再构造 std::vector 转发给本重载。于是
+     *       `{}` = 空 AAD、`{0x61,0x62}` = 2 字节 AAD，语义正确、零歧义，
+     *       且 1.8.0 合法的非空花括号写法继续可用。
+     *   (b) 落在 **bool toBase64 位置**（第三/第五参，即 encryptGcm(k,input,{}),
+     *       encryptGcmWithIv(k,input,iv,{})、encryptGcmWithAad(k,input,iv,aad,{})）
+     *       ——**删除**。那里没有“空 AAD/空数据”的合理语义，静默取 false 只会
+     *       让调用方误判输出编码，故直接变成 C2280 编译错误。
+     *   → 传 AAD 用第四参（花括号或容器都行）；选编码请显式写 true / false。
      */
     static std::string encryptGcmWithAad(const std::vector<unsigned char>& key,
                                          const std::vector<unsigned char>& input,
@@ -70,18 +117,63 @@ public:
                                          bool toBase64 = false);
 
     /**
+     * 已删除（1.9.0）：拦下「显式 AAD + 末尾花括号」的写法，
+     * 例如 encryptGcmWithAad(key, input, iv, aad, {})。
+     *
+     * 第五参的合法形参是 bool toBase64，`{}` 会被静默绑定成 false。这里没有
+     * 第五个 vector 形参，所以它不像四参版本那样「看起来像空 AAD」，但同样属于
+     * 「花括号落到 bool 上、读代码看不出意图」的调用，一并删掉以保持规则一致。
+     *
+     * 正确写法：encryptGcmWithAad(key, input, iv, aad) 或 (…, aad, true)。
+     */
+    static std::string encryptGcmWithAad(const std::vector<unsigned char>& key,
+                                         const std::vector<unsigned char>& input,
+                                         const std::vector<unsigned char>& iv,
+                                         const std::vector<unsigned char>& aad,
+                                         std::initializer_list<unsigned char> ambiguousBraces) = delete;
+
+    /**
      * SM4 GCM 加密（指定 IV，不传 AAD）——「少传一个 aad 参数」的同名重载。
      *
      * 实现即 encryptGcmWithAad(key, input, iv, std::vector<unsigned char>(), toBase64)：
      * 输出与 encryptGcmWithIv(key, input, iv, toBase64) 逐字节相同。
      *
-     * 注意：不要写 encryptGcmWithAad(key, input, iv, {}) —— 空花括号会被静默解析成
-     *       bool toBase64（不是空 AAD，也不报错），直接用本重载即可。
+     * 注意：`{}` 与 `{0x01, 0x02}` 请写在 aad 位置（第四参）。1.9.0 起那里由
+     *       std::initializer_list 重载**转发**成 std::vector<unsigned char>：
+     *       空花括号 = 空 AAD，非空花括号 = 那串字节 AAD，语义正确且无歧义。
+     *       想选输出编码请在 aad 之后显式写 true/false，或直接用本重载。
      */
     static std::string encryptGcmWithAad(const std::vector<unsigned char>& key,
                                          const std::vector<unsigned char>& input,
                                          const std::vector<unsigned char>& iv,
                                          bool toBase64 = false);
+
+    /**
+     * 花括号 AAD 转发重载（1.9.0 新增，不是删除函数）。
+     *
+     * 背景：`{}` 既能构造 std::vector<unsigned char>（空 AAD），又能初始化
+     * bool（toBase64=false）。MSVC 实测（/std:c++17 与 /std:c++20）旧版不报错，
+     * 而是**静默选中 bool 重载**（{} → bool 是标准转换，优先级高于构造 vector
+     * 的用户自定义转换），调用方以为在传「空 AAD」，实际写的是 toBase64 实参。
+     *
+     * 处理方式：用 std::initializer_list<unsigned char> 接住花括号，{} → bool
+     * 的优先级规则保证花括号**优先**落到本重载，然后显式构造容器转发给 vector
+     * 版本。于是：
+     *   encryptGcmWithAad(key, input, iv, {})            // 空 AAD（正确语义）
+     *   encryptGcmWithAad(key, input, iv, {0x61, 0x62})  // 2 字节 AAD
+     * 两者都不再静默绑到 bool，也不需要用户改写成 std::vector<unsigned char>()；
+     * 非空花括号写法在 1.8.0 就合法，这里保持它继续可用（易用性优先）。
+     * 需要 Base64 输出时在 aad 之后显式加 true（本重载的 toBase64 默认 false，
+     * 与 vector 版本默认值一致）：
+     *   encryptGcmWithAad(key, input, iv, {0x61}, true)
+     */
+    static std::string encryptGcmWithAad(const std::vector<unsigned char>& key,
+                                         const std::vector<unsigned char>& input,
+                                         const std::vector<unsigned char>& iv,
+                                         std::initializer_list<unsigned char> aad,
+                                         bool toBase64 = false) {
+        return encryptGcmWithAad(key, input, iv, std::vector<unsigned char>(aad), toBase64);
+    }
 
     /**
      * SM4 GCM 解密（带 AAD），输入自动检测 Hex 或 Base64 格式。

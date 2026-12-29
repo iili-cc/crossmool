@@ -1,0 +1,85 @@
+{
+  "spec": "userdoc/sm4-cbc-ecb-spec.md",
+  "sinceVersion": "1.6.0",
+  "status": "deprecated-compat-only",
+  "note": "SM4-CBC / SM4-ECB 仅为兼容已固化老系统报文而提供，无完整性保护；新项目一律使用 SM4-GCM。所有语言必须逐字节复现本文件的向量。",
+  "wireFormat": {
+    "key": "16 bytes, hex string = 32 lowercase hex chars",
+    "padding": "PKCS#7, block 16, always at least one block",
+    "cbc": "Hex(IV[16] || ciphertext)",
+    "ecb": "Hex(ciphertext)"
+  },
+  "standardVector": {
+    "source": "GB/T 32907-2016 Appendix A",
+    "key": "0123456789abcdeffedcba9876543210",
+    "plainBlock": "0123456789abcdeffedcba9876543210",
+    "cipherBlock": "681edf34d206965e86b3e94f536e4246"
+  },
+  "vectors": [
+    {
+      "id": "ecb_16b",
+      "mode": "ecb",
+      "key": "0123456789abcdeffedcba9876543210",
+      "plainHex": "0123456789abcdeffedcba9876543210",
+      "cipherHex": "681edf34d206965e86b3e94f536e4246002a8a4efa863ccad024ac0300bb40d2",
+      "note": "16-byte plaintext -> PKCS#7 appends a full 0x10 block; first block equals the GB/T vector"
+    },
+    {
+      "id": "cbc_16b",
+      "mode": "cbc",
+      "key": "0123456789abcdeffedcba9876543210",
+      "iv": "000102030405060708090a0b0c0d0e0f",
+      "plainHex": "0123456789abcdeffedcba9876543210",
+      "cipherHex": "000102030405060708090a0b0c0d0e0fa9a268883a336315bac0c9c9ff350ab1e004a8baddb756f693cbc3f96c4baeae",
+      "note": "output starts with the IV, then two blocks"
+    },
+    {
+      "id": "cbc_utf8",
+      "mode": "cbc",
+      "key": "0123456789abcdeffedcba9876543210",
+      "iv": "000102030405060708090a0b0c0d0e0f",
+      "plainText": "hello 国密 CBC",
+      "plainHex": "68656c6c6f20e59bbde5af8620434243",
+      "cipherHex": "000102030405060708090a0b0c0d0e0f76ecdde6f43afff08cc19ea34c72aa1d97af151bba0fbf619d2b7f09a20b6299",
+      "note": "16-byte UTF-8 plaintext (aligned) -> PKCS#7 appends a full 0x10 block, so the record carries IV + 2 blocks. Non-aligned byte-exact agreement is covered by the interop matrix, whose shared message is not block-aligned."
+    },
+    {
+      "id": "ecb_empty",
+      "mode": "ecb",
+      "key": "0123456789abcdeffedcba9876543210",
+      "plainHex": "",
+      "cipherHex": "002a8a4efa863ccad024ac0300bb40d2",
+      "note": "empty plaintext is legal and yields exactly one padding block"
+    }
+  ],
+  "negativeCases": [
+    {
+      "id": "ecb_bad_padding",
+      "mode": "ecb",
+      "key": "0123456789abcdeffedcba9876543210",
+      "cipherHex": "681edf34d206965e86b3e94f536e4246002a8a4efa863ccad024ac0300bb40d3",
+      "expect": "decrypt error, no plaintext returned"
+    },
+    {
+      "id": "cbc_short",
+      "mode": "cbc",
+      "key": "0123456789abcdeffedcba9876543210",
+      "cipherHex": "00112233",
+      "expect": "decrypt error (ciphertext shorter than one IV + one block)"
+    },
+    {
+      "id": "key_bad_hex",
+      "mode": "ecb",
+      "key": "zz",
+      "plainHex": "0123456789abcdeffedcba9876543210",
+      "expect": "key error"
+    },
+    {
+      "id": "key_short",
+      "mode": "ecb",
+      "key": "00112233",
+      "plainHex": "0123456789abcdeffedcba9876543210",
+      "expect": "key error (must not silently pad or truncate)"
+    }
+  ]
+}

@@ -1000,12 +1000,66 @@ void test_util_strictness() {
          HexUtil::isHexString("deadbeef") && Base64Util::isBase64String("deadbeef"));
     TEST("口径: Hex 优先（4 字节而非 6 字节）", HexUtil::decodeHexStr("deadbeef").size() == 4);
 }
+/* 7c) 1.9.0：aad 位置的花括号改为「转发」，不再静默绑到 bool toBase64。
+      empty `{}` == 显式空 vector；`{0x61,0x62}` == 显式 2 字节 vector。 */
+void test_sm4_brace_aad_forwarding() {
+    std::cout << "\n--- SM4 GCM brace AAD forwarding (1.9.0) ---\n";
+    std::vector<unsigned char> key(16, 0x01);
+    std::vector<unsigned char> plain{'h', 'e', 'l', 'l', 'o'};
+    std::vector<unsigned char> iv(12, 0x00);
+
+    std::string viaBraceEmpty = SM4Util::encryptGcmWithAad(key, plain, iv, {});
+    std::string viaVectorEmpty = SM4Util::encryptGcmWithAad(
+        key, plain, iv, std::vector<unsigned char>());
+    TEST("花括号空AAD == 显式空 vector（逐字节）", viaBraceEmpty == viaVectorEmpty);
+
+    std::string viaBraceAad = SM4Util::encryptGcmWithAad(key, plain, iv, {0x61, 0x62});
+    std::string viaVectorAad = SM4Util::encryptGcmWithAad(
+        key, plain, iv, std::vector<unsigned char>{0x61, 0x62});
+    TEST("花括号 2 字节 AAD == 显式 vector（逐字节）", viaBraceAad == viaVectorAad);
+    TEST("花括号 AAD 真的进了 Tag（与空 AAD 密文不同）", viaBraceAad != viaBraceEmpty);
+    TEST("花括号 AAD 可解密还原原文",
+         SM4Util::decryptGcmWithAad(key, viaBraceAad,
+                                    std::vector<unsigned char>{0x61, 0x62}) == plain);
+
+    bool emptyAadRejected = false, wrongAadRejected = false;
+    try {
+        (void)SM4Util::decryptGcmWithAad(key, viaBraceAad, std::vector<unsigned char>());
+    } catch (const std::exception&) { emptyAadRejected = true; }
+    try {
+        (void)SM4Util::decryptGcmWithAad(key, viaBraceAad,
+                                         std::vector<unsigned char>{0x61, 0x63});
+    } catch (const std::exception&) { wrongAadRejected = true; }
+    TEST("花括号 AAD 缺失时解密失败", emptyAadRejected);
+    TEST("花括号 AAD 不一致时解密失败", wrongAadRejected);
+
+    /* 花括号 AAD 与输出编码可以同时指定：第 5 参 true 走 Base64，
+       转换结果必须与「显式 vector + true」逐字节相同。 */
+    std::string viaBraceAadB64 = SM4Util::encryptGcmWithAad(key, plain, iv, {0x61, 0x62}, true);
+    std::string viaVectorAadB64 = SM4Util::encryptGcmWithAad(
+        key, plain, iv, std::vector<unsigned char>{0x61, 0x62}, true);
+    TEST("花括号 AAD + Base64 == 显式 vector + Base64（逐字节）", viaBraceAadB64 == viaVectorAadB64);
+    TEST("花括号 AAD + Base64 与 Hex 输出不同编码", viaBraceAadB64 != viaBraceAad);
+}
+
+/* 8) 构建版本：头文件版本宏必须与 CMakeLists 的 project(VERSION) 一致。
+      CMake 把 1.9.0 写进 CMakeLists，这里钉住宏值，防止只改一处。 */
+void test_build_version() {
+    std::cout << "\n--- Build Version ---\n";
+    TEST("CROSSMOOL_CPP_VERSION == \"1.9.1\"", std::string(CROSSMOOL_CPP_VERSION) == "1.9.1");
+    TEST("版本宏三段与字符串一致",
+         CROSSMOOL_CPP_VERSION_MAJOR == 1 &&
+         CROSSMOOL_CPP_VERSION_MINOR == 9 &&
+         CROSSMOOL_CPP_VERSION_PATCH == 0);
+}
+
 int main() {
     std::cout << "========================================" << std::endl;
-    std::cout << "  crossmool-cpp Unit Test Suite" << std::endl;
+    std::cout << "  crossmool-cpp Unit Test Suite  v" CROSSMOOL_CPP_VERSION << std::endl;
     std::cout << "========================================" << std::endl;
 
     try {
+        test_build_version();
         test_util_strictness();
         test_sm2_scalar_bounds();
         test_sm2_verify_semantics();
@@ -1014,6 +1068,7 @@ int main() {
         test_sm2_ciphertext_checks();
         test_sm3_kat();
         test_sm4_gcm_wire_format();
+        test_sm4_brace_aad_forwarding();
         test_sm4_legacy_kat();
         test_utils();
         test_sm2_keygen();

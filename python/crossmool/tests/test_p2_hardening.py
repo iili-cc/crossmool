@@ -189,3 +189,24 @@ class TestCsprngSource:
         sm4_source = pathlib.Path(sm4_mod.__file__).read_text(encoding='utf-8')
         assert 'import random' not in sm4_source
         assert 'urandom' in sm4_source
+
+
+# ────────────────── 版本号一致性（1.9.0） ──────────────────
+
+
+class TestPackageVersion:
+    def test_package_version_is_1_9_0(self):
+        import crossmool
+
+        assert crossmool.__version__ == '1.9.1'
+
+    def test_pyproject_version_matches_package_version(self):
+        import re
+
+        import crossmool
+
+        pyproject = pathlib.Path(__file__).resolve().parents[1] / 'pyproject.toml'
+        match = re.search(r'^version = "([^"]+)"',
+                          pyproject.read_text(encoding='utf-8'), re.MULTILINE)
+        assert match is not None
+        assert match.group(1) == crossmool.__version__

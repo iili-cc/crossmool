@@ -9,6 +9,18 @@ crossmool 是一个 SM2 / SM3 / SM4 工具箱，命名取自 cross **sm** **tool
 
 一句话：傻瓜式使用，不用自己去做封装和选择。目前覆盖 Java、Python、JavaScript、Go、Rust、C++、C、C# 八种语言。
 
+> **1.9.1（当前）**：无 API、无行为变化；只有 `Cargo.toml` 版本推进到 `1.9.1`。1.9.0 的 re-export 与旧路径保留策略不变。
+
+## 1.9.0 变更（re-export 补齐，旧路径一个不删）
+
+1.9.0 不改任何函数签名、错误文案与线格式，只把「本来要用户自己加依赖、自己拼路径」的东西搬到 crate 根：
+
+1. **`pub use hex;`**：`crossmool::hex::decode("0123…")` 与 `crossmool::hex::encode(bytes)` 直接可用，**不需要在 `Cargo.toml` 里再加一个 `hex` 依赖**。此前要么自己加依赖，要么绕 `crossmool::encoding::from_hex`。
+2. **`sm2` / `sm3` / `sm4` / `encoding` 四个模块在 crate 根全部 re-export**：`crossmool::encrypt_gcm_hex(...)` 与 `crossmool::sm4::encrypt_gcm_hex(...)` 两种写法都成立，`crossmool::generate_keypair_hex` 与 `crossmool::sm2::generate_keypair_hex` 同理。写长路径、写短路径都是稳定 API。
+3. **旧路径一个都没删**：`crossmool::sm4::…`、`crossmool::encoding::from_hex`、`crossmool::sm3::digest_hex` 等在 1.9.0 继续编译，既有代码一行都不用改。
+4. SM4-GCM 的 AAD 默认不用（见下文 AAD 一节）；决策规则见 `userdoc/public_function_specification.md` §2.5，8 语言逐入口调用样例见 `userdoc/sm4-gcm-call-samples.md`。
+5. 本轮实测用例数：**58 项**（`cargo test`；1.8.0 是 53 项，新增用例覆盖 re-export 的两条路径与 `hex` 直用）。
+
 ## 1.8.0 参数顺序变更（破坏性：只改顺序）
 
 1.8.0 把 8 种语言的全部公开函数统一成同一套参数顺序：**密钥最前，数据其次，IV / 签名 / AAD 居中，编码开关垫底**。函数名、返回类型（`Result<T, String>`）、错误文案与线格式一律不变。
@@ -30,7 +42,7 @@ crossmool 是一个 SM2 / SM3 / SM4 工具箱，命名取自 cross **sm** **tool
 > Rust 照样编译通过，`cargo build`、`cargo clippy` 都给不出提示，只会静默产出错误密文或
 > `Err`。必须逐个核对调用点；`#[allow(deprecated)]` 之类消警对这类错误毫无帮助。
 >
-> 跨语言完整迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见 [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md)。
+> 跨语言完整迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见 [userdoc/1.9.0-canonical-api.md](../../userdoc/1.9.0-canonical-api.md)。
 
 ## 安装
 
@@ -38,7 +50,7 @@ crossmool 是一个 SM2 / SM3 / SM4 工具箱，命名取自 cross **sm** **tool
 
 ```toml
 [dependencies]
-crossmool = { version = "1.8.0", path = "../crossmool" }          # 同仓库内使用
+crossmool = { version = "1.9.1", path = "../crossmool" }          # 同仓库内使用
 ```
 
 （`git = ...` 形式的引用要等正式发布并打 tag 后才可用，现在请用 path 或 `.crate`。）
@@ -47,7 +59,7 @@ crossmool = { version = "1.8.0", path = "../crossmool" }          # 同仓库内
 
 ```bash
 cd rust/crossmool && cargo package --allow-dirty
-# target/package/crossmool-1.8.0.crate
+# target/package/crossmool-1.9.1.crate
 ```
 
 环境要求：Rust 1.95.0 或以上。
@@ -135,7 +147,9 @@ let sealed_ = sm4::encrypt_gcm_string_with_aad(&key, "hello 国密", aad, false)
 let opened  = sm4::decrypt_gcm_to_string_with_aad(&key, &sealed_, aad)?;
 ```
 
-> 全部返回 `Result<_, String>`；`iv` 长度不是 12 字节时直接 `Err`。完整契约见 `userdoc/public_function_specification.md` §2.5。
+> 全部返回 `Result<_, String>`；`iv` 长度不是 12 字节时直接 `Err`。
+
+**AAD 默认不用。** 只有「上下文不随密文一起传输、但接收方能用同样规则确定性重算、且需要防止重放或把该上下文绑到密文」时才带 AAD（典型：报文头里的 `orderId`、协议版本号）；拿不准就用同族不带 `_with_aad` 的函数，空 AAD 与不加 AAD 逐字节相同。决策规则见 `userdoc/public_function_specification.md` §2.5，8 语言逐入口调用样例见 `userdoc/sm4-gcm-call-samples.md`。
 
 ### SM4-CBC / SM4-ECB（⚠️ DEPRECATED，仅用于兼容老系统）
 
@@ -244,8 +258,8 @@ fn legacy_cbc_ecb() -> Result<(), String> {
 
 ```bash
 cd rust/crossmool
-cargo test                       # 53 个 lib 用例（另含集成用例；无文档测试）
-cargo package --allow-dirty      # 产出 target/package/crossmool-1.8.0.crate
+cargo test                       # 58 个 lib 用例（另含集成用例；无文档测试）
+cargo package --allow-dirty      # 产出 target/package/crossmool-1.9.1.crate
 ```
 
 ## 1.8.0 变更（Rust）
@@ -257,7 +271,7 @@ cargo package --allow-dirty      # 产出 target/package/crossmool-1.8.0.crate
 - **不变**：所有公开函数名与个数、`Result<T, String>` 返回、错误文案、`#[deprecated]` 标注、
   以及全部线格式；`cargo test` 与 8 语言互通矩阵的期望值逐字节不变。
 - 迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见
-  [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md)。
+  [userdoc/1.9.0-canonical-api.md](../../userdoc/1.9.0-canonical-api.md)。
 
 ## 1.5.0 变更（Rust）
 

@@ -255,27 +255,8 @@ public class SM4Util {
 		byte[] ivBytes = resolveGcmIv(iv);
 		byte[] aadBytes = resolveGcmAad(aad);
 		try {
-			GCMModeCipher cipher = GCMBlockCipher.newInstance(new SM4Engine());
-			AEADParameters parameters = new AEADParameters(
-				new KeyParameter(key),
-				GCM_TAG_LENGTH_BITS,
-				ivBytes,
-				aadBytes
-			);
-			cipher.init(true, parameters);
-
-			byte[] output = new byte[cipher.getOutputSize(input.length)];
-			int len = cipher.processBytes(input, 0, input.length, output, 0);
-			len += cipher.doFinal(output, len);
-
-			byte[] cipherText = new byte[len];
-			System.arraycopy(output, 0, cipherText, 0, len);
-
-			byte[] result = new byte[ivBytes.length + cipherText.length];
-			System.arraycopy(ivBytes, 0, result, 0, ivBytes.length);
-			System.arraycopy(cipherText, 0, result, ivBytes.length, cipherText.length);
-
-			return Base64.getEncoder().encodeToString(result);
+			byte[][] sealed = gcmSeal(key, ivBytes, input, aadBytes);
+			return Base64.getEncoder().encodeToString(wireGcm(sealed[0], sealed[1]));
 		} catch (Exception e) {
 			throw new RuntimeException("SM4 GCM native encryption failed", e);
 		}
@@ -327,28 +308,9 @@ public class SM4Util {
 		// format must stay an IllegalArgumentException, not become a RuntimeException wrapper.
 		byte[] data = decodeGcmData(encodedData);
 		byte[] aadBytes = resolveGcmAad(aad);
+		byte[][] parts = splitGcmWire(data);
 		try {
-			byte[] iv = new byte[GCM_IV_LENGTH_BYTES];
-			byte[] cipherText = new byte[data.length - GCM_IV_LENGTH_BYTES];
-			System.arraycopy(data, 0, iv, 0, GCM_IV_LENGTH_BYTES);
-			System.arraycopy(data, GCM_IV_LENGTH_BYTES, cipherText, 0, cipherText.length);
-
-			GCMModeCipher cipher = GCMBlockCipher.newInstance(new SM4Engine());
-			AEADParameters parameters = new AEADParameters(
-				new KeyParameter(key),
-				GCM_TAG_LENGTH_BITS,
-				iv,
-				aadBytes
-			);
-			cipher.init(false, parameters);
-
-			byte[] output = new byte[cipher.getOutputSize(cipherText.length)];
-			int len = cipher.processBytes(cipherText, 0, cipherText.length, output, 0);
-			len += cipher.doFinal(output, len);
-
-			byte[] result = new byte[len];
-			System.arraycopy(output, 0, result, 0, len);
-			return result;
+			return gcmOpen(key, parts[0], parts[1], aadBytes);
 		} catch (InvalidCipherTextException e) {
 			// 认证标签校验失败：这是"数据被篡改/密钥不对"的安全结论，不能混进通用 RuntimeException。
 			throw new SecurityException("SM4 GCM authentication failed: ciphertext or AAD has been tampered with", e);
@@ -461,12 +423,7 @@ public class SM4Util {
 			freezeAad(cipher, aadBytes);
 
 			byte[] cipherText = cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8));
-
-			byte[] result = new byte[ivBytes.length + cipherText.length];
-			System.arraycopy(ivBytes, 0, result, 0, ivBytes.length);
-			System.arraycopy(cipherText, 0, result, ivBytes.length, cipherText.length);
-
-			return Base64.getEncoder().encodeToString(result);
+			return Base64.getEncoder().encodeToString(wireGcm(ivBytes, cipherText));
 		} catch (Exception e) {
 			throw new RuntimeException("SM4 GCM JCA encryption failed", e);
 		}
@@ -534,19 +491,15 @@ public class SM4Util {
 		validateKey(key);
 		byte[] data = decodeGcmData(encodedData);
 		byte[] aadBytes = resolveGcmAad(aad);
+		byte[][] parts = splitGcmWire(data);
 		try {
-			byte[] iv = new byte[GCM_IV_LENGTH_BYTES];
-			byte[] cipherText = new byte[data.length - GCM_IV_LENGTH_BYTES];
-			System.arraycopy(data, 0, iv, 0, GCM_IV_LENGTH_BYTES);
-			System.arraycopy(data, GCM_IV_LENGTH_BYTES, cipherText, 0, cipherText.length);
-
 			Cipher cipher = Cipher.getInstance("SM4/GCM/NoPadding", "BC");
 			SecretKeySpec keySpec = new SecretKeySpec(key, ALGORITHM_NAME);
-			GCMParameterSpec gcmSpec = new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv);
+			GCMParameterSpec gcmSpec = new GCMParameterSpec(GCM_TAG_LENGTH_BITS, parts[0]);
 			cipher.init(Cipher.DECRYPT_MODE, keySpec, gcmSpec);
 			freezeAad(cipher, aadBytes);
 
-			return cipher.doFinal(cipherText);
+			return cipher.doFinal(parts[1]);
 		} catch (AEADBadTagException e) {
 			// Cause is preserved: callers can tell an authentication failure from a code bug.
 			throw new SecurityException("SM4 GCM authentication failed: ciphertext or AAD has been tampered with", e);
@@ -752,24 +705,8 @@ public class SM4Util {
 		byte[] ivBytes = resolveGcmIv(iv);
 		byte[] aadBytes = resolveGcmAad(aad);
 		try {
-			GCMModeCipher cipher = GCMBlockCipher.newInstance(new SM4Engine());
-			AEADParameters parameters = new AEADParameters(
-				new KeyParameter(key),
-				GCM_TAG_LENGTH_BITS,
-				ivBytes,
-				aadBytes
-			);
-			cipher.init(true, parameters);
-
-			byte[] output = new byte[cipher.getOutputSize(plaintext.length)];
-			int len = cipher.processBytes(plaintext, 0, plaintext.length, output, 0);
-			len += cipher.doFinal(output, len);
-
-			// Fresh array: ciphertext and tag are copied out, never aliased into a reusable buffer.
-			byte[] result = new byte[ivBytes.length + len];
-			System.arraycopy(ivBytes, 0, result, 0, ivBytes.length);
-			System.arraycopy(output, 0, result, ivBytes.length, len);
-
+			byte[][] sealed = gcmSeal(key, ivBytes, plaintext, aadBytes);
+			byte[] result = wireGcm(sealed[0], sealed[1]);
 			if (toBase64) {
 				return Base64.getEncoder().encodeToString(result);
 			}
@@ -777,6 +714,118 @@ public class SM4Util {
 		} catch (Exception e) {
 			throw new RuntimeException("SM4 GCM encryption failed", e);
 		}
+	}
+
+	/**
+	 * The one and only Bouncy Castle GCM encryption core.
+	 *
+	 * <p>Every encrypting entry point ({@code encryptGcm}, {@code encryptGcmNative}, and through
+	 * them {@code encryptGcmHex}/{@code encryptGcmBase64}/{@code encrypt}/{@code encryptToHex}/
+	 * {@code encryptToBase64}) ends up here, so the tag length, the AEAD parameter wiring and the
+	 * output layout exist exactly once. The JCA {@code encryptGcmJca} stack keeps its own cipher
+	 * (it is a separate provider path on purpose) but shares {@link #wireGcm(byte[], byte[])}.
+	 *
+	 * <p>Parameter normalization is the <b>caller's</b> job: {@code iv} must already be a 12-byte
+	 * array (see {@link #resolveGcmIv(byte[])}) and {@code aad} must already be normalized
+	 * ({@code null} means "no AAD", see {@link #resolveGcmAad(byte[])}). That split keeps
+	 * {@link IllegalArgumentException} for a bad IV out of the callers' {@code catch (Exception)}
+	 * blocks, where it would be re-wrapped as a {@link RuntimeException}.
+	 *
+	 * @param key   16-byte secret key
+	 * @param iv    normalized 12-byte IV
+	 * @param plain plaintext bytes
+	 * @param aad   normalized AAD, {@code null} for "no AAD"
+	 * @return {@code {iv, ciphertext || tag}} — two freshly allocated arrays
+	 * @throws InvalidCipherTextException never in practice for encryption; declared because BC's
+	 *                                    {@code doFinal} declares it
+	 */
+	private static byte[][] gcmSeal(byte[] key, byte[] iv, byte[] plain, byte[] aad)
+		throws InvalidCipherTextException {
+		GCMModeCipher cipher = GCMBlockCipher.newInstance(new SM4Engine());
+		AEADParameters parameters = new AEADParameters(
+			new KeyParameter(key),
+			GCM_TAG_LENGTH_BITS,
+			iv,
+			aad
+		);
+		cipher.init(true, parameters);
+
+		byte[] output = new byte[cipher.getOutputSize(plain.length)];
+		int len = cipher.processBytes(plain, 0, plain.length, output, 0);
+		len += cipher.doFinal(output, len);
+
+		// Fresh array: ciphertext and tag are copied out, never aliased into a reusable buffer.
+		byte[] cipherText = new byte[len];
+		System.arraycopy(output, 0, cipherText, 0, len);
+		return new byte[][] { iv, cipherText };
+	}
+
+	/**
+	 * The one and only Bouncy Castle GCM decryption core.
+	 *
+	 * <p>Shared by {@code decryptToBytes} (the canonical path, plus {@code decryptGcm}/{@code
+	 * decrypt}/{@code decryptToBytes}) and by {@code decryptGcmNative}. The tag check happens in
+	 * {@code doFinal}: an {@link InvalidCipherTextException} here means "wrong key, tampered
+	 * ciphertext, or AAD mismatch" and is mapped by each caller to its own
+	 * {@link SecurityException} with the original exception as {@code cause}. No plaintext is ever
+	 * returned on failure.
+	 *
+	 * @param key        16-byte secret key
+	 * @param iv         IV recovered from the wire value (12 bytes)
+	 * @param cipherText ciphertext including the trailing authentication tag
+	 * @param aad        normalized AAD, {@code null} for "no AAD"
+	 * @return the authenticated plaintext
+	 * @throws InvalidCipherTextException the authentication tag did not verify
+	 */
+	private static byte[] gcmOpen(byte[] key, byte[] iv, byte[] cipherText, byte[] aad)
+		throws InvalidCipherTextException {
+		GCMModeCipher cipher = GCMBlockCipher.newInstance(new SM4Engine());
+		AEADParameters parameters = new AEADParameters(
+			new KeyParameter(key),
+			GCM_TAG_LENGTH_BITS,
+			iv,
+			aad
+		);
+		cipher.init(false, parameters);
+
+		byte[] output = new byte[cipher.getOutputSize(cipherText.length)];
+		int len = cipher.processBytes(cipherText, 0, cipherText.length, output, 0);
+		len += cipher.doFinal(output, len);
+
+		byte[] result = new byte[len];
+		System.arraycopy(output, 0, result, 0, len);
+		return result;
+	}
+
+	/**
+	 * Build the GCM wire value {@code IV[12] || ciphertext || tag[16]}.
+	 *
+	 * @param iv         the IV to prepend
+	 * @param cipherText ciphertext including the trailing tag
+	 * @return a newly allocated array holding both
+	 */
+	private static byte[] wireGcm(byte[] iv, byte[] cipherText) {
+		byte[] result = new byte[iv.length + cipherText.length];
+		System.arraycopy(iv, 0, result, 0, iv.length);
+		System.arraycopy(cipherText, 0, result, iv.length, cipherText.length);
+		return result;
+	}
+
+	/**
+	 * Split a decoded GCM wire value into {@code {iv, ciphertext || tag}}.
+	 *
+	 * <p>Only meaningful after {@link #decodeGcmData(String)}, which already rejects anything
+	 * shorter than {@code IV(12) + tag(16)}; the split therefore never produces a negative length.
+	 *
+	 * @param data decoded wire bytes
+	 * @return {@code {iv, ciphertext || tag}}
+	 */
+	private static byte[][] splitGcmWire(byte[] data) {
+		byte[] iv = new byte[GCM_IV_LENGTH_BYTES];
+		byte[] cipherText = new byte[data.length - GCM_IV_LENGTH_BYTES];
+		System.arraycopy(data, 0, iv, 0, GCM_IV_LENGTH_BYTES);
+		System.arraycopy(data, GCM_IV_LENGTH_BYTES, cipherText, 0, cipherText.length);
+		return new byte[][] { iv, cipherText };
 	}
 
 	/**
@@ -849,29 +898,10 @@ public class SM4Util {
 		validateKey(key);
 		byte[] data = decodeGcmData(ciphertext);
 		byte[] aadBytes = resolveGcmAad(aad);
+		byte[][] parts = splitGcmWire(data);
 
 		try {
-			byte[] iv = new byte[GCM_IV_LENGTH_BYTES];
-			byte[] cipherText = new byte[data.length - GCM_IV_LENGTH_BYTES];
-			System.arraycopy(data, 0, iv, 0, GCM_IV_LENGTH_BYTES);
-			System.arraycopy(data, GCM_IV_LENGTH_BYTES, cipherText, 0, cipherText.length);
-
-			GCMModeCipher cipher = GCMBlockCipher.newInstance(new SM4Engine());
-			AEADParameters parameters = new AEADParameters(
-				new KeyParameter(key),
-				GCM_TAG_LENGTH_BITS,
-				iv,
-				aadBytes
-			);
-			cipher.init(false, parameters);
-
-			byte[] output = new byte[cipher.getOutputSize(cipherText.length)];
-			int len = cipher.processBytes(cipherText, 0, cipherText.length, output, 0);
-			len += cipher.doFinal(output, len);
-
-			byte[] result = new byte[len];
-			System.arraycopy(output, 0, result, 0, len);
-			return result;
+			return gcmOpen(key, parts[0], parts[1], aadBytes);
 		} catch (InvalidCipherTextException e) {
 			throw new SecurityException("SM4 GCM authentication failed: ciphertext or AAD has been tampered with", e);
 		} catch (Exception e) {

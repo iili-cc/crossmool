@@ -71,7 +71,7 @@ const (
 	privScalarNM2Hex = "FFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFF7203DF6B21C6052B53BBF40939D54121"
 
 	probeLang    = "go"
-	probeVersion = "1.8.0"
+	probeVersion = "1.9.1"
 )
 
 // Pinned local expectations for the deterministic primitives. These are the

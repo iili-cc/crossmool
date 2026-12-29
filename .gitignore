@@ -86,7 +86,33 @@ build-vcpkg-test/
 build131/
 rust/crossmool/target/
 c/crossmool/gmssl_install/
-testcase/
+
+# testcase/：只把「能在一个干净 clone 上重跑出门禁结论的最小集」纳入源码管理。
+# 入库清单（16 个文件，缺任何一个 CI 的 version-gate / interop 就跑不起来）：
+#   testcase/check-version.mjs            版本一致性门禁
+#   testcase/check-api-drift.mjs          8 语言公开 API 漂移门禁
+#   testcase/interop-150/run-matrix.mjs   互通矩阵门禁（64 组合）
+#   testcase/interop-150/probe_{c.c,cpp.cpp} + interop_{java.java,js.mjs,py.py}
+#                                         各语言探针源码（矩阵的输入）
+#   testcase/interop-150/cs/{InteropProbe.csproj,Program.cs}
+#   testcase/interop-150/probe_rust/{Cargo.toml,Cargo.lock,src/main.rs}
+#   testcase/interop-150/{README.md,NEW-CHECKPOINTS.md}   跑法与检查点说明
+#   testcase/sm4-modes/vectors.json       冻结测试向量，被 4 份 ReadMe + C# 测试引用
+# 其余一律不入库：探针二进制/构建树、门禁生成结果、历史导出与日志。
+testcase/interop-150/bin/
+testcase/interop-150/build/
+testcase/interop-150/.build/
+testcase/interop-150/probe_rust/target/
+testcase/interop-150/cs/bin/
+testcase/interop-150/cs/obj/
+# 门禁生成结果：每次运行都会重写，色块证据走 CI artifact（ci.yml 已 upload matrix.md）
+testcase/**/ref_*.json
+testcase/interop-150/matrix.md
+# 历史导出/调试产物
+testcase/build/
+testcase/output*/
+testcase/java_test_classes/
+testcase/.interop_temp/
 
 # Local verification logs
 .verify/

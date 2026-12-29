@@ -43,18 +43,21 @@ func GenerateKey() ([]byte, error) {
 // EncryptGcm encrypts plaintext using SM4-GCM with a random IV.
 // Output: Hex(IV + ciphertext + Tag) by default, or Base64 when toBase64 is true.
 //
-// This is EncryptGcmWithIVAndAAD with a nil AAD: the no-AAD path is the AAD path
-// with an empty associated-data value, not a separate implementation.
+// This is EncryptGcmWithIVAndAAD with a nil IV and a nil AAD: the no-AAD path is
+// the AAD path with an empty associated-data value, and the random IV is the
+// IV-argument path with an empty IV, not a separate implementation.
 func EncryptGcm(key, plain []byte, toBase64 bool) (string, error) {
-	iv := make([]byte, gcmIVLength)
-	if _, err := rand.Read(iv); err != nil {
-		return "", fmt.Errorf("failed to generate IV: %w", err)
-	}
-	return EncryptGcmWithIVAndAAD(key, plain, iv, nil, toBase64)
+	return EncryptGcmWithAAD(key, plain, nil, nil, toBase64)
 }
 
 // EncryptGcmWithIV encrypts plaintext using SM4-GCM with a caller-supplied IV.
 // Output: Hex(IV + ciphertext + Tag) by default, or Base64 when toBase64 is true.
+//
+// A nil or zero-length iv means "generate a fresh random 12-byte IV", exactly
+// like EncryptGcmWithAAD and EncryptGcm; a non-empty iv that is not 12 bytes is
+// still rejected with an error. This is the same IV rule for every EncryptGcm*
+// entry point, so callers never have to remember which name treats nil as an
+// error and which one treats it as "pick one for me".
 //
 // WARNING: the IV must never be reused with the same key. GCM security depends
 // on per-key IV uniqueness; encrypting two different plaintexts under the same
@@ -72,9 +75,14 @@ func EncryptGcmWithIV(key, plain, iv []byte, toBase64 bool) (string, error) {
 	return EncryptGcmWithIVAndAAD(key, plain, iv, nil, toBase64)
 }
 
-// EncryptGcmWithIVAndAAD encrypts plaintext using SM4-GCM with a specific IV
-// and authenticates `aad` as GCM associated data.
+// EncryptGcmWithIVAndAAD encrypts plaintext using SM4-GCM with a caller-supplied
+// IV and authenticates `aad` as GCM associated data.
 // Output: Hex(IV + ciphertext + Tag) by default, or Base64 when toBase64 is true.
+//
+// IV semantics are identical to EncryptGcmWithIV and EncryptGcmWithAAD: a nil or
+// zero-length iv generates a fresh random 12-byte IV, a 12-byte iv is used
+// verbatim, and any other non-empty length returns an error. All three entry
+// points therefore share one rule and one implementation (resolveGCMIV).
 //
 // The IV reuse warning of EncryptGcmWithIV applies unchanged. The AAD itself is
 // not carried in the output: the decrypting side must supply the exact same AAD
@@ -83,8 +91,9 @@ func EncryptGcmWithIVAndAAD(key, plain, iv, aad []byte, toBase64 bool) (string, 
 	if err := validateKey(key); err != nil {
 		return "", err
 	}
-	if len(iv) != gcmIVLength {
-		return "", fmt.Errorf("GCM IV must be %d bytes", gcmIVLength)
+	iv, err := resolveGCMIV(iv)
+	if err != nil {
+		return "", err
 	}
 
 	block, err := sm4.NewCipher(key)
@@ -111,8 +120,9 @@ func EncryptGcmWithIVAndAAD(key, plain, iv, aad []byte, toBase64 bool) (string, 
 
 // EncryptGcmWithAAD encrypts plaintext using SM4-GCM, authenticating aad as GCM
 // associated data, and generates a fresh random 12-byte IV when iv is nil or
-// empty. Output: Hex(IV + ciphertext + Tag) by default, or Base64 when
-// toBase64 is true.
+// empty (the same "nil or empty means random" rule as EncryptGcmWithIV and
+// EncryptGcmWithIVAndAAD). Output: Hex(IV + ciphertext + Tag) by default, or
+// Base64 when toBase64 is true.
 //
 // This is the crossmool-wide canonical GCM entry point shape
 // (key, plaintext, iv, aad, to_base64) used by the other seven languages; Go
@@ -139,13 +149,26 @@ func EncryptGcmWithIVAndAAD(key, plain, iv, aad []byte, toBase64 bool) (string, 
 // iv only to reproduce a test vector or to interoperate with a peer that owns
 // the IV. Production callers pass nil and let this function generate one.
 func EncryptGcmWithAAD(key, plain, iv, aad []byte, toBase64 bool) (string, error) {
-	if len(iv) == 0 {
-		iv = make([]byte, gcmIVLength)
-		if _, err := rand.Read(iv); err != nil {
-			return "", fmt.Errorf("failed to generate IV: %w", err)
-		}
-	}
 	return EncryptGcmWithIVAndAAD(key, plain, iv, aad, toBase64)
+}
+
+// resolveGCMIV normalises the IV argument shared by every EncryptGcm* entry
+// point: nil or a zero-length slice means "generate a fresh random 96-bit IV",
+// and any other value must already be exactly gcmIVLength bytes. Keeping this
+// rule in one place is what makes nil IV mean the same thing in EncryptGcm,
+// EncryptGcmWithIV, EncryptGcmWithAAD and EncryptGcmWithIVAndAAD.
+func resolveGCMIV(iv []byte) ([]byte, error) {
+	if len(iv) == 0 {
+		out := make([]byte, gcmIVLength)
+		if _, err := rand.Read(out); err != nil {
+			return nil, fmt.Errorf("failed to generate IV: %w", err)
+		}
+		return out, nil
+	}
+	if len(iv) != gcmIVLength {
+		return nil, fmt.Errorf("GCM IV must be %d bytes (or nil/empty for a random IV), got %d", gcmIVLength, len(iv))
+	}
+	return iv, nil
 }
 
 // EncryptGcmHex encrypts plaintext using SM4-GCM and returns Hex encoded result.
@@ -239,6 +262,31 @@ func openGCM(key, data, aad []byte) ([]byte, error) {
 // DecryptGcmWithAAD with an empty AAD.
 func DecryptGcmToString(key []byte, encodedData string) (string, error) {
 	plain, err := DecryptGcmWithAAD(key, encodedData, nil)
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
+}
+
+// DecryptGcmToStringWithAAD decrypts SM4-GCM ciphertext that was sealed with
+// associated data and returns the UTF-8 plaintext as a string. Input
+// auto-detects Hex or Base64 encoding of (IV + ciphertext + Tag).
+//
+// It exists because "string plaintext + AAD" previously forced callers into
+// DecryptGcmStringWithAAD, which takes a HEX key string, while the
+// auto-detecting byte-key family stops at DecryptGcmWithAAD and hands back
+// []byte. This name keeps the DecryptGcmToString shape and adds the AAD
+// argument in the same trailing position as DecryptGcmWithAAD.
+//
+// It is a thin wrapper: it delegates to DecryptGcmWithAAD, the same AAD path
+// DecryptGcmToString uses, so there is no second cipher implementation. When
+// aad is nil or an empty slice the behaviour is byte-for-byte identical to
+// DecryptGcmToString — same ciphertext acceptance, same plaintext, same error.
+// A non-empty aad that differs from the sealing side (including "sealed with
+// AAD, decrypted without") returns an error satisfying
+// errors.Is(err, ErrGCMAuth) and no partial plaintext.
+func DecryptGcmToStringWithAAD(key []byte, ciphertextEncoded string, aad []byte) (string, error) {
+	plain, err := DecryptGcmWithAAD(key, ciphertextEncoded, aad)
 	if err != nil {
 		return "", err
 	}

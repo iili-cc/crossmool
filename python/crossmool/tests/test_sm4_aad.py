@@ -86,7 +86,8 @@ def test_aad_roundtrip_hex_and_base64():
     assert SM4Util.decrypt_gcm(KEY, enc_b64, aad) == plaintext
     assert SM4Util.decrypt_gcm_from_base64(KEY, enc_b64, aad) == plaintext
 
-    # 字符串出口也带 AAD（含固定 IV 的具名出口）；1.8.0 尾部顺序 aad 在 to_base64 前
+    # 字符串出口也带 AAD（含固定 IV 的具名出口）；1.8.0 尾部顺序 aad 在 to_base64 前，
+    # 1.9.0 起 iv 是关键字专用参数（默认 None=随机 IV）
     enc_str = SM4Util.encrypt_gcm_string_with_iv(KEY, '字符串 AAD', IV, aad)
     assert SM4Util.decrypt_gcm_to_string(KEY, enc_str, aad) == '字符串 AAD'
     enc_str_b64 = SM4Util.encrypt_gcm_string_with_iv_base64(KEY, '字符串 AAD', IV, aad)
@@ -97,6 +98,10 @@ def test_aad_roundtrip_hex_and_base64():
     assert SM4Util.decrypt_gcm_to_string(
         KEY, SM4Util.encrypt_gcm_string(KEY, '字符串 AAD', aad=aad, to_base64=True), aad
     ) == '字符串 AAD'
+    # 1.9.0 新增：字符串出口用关键字固定 IV，与具名出口逐字节一致
+    assert SM4Util.encrypt_gcm_string(KEY, '字符串 AAD', aad=aad, iv=IV) == enc_str
+    assert SM4Util.encrypt_gcm_string(
+        KEY, '字符串 AAD', aad=aad, to_base64=True, iv=IV) == enc_str_b64
 
 
 def test_aad_mismatch_raises():
@@ -197,17 +202,26 @@ def test_canonical_tail_order_puts_aad_before_encoding_flag():
         ('encrypt_gcm_base64', ['key', 'plaintext', 'iv', 'aad']),
         ('decrypt_gcm_from_hex', ['key', 'hex_str', 'aad']),
         ('decrypt_gcm_from_base64', ['key', 'base64_str', 'aad']),
-        ('encrypt_gcm_string', ['key', 'plain_text', 'aad', 'to_base64']),
+        ('encrypt_gcm_string', ['key', 'plain_text', 'aad', 'to_base64', 'iv']),
         ('decrypt_gcm_to_string', ['key', 'ciphertext_str', 'aad']),
     ]:
         params = list(inspect.signature(getattr(SM4Util, name)).parameters)
         assert params == expected, name
         assert inspect.signature(getattr(SM4Util, name)).parameters['aad'].default is not inspect.Parameter.empty
 
-    # 编码开关永远最后：凡是带 to_base64 的入口，它必须是最后一个参数
+    # 1.9.0：encrypt_gcm_string 的 iv 是**关键字专用**（默认 None=随机），
+    # 因此老的位置参数调用（最多 4 个位置参数）完全不变。
+    sig = inspect.signature(SM4Util.encrypt_gcm_string)
+    assert sig.parameters['iv'].kind is inspect.Parameter.KEYWORD_ONLY, 'iv must be keyword-only'
+    assert sig.parameters['iv'].default is None
+
+    # 编码开关永远最后：凡是带 to_base64 的入口，它必须是最后一个**位置**参数
+    # （1.9.0 起 encrypt_gcm_string 的 iv 是关键字专用，不参与位置顺序）
     for name in ('encrypt_gcm', 'encrypt_gcm_string'):
-        params = list(inspect.signature(getattr(SM4Util, name)).parameters)
-        assert params[-1] == 'to_base64', name
+        sig = inspect.signature(getattr(SM4Util, name))
+        positional = [p for p in sig.parameters.values()
+                      if p.kind is not inspect.Parameter.KEYWORD_ONLY]
+        assert positional[-1].name == 'to_base64', name
 
     # 字符串出口按新位置传 to_base64 仍然有效（随机 IV，故只验证可解回明文）
     enc = SM4Util.encrypt_gcm_string(KEY, 'legacy string', b'', True)
@@ -264,9 +278,12 @@ def test_every_gcm_entry_defaults_aad_to_empty_bytes(name):
     params = inspect.signature(getattr(SM4Util, name)).parameters
     assert 'aad' in params, name
     assert params['aad'].default == b'', name
-    # canonical：aad 后面只允许出现 flags（to_base64），且它必须带默认值
+    # canonical：aad 后面只允许出现 flags（to_base64）与关键字专用 iv，且都必须带默认值
     after = list(params)[list(params).index('aad') + 1:]
-    assert after in ([], ['to_base64']), (name, after)
+    assert after in ([], ['to_base64'], ['iv'], ['to_base64', 'iv']), (name, after)
+    if 'iv' in after:
+        assert params['iv'].kind is inspect.Parameter.KEYWORD_ONLY, name
+        assert params['iv'].default is None, name
 
 
 @pytest.mark.parametrize('name', GCM_ENTRIES)
@@ -343,8 +360,8 @@ def test_no_aad_encrypt_decrypts_with_explicit_empty_aad():
 
 
 def test_encrypt_gcm_string_default_aad_equivalent():
-    """e. 字符串出口不支持指定 IV（随机 IV），故在解密侧断言等价；
-    固定 IV 的具名出口仍要求逐字节相同。"""
+    """e. 字符串出口默认随机 IV，故在解密侧断言等价；
+    固定 IV 的具名出口与 1.9.0 的关键字 ``iv`` 仍要求逐字节相同。"""
     omitted = SM4Util.encrypt_gcm_string(KEY, STRING_PT)
     empty = SM4Util.encrypt_gcm_string(KEY, STRING_PT, b'')
     none = SM4Util.encrypt_gcm_string(KEY, STRING_PT, None)
@@ -352,6 +369,13 @@ def test_encrypt_gcm_string_default_aad_equivalent():
     assert SM4Util.decrypt_gcm_to_string(KEY, omitted) == STRING_PT
     assert SM4Util.decrypt_gcm_to_string(KEY, empty, b'') == STRING_PT
     assert SM4Util.decrypt_gcm_to_string(KEY, none, None) == STRING_PT
+
+    # 固定 IV（关键字 iv=IV）：不传 / b'' / None 三种 AAD 写法逐字节相同
+    kw = SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=IV)
+    assert kw == SM4Util.encrypt_gcm_string(KEY, STRING_PT, b'', iv=IV)
+    assert kw == SM4Util.encrypt_gcm_string(KEY, STRING_PT, None, iv=IV)
+    assert kw == SM4Util.encrypt_gcm(KEY, STRING_PT.encode('utf-8'), IV)
+    assert SM4Util.decrypt_gcm_to_string(KEY, kw, b'') == STRING_PT
 
     # 固定 IV：不传 / b'' / None 三种写法逐字节相同
     with_iv = SM4Util.encrypt_gcm_string_with_iv(KEY, STRING_PT, IV)
@@ -383,3 +407,97 @@ def test_can_call_every_gcm_entry_without_aad():
     # 不传 aad 时没有走任何"另一套"实现：输出与显式 b'' 完全一致
     assert SM4Util.encrypt_gcm_hex(KEY, PT, IV) == \
         SM4Util.encrypt_gcm_hex(KEY, PT, IV, b'')
+
+
+# ---------------------------------------------------------------------------
+# 1.9.0：encrypt_gcm_string 的**关键字专用** iv（固定 IV 能力，且不破坏位置参数）
+#
+# `iv` 放在 ``*`` 之后、默认 ``None``（随机）。因此：
+#   * 老的位置参数调用 ``(key, text, aad, to_base64)`` 一个字节都不变；
+#   * 第 3 个位置参数仍然是 aad，绝不能被 iv 抢占；
+#   * 规范顺序 ``key → data → iv → aad`` 用关键字表达（``iv=``, ``aad=``）。
+# 实现只是转调已有的 ``encrypt_gcm_string_with_iv[_base64]``，不复制密码逻辑。
+# ---------------------------------------------------------------------------
+
+AAD = b'tenant=acme;v=1'
+
+
+def test_encrypt_gcm_string_keyword_iv_is_reproducible():
+    """同一 key + 同一 iv → 逐字节相同的密文（可复现），且能解回明文。"""
+    first = SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=IV)
+    second = SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=IV)
+    assert first == second
+    assert first.startswith(IV.hex())
+    assert len(bytes.fromhex(first)) == 12 + len(STRING_PT.encode('utf-8')) + 16
+    assert SM4Util.decrypt_gcm_to_string(KEY, first) == STRING_PT
+
+
+def test_encrypt_gcm_string_keyword_iv_matches_named_entries():
+    """关键字 iv 与既有具名出口（Hex / Base64）逐字节一致 = 同一段实现。"""
+    assert SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=IV) == \
+        SM4Util.encrypt_gcm_string_with_iv(KEY, STRING_PT, IV)
+    assert SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=IV, to_base64=True) == \
+        SM4Util.encrypt_gcm_string_with_iv_base64(KEY, STRING_PT, IV)
+    assert SM4Util.encrypt_gcm_string(KEY, STRING_PT, AAD, True, iv=IV) == \
+        SM4Util.encrypt_gcm_string_with_iv_base64(KEY, STRING_PT, IV, AAD)
+    assert SM4Util.encrypt_gcm_string(KEY, STRING_PT, AAD, False, iv=IV) == \
+        SM4Util.encrypt_gcm_string_with_iv(KEY, STRING_PT, IV, AAD)
+
+
+def test_encrypt_gcm_string_keyword_iv_matches_frozen_vector():
+    """固定 IV + 无 AAD：与独立实现（OpenSSL sm4-gcm）的冻结向量逐字节一致。"""
+    assert SM4Util.encrypt_gcm_string(KEY, 'no aad payload', iv=IV) == (
+        '000102030405060708090a0b3b4e38f0d0d5896f05f9efc4ba38c93e1eaf91f4450e30ba'
+        '290a3afd89e1')
+
+
+def test_encrypt_gcm_string_iv_is_keyword_only():
+    """iv 不能按位置传：第 3/第 4 位仍是 aad / to_base64。"""
+    with pytest.raises(TypeError):
+        SM4Util.encrypt_gcm_string(KEY, STRING_PT, b'', False, IV)  # 第 5 个位置参数
+
+    # 第 3 个位置参数仍是 aad（随机 IV）：能解出明文的前提是把它当 AAD 传回去
+    enc = SM4Util.encrypt_gcm_string(KEY, STRING_PT, IV)
+    assert SM4Util.decrypt_gcm_to_string(KEY, enc, IV) == STRING_PT
+    with pytest.raises(ValueError, match='authentication failed'):
+        SM4Util.decrypt_gcm_to_string(KEY, enc)
+
+
+def test_encrypt_gcm_string_legacy_positional_calls_unchanged():
+    """证明老的位置参数调用全部仍然可用（最多 4 个位置参数）。"""
+    assert SM4Util.decrypt_gcm_to_string(
+        KEY, SM4Util.encrypt_gcm_string(KEY, STRING_PT)) == STRING_PT
+    assert SM4Util.decrypt_gcm_to_string(
+        KEY, SM4Util.encrypt_gcm_string(KEY, STRING_PT, b'')) == STRING_PT
+    assert SM4Util.decrypt_gcm_to_string(
+        KEY, SM4Util.encrypt_gcm_string(KEY, STRING_PT, b'', False)) == STRING_PT
+    assert SM4Util.decrypt_gcm_to_string(
+        KEY, SM4Util.encrypt_gcm_string(KEY, STRING_PT, AAD, False), AAD) == STRING_PT
+    assert SM4Util.decrypt_gcm_to_string(
+        KEY, SM4Util.encrypt_gcm_string(KEY, STRING_PT, AAD, True), AAD) == STRING_PT
+    # 不传 iv 时仍是随机 IV（CSPRNG），与 1.8.0 行为一致
+    assert SM4Util.encrypt_gcm_string(KEY, STRING_PT) != \
+        SM4Util.encrypt_gcm_string(KEY, STRING_PT)
+
+
+def test_encrypt_gcm_string_iv_length_is_validated():
+    """固定 IV 必须是 12 字节；长度不对直接报错，不静默截断。"""
+    with pytest.raises(ValueError, match='IV must be 12 bytes'):
+        SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=b'\x00' * 16)
+    with pytest.raises(ValueError, match='IV must be 12 bytes'):
+        SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=b'')
+    assert SM4Util.decrypt_gcm_to_string(
+        KEY, SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=IV)) == STRING_PT
+
+
+@pytest.mark.parametrize('name', [
+    'encrypt_gcm',
+    'encrypt_gcm_hex',
+    'encrypt_gcm_base64',
+    'encrypt_gcm_string',
+    'encrypt_gcm_string_with_iv',
+    'encrypt_gcm_string_with_iv_base64',
+])
+def test_gcm_docstring_documents_fixed_iv_scope(name):
+    """所有带 iv 的加密入口统一写明"固定 IV 仅用于可复现场景"。"""
+    assert '固定 IV 仅用于可复现场景' in getattr(SM4Util, name).__doc__, name

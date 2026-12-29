@@ -23,7 +23,7 @@ CROSSMOOL_API int crossmool_sm4_generate_key(unsigned char* key);
  * 生成 SM4 密钥（返回 HEX 字符串）
  * @param key_hex 输出参数，存储 HEX 编码的密钥
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 key_hex 内存
+ * @note key_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm4_generate_key_hex(char** key_hex);
 
@@ -31,7 +31,7 @@ CROSSMOOL_API int crossmool_sm4_generate_key_hex(char** key_hex);
  * 生成 SM4 密钥（返回 Base64 字符串）
  * @param key_base64 输出参数，存储 Base64 编码的密钥
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 key_base64 内存
+ * @note key_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm4_generate_key_base64(char** key_base64);
 
@@ -58,7 +58,7 @@ CROSSMOOL_API int crossmool_sm4_generate_iv(unsigned char* iv);
  * @param plaintext_len 明文长度
  * @param ciphertext_hex 输出参数，存储 HEX 编码的 IV+密文+Tag
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 ciphertext_hex 内存
+ * @note ciphertext_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm_hex(
     const unsigned char* key,
@@ -76,7 +76,7 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_hex(
  * @param iv 调用方指定的 IV（12 字节）
  * @param ciphertext_hex 输出参数，存储 HEX 编码的 IV+密文+Tag
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 ciphertext_hex 内存。
+ * @note ciphertext_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆。
  *       该接口用于跨语言互通测试等需要固定 IV 复现密文的场景；
  *       常规业务请使用 crossmool_sm4_encrypt_gcm_hex() 由库内部生成随机 IV。
  *       1.8.0：参数顺序由 (key, iv, 明文) 改为 (key, 明文, iv)。
@@ -97,7 +97,7 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_hex_iv(
  * @param plaintext_len 明文长度
  * @param ciphertext_base64 输出参数，存储 Base64 编码的 IV+密文+Tag
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 ciphertext_base64 内存
+ * @note ciphertext_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm_base64(
     const unsigned char* key,
@@ -115,7 +115,7 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_base64(
  * @param iv 调用方指定的 IV（12 字节）
  * @param ciphertext_base64 输出参数，存储 Base64 编码的 IV+密文+Tag
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 ciphertext_base64 内存。
+ * @note ciphertext_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆。
  *       与 crossmool_sm4_encrypt_gcm_hex_iv() 对称：同一组 (key, 明文, iv)
  *       下，Hex 与 Base64 出口编码的是同一串 IV‖CT‖Tag 字节。
  *       1.8.0：参数顺序由 (key, iv, 明文) 改为 (key, 明文, iv)。
@@ -136,7 +136,7 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_base64_iv(
  * @param plaintext 输出参数，存储解密后的明文
  * @param plaintext_len 输出参数，存储明文长度
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 plaintext 内存
+ * @note plaintext 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm4_decrypt_gcm_hex(
     const unsigned char* key,
@@ -153,7 +153,7 @@ CROSSMOOL_API int crossmool_sm4_decrypt_gcm_hex(
  * @param plaintext 输出参数，存储解密后的明文
  * @param plaintext_len 输出参数，存储明文长度
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 plaintext 内存
+ * @note plaintext 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm4_decrypt_gcm_base64(
     const unsigned char* key,
@@ -177,7 +177,7 @@ CROSSMOOL_API int crossmool_sm4_decrypt_gcm_base64(
 /**
  * SM4 GCM 模式加密（返回 HEX 字符串，带 AAD，随机 IV）
  * @param aad 附加认证数据，可为 NULL；aad_len 为字节数
- * @note 调用者需调用 free() 释放 ciphertext_hex 内存
+ * @note ciphertext_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm_hex_aad(
     const unsigned char* key,
@@ -193,6 +193,7 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_hex_aad(
  * 1.8.0：参数顺序为 (key, 明文, len, iv, aad)
  * @param iv 调用方指定的 IV（12 字节）
  * @param aad 附加认证数据，可为 NULL；aad_len 为字节数
+ * @note ciphertext_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm_hex_iv_aad(
     const unsigned char* key,
@@ -207,7 +208,7 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_hex_iv_aad(
 /**
  * SM4 GCM 模式加密（返回 Base64 字符串，带 AAD，随机 IV）
  * @param aad 附加认证数据，可为 NULL；aad_len 为字节数
- * @note 调用者需调用 free() 释放 ciphertext_base64 内存
+ * @note ciphertext_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm_base64_aad(
     const unsigned char* key,
@@ -223,6 +224,7 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_base64_aad(
  * 1.8.0：参数顺序为 (key, 明文, len, iv, aad)
  * @param iv 调用方指定的 IV（12 字节）
  * @param aad 附加认证数据，可为 NULL；aad_len 为字节数
+ * @note ciphertext_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm_base64_iv_aad(
     const unsigned char* key,
@@ -238,7 +240,7 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_base64_iv_aad(
  * SM4 GCM 模式解密（从 HEX 字符串，带 AAD）
  * @param aad 附加认证数据，可为 NULL；aad_len 为字节数
  * @note AAD 与加密端不一致时返回 CROSSMOOL_ERR_ENCRYPT_DECRYPT，
- *       不会解出错误明文。调用者需调用 free() 释放 plaintext 内存。
+ *       不会解出错误明文。plaintext 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆。
  */
 CROSSMOOL_API int crossmool_sm4_decrypt_gcm_hex_aad(
     const unsigned char* key,
@@ -253,6 +255,7 @@ CROSSMOOL_API int crossmool_sm4_decrypt_gcm_hex_aad(
  * SM4 GCM 模式解密（从 Base64 字符串，带 AAD）
  * @param aad 附加认证数据，可为 NULL；aad_len 为字节数
  * @note 语义与 crossmool_sm4_decrypt_gcm_hex_aad 一致。
+ *       plaintext 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆。
  */
 CROSSMOOL_API int crossmool_sm4_decrypt_gcm_base64_aad(
     const unsigned char* key,
@@ -266,6 +269,7 @@ CROSSMOOL_API int crossmool_sm4_decrypt_gcm_base64_aad(
 /**
  * @deprecated 请使用 crossmool_sm4_encrypt_gcm_hex 或 crossmool_sm4_encrypt_gcm_base64
  * SM4 GCM 模式加密（返回 Base64 字符串，保持向后兼容）
+ * @note ciphertext_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm(
     const unsigned char* key,
@@ -277,6 +281,7 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm(
 /**
  * @deprecated 请使用 crossmool_sm4_decrypt_gcm_hex 或 crossmool_sm4_decrypt_gcm_base64
  * SM4 GCM 模式解密（保持向后兼容）
+ * @note plaintext 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm4_decrypt_gcm(
     const unsigned char* key,
@@ -303,6 +308,7 @@ CROSSMOOL_API int crossmool_sm4_decrypt_gcm(
  * @param ciphertext_hex 输出 HEX 密文
  * @return 成功返回 0
  * @note 等价于 crossmool_sm4_encrypt_gcm_str_hex_aad(..., NULL, 0, ...)。
+ *       ciphertext_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆。
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm_str_hex(
     const unsigned char* key,
@@ -318,8 +324,8 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_str_hex(
  * @param aad_len AAD 字节数，aad 为 NULL 时必须为 0
  * @param ciphertext_hex 输出参数，存储 HEX 编码的 IV+密文+Tag
  * @return 成功返回 0，失败返回负数错误码
- * @note 接收方必须提供完全相同的 AAD 才能解密成功；调用者需
- *       调用 free() 释放 ciphertext_hex 内存。
+ * @note 接收方必须提供完全相同的 AAD 才能解密成功；
+ *       ciphertext_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆。
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm_str_hex_aad(
     const unsigned char* key,
@@ -332,6 +338,7 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_str_hex_aad(
 /**
  * SM4 GCM 加密（UTF-8 字符串输入，返回 Base64 密文）
  * @note 等价于 crossmool_sm4_encrypt_gcm_str_base64_aad(..., NULL, 0, ...)。
+ *       ciphertext_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆。
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm_str_base64(
     const unsigned char* key,
@@ -347,7 +354,7 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_str_base64(
  * @param aad_len AAD 字节数，aad 为 NULL 时必须为 0
  * @param ciphertext_base64 输出参数，存储 Base64 编码的 IV+密文+Tag
  * @return 成功返回 0，失败返回负数错误码
- * @note 调用者需调用 free() 释放 ciphertext_base64 内存。
+ * @note ciphertext_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆。
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm_str_base64_aad(
     const unsigned char* key,
@@ -364,6 +371,7 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_str_base64_aad(
  * @param plaintext_str 输出 UTF-8 明文
  * @return 成功返回 0
  * @note 等价于 crossmool_sm4_decrypt_gcm_hex_str_aad(..., NULL, 0, ...)。
+ *       plaintext_str 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆。
  */
 CROSSMOOL_API int crossmool_sm4_decrypt_gcm_hex_str(
     const unsigned char* key,
@@ -380,7 +388,7 @@ CROSSMOOL_API int crossmool_sm4_decrypt_gcm_hex_str(
  * @param plaintext_str 输出参数，存储以 '\0' 结尾的 UTF-8 明文
  * @return 成功返回 0；AAD 不一致或 Tag 校验失败返回
  *         CROSSMOOL_ERR_ENCRYPT_DECRYPT，不会解出错误明文
- * @note 调用者需调用 free() 释放 plaintext_str 内存。
+ * @note plaintext_str 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆。
  */
 CROSSMOOL_API int crossmool_sm4_decrypt_gcm_hex_str_aad(
     const unsigned char* key,
@@ -410,6 +418,7 @@ CROSSMOOL_API int crossmool_sm4_decrypt_gcm_base64_str(
  * @return 成功返回 0；AAD 不一致或 Tag 校验失败返回
  *         CROSSMOOL_ERR_ENCRYPT_DECRYPT
  * @note 语义与 crossmool_sm4_decrypt_gcm_hex_str_aad 一致。
+ *       plaintext_str 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆。
  */
 CROSSMOOL_API int crossmool_sm4_decrypt_gcm_base64_str_aad(
     const unsigned char* key,
@@ -481,6 +490,7 @@ int crossmool_sm4_encrypt_cbc_hex(
  * SM4-CBC 加密（指定 IV，返回 HEX）
  * 1.8.0：参数顺序为 (key, 明文, len, iv)，与 GCM 固定 IV 入口一致。
  * @param iv_hex 32 个 hex 字符的 IV（16 字节）；用于复现向量，业务代码不要用固定 IV
+ * @note ciphertext_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  * @deprecated 无完整性保护，新项目请使用 crossmool_sm4_encrypt_gcm_hex()
  */
 CROSSMOOL_API CROSSMOOL_DEPRECATED("SM4-CBC has no integrity protection; use crossmool_sm4_encrypt_gcm_hex() instead")
@@ -507,6 +517,7 @@ int crossmool_sm4_decrypt_cbc_hex(
 
 /**
  * SM4-ECB 加密（返回 HEX）
+ * @note ciphertext_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  * @deprecated ECB 泄漏明文结构且无完整性保护，新项目请使用 crossmool_sm4_encrypt_gcm_hex()
  */
 CROSSMOOL_API CROSSMOOL_DEPRECATED("SM4-ECB leaks plaintext structure and has no integrity protection; use crossmool_sm4_encrypt_gcm_hex() instead")
@@ -519,6 +530,7 @@ int crossmool_sm4_encrypt_ecb_hex(
 
 /**
  * SM4-ECB 解密（HEX 输入）
+ * @note plaintext 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  * @deprecated ECB 泄漏明文结构且无完整性保护，新项目请使用 crossmool_sm4_decrypt_gcm_hex()
  */
 CROSSMOOL_API CROSSMOOL_DEPRECATED("SM4-ECB leaks plaintext structure and has no integrity protection; use crossmool_sm4_decrypt_gcm_hex() instead")

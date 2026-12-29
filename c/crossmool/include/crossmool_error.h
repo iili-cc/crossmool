@@ -41,6 +41,9 @@ extern "C" {
 #endif
 
 // 成功状态码
+// 成功判据是 CROSSMOOL_SUCCESS（0）；本库没有 CROSSMOOL_OK 宏。
+// 外部用户实际踩过的坑：写 CROSSMOOL_OK 会编译不过（未定义标识符），
+// 或自己定义成别的值后把失败当成功。判成功只认 CROSSMOOL_SUCCESS。
 #define CROSSMOOL_SUCCESS  0
 
 // 错误状态码

@@ -81,7 +81,13 @@ namespace Crossmool.Crypto
         /// <c>(key, plaintext, iv, aad, to_base64)</c> 的组顺序一致：密钥 → 数据 → IV → AAD → 编码开关；
         /// 本重载的 IV 由库内随机生成，故没有 iv 形参。
         /// </param>
-        public static string EncryptGcm(byte[] key, byte[] plaintext, byte[]? aad, bool toBase64)
+        /// <remarks>
+        /// 1.9.0 起 <paramref name="toBase64"/> 有默认值 <c>false</c>（它始终是本重载最后一个形参，
+        /// 默认值不会破坏参数顺序）：只想给 AAD 时写 <c>EncryptGcm(key, plain, aad)</c> 即可。
+        /// 又因为第三参是 <c>byte[]?</c>，<c>EncryptGcm(key, plain, null)</c> 唯一解析到本重载
+        /// （<c>bool toBase64</c> 不接受 <c>null</c>），语义 = 无 AAD。
+        /// </remarks>
+        public static string EncryptGcm(byte[] key, byte[] plaintext, byte[]? aad, bool toBase64 = false)
         {
             return EncryptGcmRaw(key, plaintext, NewRandomGcmIv(), aad, toBase64);
         }
@@ -108,7 +114,12 @@ namespace Crossmool.Crypto
         /// 的密文逐字节相同。参数位置遵守 <c>(key, plaintext, iv, aad, to_base64)</c>：
         /// AAD 在编码开关之前，编码开关始终垫底。
         /// </param>
-        public static string EncryptGcmWithIV(byte[] key, byte[] plaintext, byte[] iv, byte[]? aad, bool toBase64)
+        /// <remarks>
+        /// 1.9.0 起 <paramref name="toBase64"/> 有默认值 <c>false</c>：只想传 AAD 时写
+        /// <c>EncryptGcmWithIV(key, plain, iv, aad)</c>；<c>EncryptGcmWithIV(key, plain, iv, null)</c>
+        /// 唯一解析到本重载（= 无 AAD）。
+        /// </remarks>
+        public static string EncryptGcmWithIV(byte[] key, byte[] plaintext, byte[] iv, byte[]? aad, bool toBase64 = false)
         {
             return EncryptGcmRaw(key, plaintext, iv, aad, toBase64);
         }
@@ -317,11 +328,16 @@ namespace Crossmool.Crypto
         /// </summary>
         /// <param name="aad">
         /// 附加认证数据，按 <b>UTF-8</b> 编码成字节参与 Tag 计算（不是 Hex/Base64 文本）。
-        /// 需要原始字节时用 <see cref="EncryptGcm(byte[], byte[], byte[], bool)"/>。
+        /// 需要原始字节时用 <see cref="EncryptGcmString(byte[], string, byte[], bool)"/>。
         /// <c>null</c>／空串等价于无 AAD，密文与
         /// <see cref="EncryptGcmString(byte[], string, bool)"/> 逐字节相同。
+        /// 1.9.0 起形参带 <c>in</c> 修饰（<c>in string?</c>）。重载决议对同参数类型、一按值一
+        /// <c>in</c> 的候选优先「按值」那个，于是 <c>EncryptGcmString(key, "abc", null)</c>
+        /// 唯一解析到 <see cref="EncryptGcmString(byte[], string, byte[], bool)"/>（= 无 AAD），
+        /// 不再 CS0121；<c>string</c> 变量/字面量/表达式仍照旧按值传入，调用点不用写 <c>in</c>，
+        /// 编码与 Tag 语义和 1.8.0 完全一致。
         /// </param>
-        public static string EncryptGcmString(byte[] key, string plainText, string? aad, bool toBase64)
+        public static string EncryptGcmString(byte[] key, string plainText, in string? aad, bool toBase64 = false)
         {
             return EncryptGcm(
                 key,
@@ -334,8 +350,10 @@ namespace Crossmool.Crypto
         /// SM4 GCM 加密（字符串输入 + 原始字节 AAD），返回 Hex 或 Base64。
         /// 用于 AAD 不是 UTF-8 文本（例如二进制上下文）的场景；语义见
         /// <see cref="EncryptGcm(byte[], byte[], byte[]?, bool)"/>。
+        /// 1.9.0 起 <paramref name="toBase64"/> 有默认值 <c>false</c>；且第三参是 <c>byte[]?</c>，
+        /// 所以 <c>EncryptGcmString(key, "abc", null)</c> 唯一解析到本重载（= 无 AAD）。
         /// </summary>
-        public static string EncryptGcmString(byte[] key, string plainText, byte[]? aad, bool toBase64)
+        public static string EncryptGcmString(byte[] key, string plainText, byte[]? aad, bool toBase64 = false)
         {
             return EncryptGcm(key, EncodingUtils.Utf8GetBytes(plainText ?? string.Empty), aad, toBase64);
         }
@@ -364,9 +382,19 @@ namespace Crossmool.Crypto
         /// </summary>
         /// <param name="aad">
         /// 附加认证数据，按 <b>UTF-8</b> 编码成字节参与 Tag 校验；与加密侧不一致时抛
-        /// <see cref="CryptographicException"/>，绝不返回明文。<c>null</c>／空串等价于无 AAD。
+        /// <see cref="CryptographicException"/>，绝不返回明文。<c>null</c>／空串等价于无 AAD，
+        /// 即 <c>DecryptGcmToString(key, ct, "")</c> 与两参调用等价。
         /// </param>
-        public static string DecryptGcmToString(byte[] key, string ciphertextEncoded, string? aad)
+        /// <remarks>
+        /// 1.9.0 的破二义手段：形参带 <c>in</c> 修饰（<c>in string?</c>）。重载决议对同参数类型、
+        /// 一按值一 <c>in</c> 的两个候选优先「按值」那个，因此
+        /// <c>DecryptGcmToString(key, ct, null)</c> 不再同时匹配两个重载，而是唯一解析到
+        /// <see cref="DecryptGcmToString(byte[], string, byte[])"/>（<c>null</c> AAD = 无 AAD）。
+        /// 既有调用（<c>"aad"</c> 字面量、<c>string</c> 变量、字符串表达式、<c>(string?)null</c>）
+        /// 照旧按值传入，调用点不用写 <c>in</c>，从 1.8.0 的 CS0121 二义变为唯一解析，
+        /// 且 UTF-8 编码与 Tag 语义完全不变。
+        /// </remarks>
+        public static string DecryptGcmToString(byte[] key, string ciphertextEncoded, in string? aad)
         {
             return EncodingUtils.Utf8GetString(
                 DecryptGcm(key, ciphertextEncoded, aad == null ? null : EncodingUtils.Utf8GetBytes(aad)));

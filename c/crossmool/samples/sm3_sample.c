@@ -47,7 +47,7 @@ int main(void)
     ret = crossmool_sm3_hmac_str(hmac_key_str, NULL, input, NULL, &hmac_value);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
-        free(hash);
+        crossmool_free(hash);
         return 1;
     }
 
@@ -59,15 +59,15 @@ int main(void)
     ret = crossmool_sm3_hmac_str(hmac_key_str, NULL, input, NULL, &hmac_value2);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
-        free(hash);
-        free(hmac_value);
+        crossmool_free(hash);
+        crossmool_free(hmac_value);
         return 1;
     }
 
     printf("  HMAC Value 2  ::: %s\n", hmac_value2);
     printf("  Whether HMAC Values Equal ::: %s\n\n",
            strcmp(hmac_value, hmac_value2) == 0 ? "true" : "false");
-    free(hmac_value2);
+    crossmool_free(hmac_value2);
 
     /* ==================== 3. HMAC 校验 ==================== */
     printf(">>> 3. HMAC 校验（防篡改验证）\n");
@@ -93,8 +93,8 @@ int main(void)
     ret = crossmool_sm3_digest(data, sizeof(data), digest);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
-        free(hash);
-        free(hmac_value);
+        crossmool_free(hash);
+        crossmool_free(hmac_value);
         return 1;
     }
 
@@ -107,9 +107,9 @@ int main(void)
     printf("\n  Digest (HEX)  : %s\n\n", digest_hex);
 
     /* 清理 */
-    free(hash);
-    free(hmac_value);
-    free(digest_hex);
+    crossmool_free(hash);
+    crossmool_free(hmac_value);
+    crossmool_free(digest_hex);
 
     printf("=== SM3 Sample 完成 ===\n");
     return 0;

@@ -16,6 +16,29 @@ JavaScript, Go, Rust, C, C++, C#).
   PEM import/export, HEX (default) and Base64 encodings
 - **TypeScript-first** — full type declarations, ESM + CommonJS + IIFE (browser) builds
 
+> **1.9.1 (current)**: no API change. `package.json` version only; the 1.9.0 rule (`iv: null` / `undefined` / omitted → random IV) still holds, and `dist/` is rebuilt from the same sources.
+
+## 1.9.0 changes (`iv` accepts `null`; signature-identical otherwise)
+
+1.9.0 leaves every function name, argument order, return type and wire format from 1.8.0
+alone. One typing/behavior change:
+
+1. **`iv` is `Uint8Array | null` across the whole GCM family** — `encryptGcm`,
+   `encryptGcmHex`, `encryptGcmBase64`, `encryptGcmString`, `encryptGcmWithAad`,
+   `encryptGcmWithAadHex`, `encryptGcmWithAadBase64`. Passing `null` is now exactly
+   equivalent to omitting the argument: the library generates a random 12-byte IV. Before,
+   TypeScript rejected `null` at compile time (and a JS caller passing `null` by accident hit
+   the length check). It matters in practice because `null` is what you get from reading an
+   optional config/env value — `encryptGcm(key, plain, cfg.iv ?? null)` now type-checks and
+   behaves as "pick a random IV".
+2. **Nothing else moves.** A supplied IV that is not 12 bytes still throws the same error
+   text, `GCM IV must be 12 bytes`; the wire format is still `Hex|Base64(IV[12]‖CT‖Tag[16])`,
+   and `aad` stays the 4th parameter.
+3. SM4-GCM keeps **AAD off by default** — see the AAD section below; decision rules live in
+   `userdoc/public_function_specification.md` §2.5, and per-entry call samples for all eight
+   languages in `userdoc/sm4-gcm-call-samples.md`.
+4. Measured test count for this release: **147** (`npm test`).
+
 ## 1.8.0 argument order (breaking change)
 
 1.8.0 makes all eight languages use one argument order: **key first, data second, then
@@ -42,12 +65,12 @@ types, thrown errors and wire formats are unchanged.
 > Check every call site by hand before upgrading.
 >
 > Full cross-language migration table: [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md);
-> canonical spec: [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md).
+> canonical spec: [userdoc/1.9.0-canonical-api.md](../../userdoc/1.9.0-canonical-api.md).
 
 ## Installation
 
 ```bash
-npm install crossmool@1.8.0
+npm install crossmool@1.9.1
 ```
 
 ## Quick start
@@ -118,7 +141,14 @@ const pt = SM4Util.decryptGcmToStringWithAad(keyHex, ct, aad);
 ```
 
 > `aad` must be a `Uint8Array`; anything else throws `TypeError`. Passing `null` or omitting it
-> means "no AAD". Full contract: `userdoc/public_function_specification.md` §2.5.
+> means "no AAD".
+
+**AAD off by default.** Reach for AAD only when the context does *not* travel with the
+ciphertext, can be recomputed deterministically by the receiver, and needs replay protection
+or binding to the ciphertext (a header `orderId`, a protocol version). When in doubt, omit the
+`aad` argument — an empty AAD is byte-identical to no AAD. Full contract:
+`userdoc/public_function_specification.md` §2.5; per-entry call samples for all eight
+languages: `userdoc/sm4-gcm-call-samples.md`.
 
 **不关心 AAD 就不传**：`encryptGcm` / `encryptGcmHex` / `encryptGcmBase64` / `encryptGcmString`
 （以及对应的 `decrypt*`）本来就带可选 `aad?`，直接省略第 4 个参数即可；`*WithAad` 家族也支持省略。
@@ -228,7 +258,7 @@ const sameEcb = encryptEcbHex(key, text);          // === ecb
    `@deprecated` 标注、以及全部线格式。1.7.x 与 1.8.0 产出的密文/签名逐字节一致，互通不受影响。
 3. 包版本 `1.8.0`。跨语言迁移表见
    [`userdoc/1.8.0-release-notes.md`](../../userdoc/1.8.0-release-notes.md)，规范原文见
-   [`userdoc/1.8.0-canonical-api.md`](../../userdoc/1.8.0-canonical-api.md)。
+   [`userdoc/1.9.0-canonical-api.md`](../../userdoc/1.9.0-canonical-api.md)。
 
 ## 1.6.0 变更
 

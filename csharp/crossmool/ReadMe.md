@@ -25,17 +25,19 @@
 > 互换后 `dotnet build` 一行警告都没有，只会静默产出错误数据或抛 `CryptographicException`。
 > 必须逐个核对调用点（`samples/Crossmool.Crypto.Sample` 是已按 1.8.0 顺序改好的对照）。
 >
-> 完整迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见 [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md)。
+> 完整迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见 [userdoc/1.9.0-canonical-api.md](../../userdoc/1.9.0-canonical-api.md)。
 
 ## 安装
 
+> **1.9.1（当前）**：无 API、无行为变化，只有版本号推进与打包/门禁治理；1.9.0 的 GCM 易用性修复（AAD 末位 `toBase64` 默认值、`in string?` 消歧）原样保留。
+
 ```bash
-dotnet add package Crossmool.Crypto --version 1.8.0
+dotnet add package Crossmool.Crypto --version 1.9.1
 ```
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Crossmool.Crypto" Version="1.8.0" />
+  <PackageReference Include="Crossmool.Crypto" Version="1.9.1" />
 </ItemGroup>
 ```
 
@@ -62,10 +64,10 @@ bool   ok        = SM2Util.verify(publicKey, "hello 国密", signature);   // �
 
 | 重载 | 用途 |
 |---|---|
-| `EncryptGcm(key, plain, byte[]? aad, toBase64)` | 随机 IV；`aad = null` 即无 AAD |
-| `EncryptGcmWithIV(key, plain, iv, byte[]? aad, toBase64)` | 固定 IV（复现向量） |
+| `EncryptGcm(key, plain, byte[]? aad, toBase64 = false)` | 随机 IV；`aad = null` 即无 AAD |
+| `EncryptGcmWithIV(key, plain, iv, byte[]? aad, toBase64 = false)` | 固定 IV（复现向量） |
 | `EncryptGcmHex(key, plain, byte[]? aad)` | 随机 IV + Hex 出口 |
-| `EncryptGcmString(key, plain, byte[]? aad, toBase64)` / `(…, string? aad, toBase64)` | 字符串入口 |
+| `EncryptGcmString(key, plain, byte[]? aad, toBase64 = false)` / `(…, string? aad, toBase64 = false)` | 字符串入口（1.9.0 起末位可省略） |
 | `DecryptGcm(key, ct, byte[]? aad)` / `DecryptGcmFromHex(key, ct, byte[]? aad)` | 解密为字节 |
 | `DecryptGcmToString(key, ct, byte[]? aad)` / `(…, string? aad)` | 解密为字符串 |
 
@@ -74,9 +76,12 @@ bool   ok        = SM2Util.verify(publicKey, "hello 国密", signature);   // �
 `DecryptGcm(key, ct)`、`DecryptGcmFromHex(key, ct)`、`DecryptGcmToString(key, ct)`），
 它们内部就是调带 aad 的重载并传 `null`，输出与「传空 AAD」逐字节相同。
 
-> 两个坑：`EncryptGcm(key, plain, false, null)` 参数错位，**编不过**（正确写法 `EncryptGcm(key, plain, null, false)`，
-> 或者干脆用两参重载）；`DecryptGcmToString(key, ct, null)` 因 `byte[]? aad` 与 `string? aad` 并列而**二义**，
-> 需要显式转型。
+**AAD 默认不用。** 只有「上下文不随密文一起传输、但接收方能用同样规则确定性重算、且需要防止重放或把该上下文绑到密文」时才带 AAD（典型：报文头里的 `orderId`、协议版本号）。决策规则见 `userdoc/public_function_specification.md` §2.5，8 语言逐入口调用样例见 `userdoc/sm4-gcm-call-samples.md`。
+
+> 三个坑（1.9.0 后只剩第一个）：
+> `EncryptGcm(key, plain, false, null)` 参数错位，**编不过**（正确写法 `EncryptGcm(key, plain, null, false)`，或者干脆用两参重载）；
+> `EncryptGcm(key, plain, null)` / `EncryptGcmWithIV(key, plain, iv, null)` 在 1.8.0 编不过（CS1503），1.9.0 起可编译且 = 无 AAD（末位 `toBase64` 有了默认值 `false`）；
+> `DecryptGcmToString(key, ct, null)` 1.8.0 是 CS0121 二义，1.9.0 起唯一解析到 `byte[]? aad` 重载 = 无 AAD，不需要显式转型。
 
 ## 老系统兼容模式（SM4-CBC / SM4-ECB，1.6.0 新增）
 
@@ -180,8 +185,8 @@ internal static class LegacySm4
 ```bash
 cd csharp/crossmool
 dotnet build -c Release
-dotnet test  -c Release          # 142 个用例
-dotnet pack  -c Release -o ../../.artifacts     # 产出 Crossmool.Crypto.1.8.0.nupkg
+dotnet test  -c Release          # 150 个用例
+dotnet pack  -c Release -o ../../.artifacts     # 产出 Crossmool.Crypto.1.9.1.nupkg
 ```
 
 ## 本地验证包的做法（不推 nuget.org 也能试）
@@ -196,10 +201,11 @@ dotnet pack  -c Release -o ../../.artifacts     # 产出 Crossmool.Crypto.1.8.0.
 </configuration>
 ```
 
-然后 `dotnet add package Crossmool.Crypto --version 1.8.0` 即可，示例代码与线上包完全一致。
+然后 `dotnet add package Crossmool.Crypto --version 1.9.1` 即可，示例代码与线上包完全一致。
 
 ## 变更记录
 
+- **1.9.0**：**只降低 GCM 调用摩擦，方法名/参数顺序/线格式/异常类型全部不变。**（1）全部带 AAD 的 SM4-GCM 加密重载（`EncryptGcm(key, plain, aad[, toBase64])`、`EncryptGcmWithIV(key, plain, iv, aad[, toBase64])`、`EncryptGcmString(key, text, aad[, toBase64])`）的末位 `toBase64` 补默认值 `false`：只想给 AAD 时不必再写 `, false`，`EncryptGcm(key, plain, null)` / `EncryptGcmWithIV(key, plain, iv, null)` 从 CS1503 变为可编译（= 无 AAD）。（2）`DecryptGcmToString(byte[] key, string ct, null)` 从 **CS0121 二义** 变为唯一解析（= 无 AAD）：UTF-8 AAD 那个重载的形参加了 `in` 修饰（`in string?`，只读引用），重载解析在"同参数类型、一个按值一个按 `in`"的两个候选之间优先按值传入的那个，于是裸 `null` 只解析到 `byte[]?` 重载；既有 `"aad"`／`string` 变量／字符串表达式／`(string?)null` 调用一行都不用改（`in` 形参照旧可以接收字面量与表达式，按值传入，调用点不必写 `in`），UTF-8 编码与 Tag 语义不变。空 AAD 与不带 AAD 的密文仍逐字节相同。本轮实测 150 项测试全绿。
 - **1.8.0**：**破坏性：仅参数顺序。** 全部 SM2/SM3 公开成员改为**密钥在前、数据在后、签名在原文之后**；SM4-GCM 的 AAD 重载改为 `(key, plaintext[, iv], aad, toBase64)`。方法名、重载数量、返回类型、异常类型与全部线格式不变；1.7.x 与 1.8.0 的密文/签名逐字节一致。迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)。
 - **1.7.0**：SM4-GCM 新增**可选 AAD**（8 个重载：`EncryptGcm` / `EncryptGcmWithIV` / `EncryptGcmHex` / `EncryptGcmString`（`byte[]? aad` 与 `string? aad`）与 `DecryptGcm` / `DecryptGcmFromHex` / `DecryptGcmToString`）。AAD 只进 Tag、不进线格式（仍是 `Hex(IV‖CT‖Tag)`），不带 AAD 的输出与旧接口逐字节相同，AAD 不一致抛 `CryptographicException`。详见 [userdoc/1.7.0-release-notes.md](../../userdoc/1.7.0-release-notes.md) §4.1。
 - **1.6.0**：新增 SM4-CBC / SM4-ECB 两种兼容模式，全部标 `[Obsolete]`（调用处 CS0618 警告），仅用于对接固化 `SM4/CBC/PKCS7`、`SM4/ECB/PKCS7` 的老系统，新项目一律用 SM4-GCM；契约见 [userdoc/sm4-cbc-ecb-spec.md](../../userdoc/sm4-cbc-ecb-spec.md)。GCM 既有接口与线格式不变。同版补齐的一致性改动：CBC/ECB **只保留 Hex 一条编码路径**（删掉 `toBase64` / `TextFormat`，Base64 仅存在于 GCM）；新增未弃用的 `GenerateCbcIv()`；**不再向调用方泄漏 BouncyCastle 异常**——SM4-CBC/ECB 与 SM4-GCM 抛 `CryptographicException`、`SM2Util.decrypt` 抛本库的 `SM2AuthenticationException`，原始异常保留在 `InnerException`。
