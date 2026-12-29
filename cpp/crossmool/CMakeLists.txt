@@ -1,6 +1,97 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(crossmool-cpp VERSION 1.9.2 LANGUAGES CXX)
+# ---------------------------------------------------------------------------
+# Version single source of truth: the repository-root VERSION file.
+# Nothing below may hardcode "x.y.z" again -- project(VERSION) is derived from
+# this file, and both the string macro and the MAJOR/MINOR/PATCH macros are
+# checked against it at configure time (see the version gate right after
+# project()).
+# ---------------------------------------------------------------------------
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION" CROSSMOOL_ROOT_VERSION LIMIT_COUNT 1)
+string(STRIP "${CROSSMOOL_ROOT_VERSION}" CROSSMOOL_ROOT_VERSION)
+if(NOT CROSSMOOL_ROOT_VERSION)
+    message(FATAL_ERROR
+        "Could not read the release version from "
+        "\"${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION\" (repository root VERSION file is "
+        "missing, empty, or unreadable). The C++ build derives its version from that file only.")
+endif()
+
+project(crossmool-cpp VERSION ${CROSSMOOL_ROOT_VERSION} LANGUAGES CXX)
+
+# ---------------------------------------------------------------------------
+# Version gate (fail the build, not the post-hoc checker).
+#
+# 1.9.2 shipped no drift warning: CROSSMOOL_CPP_VERSION said "1.9.2" while
+# CROSSMOOL_CPP_VERSION_PATCH was still 1, and the unit test's expectation had
+# been written against the stale macro, so the suite stayed green. Checking the
+# string alone would not have caught it either -- the string is the part that
+# gets edited. So this gate compares BOTH:
+#   * CROSSMOOL_CPP_VERSION          == root VERSION
+#   * "MAJOR.MINOR.PATCH" rebuilt from the three integer macros == root VERSION
+# ---------------------------------------------------------------------------
+set(CROSSMOOL_CPP_CONFIG_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/include/crossmool_config.h")
+
+foreach(_cmp_version_macro CROSSMOOL_CPP_VERSION CROSSMOOL_CPP_VERSION_MAJOR
+        CROSSMOOL_CPP_VERSION_MINOR CROSSMOOL_CPP_VERSION_PATCH)
+    file(STRINGS "${CROSSMOOL_CPP_CONFIG_HEADER}" CROSSMOOL_CPP_DEF_${_cmp_version_macro}
+        REGEX "^[ \t]*#[ \t]*define[ \t]+${_cmp_version_macro}[ \t]")
+    if(NOT CROSSMOOL_CPP_DEF_${_cmp_version_macro})
+        message(FATAL_ERROR
+            "Version gate: no `#define ${_cmp_version_macro} ...` line found in "
+            "${CROSSMOOL_CPP_CONFIG_HEADER}. The four version macros (string plus "
+            "MAJOR/MINOR/PATCH) must all be present and agree with the root VERSION file.")
+    endif()
+endforeach()
+
+string(REGEX MATCH "\"([0-9]+\\.[0-9]+\\.[0-9]+)\"" _cmp_version_string_match
+    "${CROSSMOOL_CPP_DEF_CROSSMOOL_CPP_VERSION}")
+if(NOT _cmp_version_string_match)
+    message(FATAL_ERROR
+        "Version gate: could not parse a \"x.y.z\" literal out of the line "
+        "'${CROSSMOOL_CPP_DEF_CROSSMOOL_CPP_VERSION}' in ${CROSSMOOL_CPP_CONFIG_HEADER}.")
+endif()
+set(CROSSMOOL_CPP_HEADER_VERSION "${CMAKE_MATCH_1}")
+
+set(CROSSMOOL_CPP_HEADER_TRIPLE "")
+foreach(_cmp_part MAJOR MINOR PATCH)
+    string(REGEX MATCH "[0-9]+" _cmp_digits "${CROSSMOOL_CPP_DEF_CROSSMOOL_CPP_VERSION_${_cmp_part}}")
+    if(NOT _cmp_digits)
+        message(FATAL_ERROR
+            "Version gate: ${CROSSMOOL_CPP_CONFIG_HEADER} defines "
+            "CROSSMOOL_CPP_VERSION_${_cmp_part} without an integer value "
+            "('${CROSSMOOL_CPP_DEF_CROSSMOOL_CPP_VERSION_${_cmp_part}}').")
+    endif()
+    if(CROSSMOOL_CPP_HEADER_TRIPLE STREQUAL "")
+        set(CROSSMOOL_CPP_HEADER_TRIPLE "${_cmp_digits}")
+    else()
+        set(CROSSMOOL_CPP_HEADER_TRIPLE "${CROSSMOOL_CPP_HEADER_TRIPLE}.${_cmp_digits}")
+    endif()
+endforeach()
+
+if(NOT CROSSMOOL_CPP_HEADER_VERSION STREQUAL CROSSMOOL_ROOT_VERSION)
+    message(FATAL_ERROR
+        "Version mismatch: the repository root VERSION file says ${CROSSMOOL_ROOT_VERSION}, "
+        "but ${CROSSMOOL_CPP_CONFIG_HEADER} defines CROSSMOOL_CPP_VERSION "
+        "\"${CROSSMOOL_CPP_HEADER_VERSION}\".\n"
+        "The root VERSION file is the single source of truth. After bumping VERSION you must "
+        "also sync this header -- run the bump script `.qa/bump-version.mjs` (it rewrites every "
+        "language's manifest plus this header in one shot), or edit the header by hand. "
+        "This check runs at configure time so drift can never reach a build.")
+endif()
+if(NOT CROSSMOOL_CPP_HEADER_TRIPLE STREQUAL CROSSMOOL_ROOT_VERSION)
+    message(FATAL_ERROR
+        "Version mismatch inside ${CROSSMOOL_CPP_CONFIG_HEADER}: CROSSMOOL_CPP_VERSION is "
+        "\"${CROSSMOOL_CPP_HEADER_VERSION}\" but CROSSMOOL_CPP_VERSION_MAJOR/MINOR/PATCH spell "
+        "out \"${CROSSMOOL_CPP_HEADER_TRIPLE}\", while the repository root VERSION file says "
+        "${CROSSMOOL_ROOT_VERSION}.\n"
+        "This is exactly the 1.9.2 failure mode: the string was bumped and the PATCH macro was "
+        "left behind, so the version the library reported lied about what it contained. "
+        "Sync all four macros (MAJOR/MINOR/PATCH and the string) with VERSION -- run "
+        "`.qa/bump-version.mjs`, or edit the header by hand. "
+        "This check runs at configure time so drift can never reach a build.")
+endif()
+message(STATUS "crossmool-cpp version gate: VERSION=${CROSSMOOL_ROOT_VERSION}, "
+    "header string=${CROSSMOOL_CPP_HEADER_VERSION}, macros=${CROSSMOOL_CPP_HEADER_TRIPLE} (OK)")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -204,4 +295,22 @@ endif()
 if(BUILD_TESTS)
     enable_testing()
     add_test(NAME crossmool_test COMMAND crossmool_test)
+endif()
+
+# ---------------------------------------------------------------------------
+# Perf / stress smoke (1.9.3): order-of-magnitude regression gate.
+# Deliberately NOT registered with add_test(): it runs 20k-100k crypto rounds,
+# which would slow every ordinary `ctest` run. Build it explicitly:
+#   cmake --build <build-dir> --config Release --target perf_smoke
+# Output lands in <build-dir>/bin/<Config>/ (CMAKE_RUNTIME_OUTPUT_DIRECTORY).
+# ---------------------------------------------------------------------------
+add_executable(perf_smoke tests/perf_smoke.cpp)
+target_link_libraries(perf_smoke PRIVATE crossmool psapi)
+set(GMSSL_DLL_PATH_PERF "${GMSSL_SIBLING_DIR}/bin/gmssl.dll")
+if(EXISTS "${GMSSL_DLL_PATH_PERF}")
+    add_custom_command(TARGET perf_smoke POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${GMSSL_DLL_PATH_PERF}"
+            "$<TARGET_FILE_DIR:perf_smoke>"
+        COMMENT "Copy gmssl.dll for perf_smoke")
 endif()

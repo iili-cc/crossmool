@@ -19,8 +19,6 @@ const expected = read("VERSION");
 /** @type {{file: string, pattern: RegExp, label: string}[]} */
 const checks = [
   { file: "c/crossmool/include/crossmool.h", label: "C header", pattern: /#define CROSSMOOL_VERSION_STRING "([^"]+)"/ },
-  { file: "c/crossmool/CMakeLists.txt", label: "C CMake", pattern: /project\(crossmool-c VERSION ([0-9.]+)/ },
-  { file: "cpp/crossmool/CMakeLists.txt", label: "C++ CMake", pattern: /project\(crossmool-cpp VERSION ([0-9.]+)/ },
   { file: "csharp/crossmool/src/Crossmool.Crypto/Crossmool.Crypto.csproj", label: "C# csproj", pattern: /<Version>([^<]+)<\/Version>/ },
   { file: "golang/crossmool/version.go", label: "Go constant", pattern: /const Version = "([^"]+)"/ },
   { file: "java/crossmool/pom.xml", label: "Java pom", pattern: /<artifactId>crossmool<\/artifactId>\s*<version>([^<]+)<\/version>/ },
@@ -53,6 +51,42 @@ for (const [macro, want] of [
   if (actual !== want) {
     failures.push(`C header ${macro}: ${actual} != ${want}`);
   }
+}
+
+// C and C++ no longer carry a hand-written version in CMake at all (1.9.3):
+// both CMakeLists.txt files read the repository-root VERSION file, feed it to
+// project(VERSION ...) and fail the *configure* step when a header macro
+// disagrees. There is therefore no literal left here to compare — instead,
+// assert that the single-source wiring and the build-time gate are still in
+// place, so this matrix cannot silently go back to "two hand-written copies".
+for (const [file, projectName] of [
+  ["c/crossmool/CMakeLists.txt", "crossmool-c"],
+  ["cpp/crossmool/CMakeLists.txt", "crossmool-cpp"],
+]) {
+  let cmake;
+  try {
+    cmake = readFileSync(join(root, file), "utf8");
+  } catch {
+    failures.push(`${projectName} CMake: file not found (${file})`);
+    continue;
+  }
+  const problems = [];
+  if (!cmake.includes('file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION"')) {
+    problems.push("does not read the root VERSION file");
+  }
+  if (!cmake.includes(`project(${projectName} VERSION \${CROSSMOOL_ROOT_VERSION}`)) {
+    problems.push("project() version is not ${CROSSMOOL_ROOT_VERSION}");
+  }
+  if (!/message\(\s*FATAL_ERROR/.test(cmake)) {
+    problems.push("no configure-time version FATAL_ERROR gate");
+  }
+  rows.push({
+    label: `${projectName} CMake`,
+    file,
+    actual: problems.length === 0 ? `derived from VERSION` : problems.join("; "),
+    ok: problems.length === 0,
+  });
+  for (const problem of problems) failures.push(`${projectName} CMake: ${file} ${problem}`);
 }
 
 for (const check of [...checks, ...docChecks]) {

@@ -89,7 +89,7 @@ namespace Crossmool.Crypto
         /// </remarks>
         public static string EncryptGcm(byte[] key, byte[] plaintext, byte[]? aad, bool toBase64 = false)
         {
-            return EncryptGcmRaw(key, plaintext, NewRandomGcmIv(), aad, toBase64);
+            return EncodeGcmRecord(EncryptGcmRaw(key, plaintext, NewRandomGcmIv(), aad), toBase64);
         }
 
         /// <summary>
@@ -132,7 +132,7 @@ namespace Crossmool.Crypto
         /// </remarks>
         public static string EncryptGcmWithIV(byte[] key, byte[] plaintext, byte[]? iv, byte[]? aad, bool toBase64 = false)
         {
-            return EncryptGcmRaw(key, plaintext, iv, aad, toBase64);
+            return EncodeGcmRecord(EncryptGcmRaw(key, plaintext, iv, aad), toBase64);
         }
 
         /// <summary>
@@ -289,10 +289,30 @@ namespace Crossmool.Crypto
         }
 
         /// <summary>
-        /// SM4-GCM 加密并组装线格式 Hex/Base64(IV[12] ‖ 密文 ‖ Tag[16])。
-        /// AAD 不进入线格式。
+        /// SM4-GCM 加密并返回<b>原始密文字节</b> <c>IV[12] ‖ 密文 ‖ Tag[16]</c>（<b>不编码</b>：
+        /// 既不拼 Hex 也不拼 Base64）。
         /// </summary>
-        private static string EncryptGcmRaw(byte[] key, byte[] plaintext, byte[]? iv, byte[]? aad, bool toBase64)
+        /// <param name="key">16 字节（128 位）SM4 密钥；长度不符抛 <see cref="ArgumentException"/>。</param>
+        /// <param name="plaintext">原始明文字节（UTF-8 文本请用 <see cref="EncryptGcmString(byte[], string, bool)"/>）。</param>
+        /// <param name="iv">
+        /// 12 字节 GCM IV。1.9.2 统一规则 R1：<c>null</c> 或空数组 → 随机 12 字节 IV；
+        /// 其它长度抛 <see cref="ArgumentException"/>（消息 "GCM IV must be 12 bytes"）。
+        /// 实际使用的 IV 一定是返回值的前 12 字节，因此调用方无需另存 IV。
+        /// </param>
+        /// <param name="aad">
+        /// 附加认证数据的<b>原始字节</b>（非 Hex/Base64 文本）；只参与 Tag 计算，
+        /// <b>不进入返回值</b>。<c>null</c>／零长度数组等价于“无 AAD”，语义同
+        /// <see cref="EncryptGcm(byte[], byte[], byte[]?, bool)"/>。
+        /// </param>
+        /// <remarks>
+        /// 与 <see cref="EncryptGcm(byte[], byte[], bool)"/> / <see cref="EncryptGcmWithIV(byte[], byte[], byte[], bool)"/>
+        /// 的唯一差别是<b>编码</b>：本方法返回字节，它们返回 <c>ToHex</c>/<c>ToBase64</c> 后的文本；
+        /// 相同 key/明文/IV/AAD 下，字节完全相同（同一 <see cref="GcmProcessCore"/>，无第二套实现：
+        /// 公开的加密入口全部经由本方法再编码）。对齐另外七种语言
+        /// <c>encrypt_gcm(key, plaintext, iv=None, ...) -&gt; bytes</c> 的入口形态，
+        /// 适合需要把密文当二进制承载（Kafka/Protobuf/文件）而不做文本编码的场景。
+        /// </remarks>
+        public static byte[] EncryptGcmRaw(byte[] key, byte[] plaintext, byte[]? iv = null, byte[]? aad = null)
         {
             if (plaintext == null) throw new ArgumentNullException(nameof(plaintext));
 
@@ -307,7 +327,17 @@ namespace Crossmool.Crypto
             Buffer.BlockCopy(gcmIv, 0, combined, 0, gcmIv.Length);
             Buffer.BlockCopy(sealedBytes, 0, combined, gcmIv.Length, sealedBytes.Length);
 
-            return toBase64 ? EncodingUtils.ToBase64(combined) : EncodingUtils.ToHex(combined);
+            return combined;
+        }
+
+        /// <summary>
+        /// 把 <see cref="EncryptGcmRaw"/> 的原始记录 <c>IV(12) ‖ 密文 ‖ Tag(16)</c> 编码成
+        /// Hex 或 Base64。<b>全库唯一的 GCM 编码点</b>：所有公开的 GCM 加密入口都经由它，
+        /// 保证「字节路径」与「文本路径」在相同参数下只差编码。
+        /// </summary>
+        private static string EncodeGcmRecord(byte[] record, bool toBase64)
+        {
+            return toBase64 ? EncodingUtils.ToBase64(record) : EncodingUtils.ToHex(record);
         }
 
         /// <summary>
@@ -452,6 +482,130 @@ namespace Crossmool.Crypto
         public static string DecryptGcmToString(byte[] key, string ciphertextEncoded, TextFormat ciphertextFormat)
         {
             return DecryptGcmToString(key, ciphertextEncoded, (byte[]?)null, ciphertextFormat);
+        }
+
+        // ------------------------------------------------------------------
+        // 1.9.3：Hex 字符串密钥（keyHex）一步到位入口
+        // ------------------------------------------------------------------
+        // 与另外七种语言同名同义：Go EncryptGcmString(keyHex string, plain string) /
+        // DecryptGcmString(keyHex, cipherHex)，Java encrypt(String key, String plaintext) /
+        // decrypt(String key, String ciphertext)。调用方直接给 32 位十六进制密钥，
+        // 不必先 ParseHexKey 自己转 byte[]。
+        // 实现一律「解析 keyHex → 委托既有 byte[] 重载」，不复制任何加密/解密逻辑；
+        // 既有 byte[] 重载的签名与行为保持不变（1.9.3 不引入行为变更）。
+        // 重载二义性：本组首形参是 string，既有重载首形参是 byte[]，两者不可能同时适用，
+        // 因此裸 null 写法（EncryptGcmString(keyHex, plain, null)）不会 CS0121，
+        // 第三参也没有 byte[]? 与 string? 并存的候选，直接按值匹配 string? 即可。
+
+        private const int Sm4KeyByteLength = 16;
+
+        /// <summary>密钥 Hex 期望文案（<see cref="ArgumentException"/> 消息里必须能一眼看出长度）。</summary>
+        private const string KeyHexExpectation = "密钥必须是 32 个十六进制字符（16 字节）";
+
+        /// <summary>CBC IV Hex 期望文案。</summary>
+        private const string IvHexExpectation = "IV 必须是 32 个十六进制字符（16 字节）";
+
+        /// <summary>
+        /// 解析固定长度的 Hex 文本（16 字节密钥 / 16 字节 CBC IV）。
+        /// </summary>
+        /// <param name="hex">Hex 文本；允许首尾空白与 <c>0x</c> 前缀（与 <see cref="ParseHexKey"/> 的解析口径一致）。</param>
+        /// <param name="expectedBytes">期望字节数（16）。</param>
+        /// <param name="expectation">人类可读的期望，即 <see cref="KeyHexExpectation"/> 或 <see cref="IvHexExpectation"/>。</param>
+        /// <param name="paramName">出错的形参名。</param>
+        /// <remarks>
+        /// 空值、非法 Hex、奇数长度、长度不符<b>统一</b>抛带形参名的 <see cref="ArgumentException"/>，
+        /// 不把底层 <see cref="FormatException"/> 泄漏给调用方：本组便利入口的参数契约只有一条
+        /// 「参数错 → <see cref="ArgumentException"/>」。
+        /// </remarks>
+        private static byte[] ParseFixedHex(string? hex, int expectedBytes, string expectation, string paramName)
+        {
+            if (string.IsNullOrWhiteSpace(hex))
+                throw new ArgumentException(expectation + "；" + paramName + " 不能为空", paramName);
+
+            if (!EncodingUtils.TryFromHex(hex, out var bytes) || bytes.Length != expectedBytes)
+                throw new ArgumentException(
+                    expectation + "；" + paramName + " 不是合法的 " + (expectedBytes * 2) + " 位十六进制文本",
+                    paramName);
+
+            return bytes;
+        }
+
+        /// <summary>
+        /// SM4 GCM 加密（<b>Hex 字符串密钥</b> + 字符串明文，无 AAD），默认返回 Hex。
+        /// </summary>
+        /// <param name="keyHex">
+        /// 密钥的十六进制文本：<b>必须是 32 个十六进制字符（16 字节 SM4 密钥）</b>。
+        /// <c>null</c>／空串、非 Hex 文本或长度不是 16 字节 → <see cref="ArgumentException"/>。
+        /// </param>
+        /// <param name="plainText">明文，按 UTF-8 编码后加密。</param>
+        /// <param name="toBase64"><c>true</c> 返回 Base64，<c>false</c>（默认）返回 Hex。</param>
+        /// <remarks>
+        /// 委托 <see cref="EncryptGcmString(byte[], string, bool)"/>：本方法只做
+        /// <c>keyHex → byte[16]</c> 的解析，不含任何加密逻辑。
+        /// </remarks>
+        public static string EncryptGcmString(string keyHex, string plainText, bool toBase64 = false)
+        {
+            return EncryptGcmString(ParseFixedHex(keyHex, Sm4KeyByteLength, KeyHexExpectation, nameof(keyHex)), plainText, toBase64);
+        }
+
+        /// <summary>
+        /// SM4 GCM 加密（<b>Hex 字符串密钥</b> + 字符串明文 + UTF-8 AAD），默认返回 Hex。
+        /// </summary>
+        /// <param name="keyHex">
+        /// 密钥的十六进制文本：<b>必须是 32 个十六进制字符（16 字节 SM4 密钥）</b>；
+        /// <c>null</c>／空串、非 Hex 或长度不符 → <see cref="ArgumentException"/>。
+        /// </param>
+        /// <param name="plainText">明文，按 UTF-8 编码后加密。</param>
+        /// <param name="aad">
+        /// 附加认证数据，按 <b>UTF-8</b> 编码成字节参与 Tag 计算（不是 Hex/Base64 文本）；
+        /// <c>null</c>／空串等价于无 AAD。语义同 <see cref="EncryptGcmString(byte[], string, in string?, bool)"/>。
+        /// </param>
+        /// <param name="toBase64"><c>true</c> 返回 Base64，<c>false</c>（默认）返回 Hex。</param>
+        /// <remarks>
+        /// 委托 <see cref="EncryptGcmString(byte[], string, in string?, bool)"/>：只解析 keyHex。
+        /// 首形参是 <c>string</c>，与首形参为 <c>byte[]</c> 的同名重载不可能同时适用，
+        /// 故 <c>EncryptGcmString(keyHex, plain, null)</c> 唯一解析到本重载（= 无 AAD）。
+        /// </remarks>
+        public static string EncryptGcmString(string keyHex, string plainText, string? aad, bool toBase64 = false)
+        {
+            return EncryptGcmString(ParseFixedHex(keyHex, Sm4KeyByteLength, KeyHexExpectation, nameof(keyHex)), plainText, aad, toBase64);
+        }
+
+        /// <summary>
+        /// SM4 GCM 解密返回字符串（<b>Hex 字符串密钥</b>，无 AAD），输入自动检测 Hex/Base64。
+        /// </summary>
+        /// <param name="keyHex">
+        /// 密钥的十六进制文本：<b>必须是 32 个十六进制字符（16 字节 SM4 密钥）</b>；
+        /// <c>null</c>／空串、非 Hex 或长度不符 → <see cref="ArgumentException"/>。
+        /// </param>
+        /// <param name="ciphertextEncoded">密文文本，自动检测 Hex/Base64（线格式 IV[12] ‖ 密文 ‖ Tag[16]）。</param>
+        /// <remarks>
+        /// 委托 <see cref="DecryptGcmToString(byte[], string)"/>：只解析 keyHex，Tag 校验等逻辑全部复用。
+        /// </remarks>
+        public static string DecryptGcmToString(string keyHex, string ciphertextEncoded)
+        {
+            return DecryptGcmToString(ParseFixedHex(keyHex, Sm4KeyByteLength, KeyHexExpectation, nameof(keyHex)), ciphertextEncoded);
+        }
+
+        /// <summary>
+        /// SM4 GCM 解密返回字符串（<b>Hex 字符串密钥</b> + UTF-8 AAD），输入自动检测 Hex/Base64。
+        /// </summary>
+        /// <param name="keyHex">
+        /// 密钥的十六进制文本：<b>必须是 32 个十六进制字符（16 字节 SM4 密钥）</b>；
+        /// <c>null</c>／空串、非 Hex 或长度不符 → <see cref="ArgumentException"/>。
+        /// </param>
+        /// <param name="ciphertextEncoded">密文文本，自动检测 Hex/Base64。</param>
+        /// <param name="aad">
+        /// 附加认证数据，按 <b>UTF-8</b> 编码成字节参与 Tag 校验；与加密侧不一致时抛
+        /// <see cref="CryptographicException"/>，绝不返回明文。<c>null</c>／空串等价于无 AAD。
+        /// </param>
+        /// <remarks>
+        /// 委托 <see cref="DecryptGcmToString(byte[], string, in string?)"/>：只解析 keyHex。
+        /// 首形参是 <c>string</c>，不会与首形参为 <c>byte[]</c> 的重载争抢裸 <c>null</c>，无 CS0121 风险。
+        /// </remarks>
+        public static string DecryptGcmToString(string keyHex, string ciphertextEncoded, string? aad)
+        {
+            return DecryptGcmToString(ParseFixedHex(keyHex, Sm4KeyByteLength, KeyHexExpectation, nameof(keyHex)), ciphertextEncoded, aad);
         }
 
         // ------------------------------------------------------------------
@@ -616,6 +770,118 @@ namespace Crossmool.Crypto
         public static string DecryptEcbToString(byte[] key, string ciphertextHex)
         {
             return EncodingUtils.Utf8GetString(DecryptEcb(key, ciphertextHex));
+        }
+
+        // ------------------------------------------------------------------
+        // 1.9.3：CBC / ECB 的 Hex 字符串密钥（keyHex）入口
+        // ------------------------------------------------------------------
+        // 与上面的 SM4-GCM 字符串密钥组同一手法：只把 keyHex（CBC 还需要 ivHex）解析成
+        // byte[16]，随后委托既有 byte[] 重载；不复制任何加密/解密逻辑，也不碰线格式
+        // （CBC -> Hex(IV[16] ‖ 密文)，ECB -> Hex(密文)）。
+        // 弃用口径与既有 byte[] 入口完全一致：本组每个成员都带 [Obsolete(CbcEcbObsoleteMessage)]，
+        // 否则调用方会误以为「新入口」=「推荐用法」。
+        // 重载二义性：本组首形参是 string，既有重载首形参是 byte[]，两者不可能同时适用。
+
+        /// <summary>
+        /// SM4-CBC 加密（<b>Hex 字符串密钥</b> + 字符串明文，随机 IV），返回 Hex(IV[16] + 密文)。
+        /// </summary>
+        /// <param name="keyHex">
+        /// 密钥的十六进制文本：<b>必须是 32 个十六进制字符（16 字节 SM4 密钥）</b>。
+        /// <c>null</c>／空串、非 Hex 文本或长度不是 16 字节 → <see cref="ArgumentException"/>。
+        /// </param>
+        /// <param name="plainText">明文，按 UTF-8 编码后加密；<c>null</c> 等价于空串（与既有 byte[] 入口一致）。</param>
+        /// <remarks>
+        /// 委托 <see cref="EncryptCbcString(byte[], string)"/>：本方法只做
+        /// <c>keyHex → byte[16]</c> 的解析，不含任何加密逻辑；随机 IV 由被委托的重载生成并前置到线格式。
+        /// 与既有 CBC 入口一样<b>无完整性保护</b>（见 <see cref="ObsoleteAttribute"/>），仅用于兼容老系统。
+        /// </remarks>
+        [Obsolete(CbcEcbObsoleteMessage)]
+        public static string EncryptCbcString(string keyHex, string plainText)
+        {
+            return EncryptCbcString(ParseFixedHex(keyHex, Sm4KeyByteLength, KeyHexExpectation, nameof(keyHex)), plainText);
+        }
+
+        /// <summary>
+        /// SM4-CBC 加密（<b>Hex 字符串密钥</b> + 字符串明文 + <b>Hex 字符串 IV</b>），
+        /// 返回 Hex(IV[16] + 密文)。
+        /// </summary>
+        /// <param name="keyHex">
+        /// 密钥的十六进制文本：<b>必须是 32 个十六进制字符（16 字节 SM4 密钥）</b>；
+        /// <c>null</c>／空串、非 Hex 或长度不符 → <see cref="ArgumentException"/>。
+        /// </param>
+        /// <param name="plainText">明文，按 UTF-8 编码后加密；<c>null</c> 等价于空串。</param>
+        /// <param name="ivHex">
+        /// CBC IV 的十六进制文本：<b>必须是 32 个十六进制字符（16 字节 IV）</b>；
+        /// <c>null</c>／空串、非 Hex 或长度不符 → <see cref="ArgumentException"/>。
+        /// 显式固定 IV 只适用于复现旧报文/测试向量，生产侧随机 IV 请用
+        /// <see cref="EncryptCbcString(string, string)"/>。
+        /// </param>
+        /// <remarks>
+        /// 委托 <see cref="EncryptCbc(byte[], byte[], byte[])"/>：只解析 keyHex 与 ivHex，
+        /// 线格式（IV 前置）与 PKCS#7 填充全部由被委托的重载决定，本方法不拼任何 Hex。
+        /// 与既有 CBC 入口一样<b>无完整性保护</b>，仅用于兼容老系统。
+        /// </remarks>
+        [Obsolete(CbcEcbObsoleteMessage)]
+        public static string EncryptCbcString(string keyHex, string plainText, string ivHex)
+        {
+            return EncryptCbc(
+                ParseFixedHex(keyHex, Sm4KeyByteLength, KeyHexExpectation, nameof(keyHex)),
+                EncodingUtils.Utf8GetBytes(plainText ?? string.Empty),
+                ParseFixedHex(ivHex, IvSize, IvHexExpectation, nameof(ivHex)));
+        }
+
+        /// <summary>
+        /// SM4-CBC 解密返回字符串（<b>Hex 字符串密钥</b>），输入为 Hex(IV[16] + 密文)。
+        /// </summary>
+        /// <param name="keyHex">
+        /// 密钥的十六进制文本：<b>必须是 32 个十六进制字符（16 字节 SM4 密钥）</b>；
+        /// <c>null</c>／空串、非 Hex 或长度不符 → <see cref="ArgumentException"/>。
+        /// </param>
+        /// <param name="ciphertextHex">密文文本，Hex(IV[16] ‖ 密文)；不接受 Base64（CBC/ECB 只有 Hex 一条路径）。</param>
+        /// <remarks>
+        /// 委托 <see cref="DecryptCbcToString(byte[], string)"/>：只解析 keyHex，
+        /// 记录结构校验、PKCS#7 去填充与异常包装全部复用既有实现。
+        /// </remarks>
+        [Obsolete(CbcEcbObsoleteMessage)]
+        public static string DecryptCbcToString(string keyHex, string ciphertextHex)
+        {
+            return DecryptCbcToString(ParseFixedHex(keyHex, Sm4KeyByteLength, KeyHexExpectation, nameof(keyHex)), ciphertextHex);
+        }
+
+        /// <summary>
+        /// SM4-ECB 加密（<b>Hex 字符串密钥</b> + 字符串明文），返回 Hex(密文)。
+        /// </summary>
+        /// <param name="keyHex">
+        /// 密钥的十六进制文本：<b>必须是 32 个十六进制字符（16 字节 SM4 密钥）</b>；
+        /// <c>null</c>／空串、非 Hex 或长度不符 → <see cref="ArgumentException"/>。
+        /// </param>
+        /// <param name="plainText">明文，按 UTF-8 编码后加密；<c>null</c> 等价于空串。</param>
+        /// <remarks>
+        /// 委托 <see cref="EncryptEcbString(byte[], string)"/>：只解析 keyHex，不含加密逻辑。
+        /// ECB 是确定性输出且<b>无完整性保护</b>、同明文同密文，仅用于兼容老系统。
+        /// </remarks>
+        [Obsolete(CbcEcbObsoleteMessage)]
+        public static string EncryptEcbString(string keyHex, string plainText)
+        {
+            return EncryptEcbString(ParseFixedHex(keyHex, Sm4KeyByteLength, KeyHexExpectation, nameof(keyHex)), plainText);
+        }
+
+        /// <summary>
+        /// SM4-ECB 解密返回字符串（<b>Hex 字符串密钥</b>），输入为 Hex(密文)。
+        /// </summary>
+        /// <param name="keyHex">
+        /// 密钥的十六进制文本：<b>必须是 32 个十六进制字符（16 字节 SM4 密钥）</b>；
+        /// <c>null</c>／空串、非 Hex 或长度不符 → <see cref="ArgumentException"/>。
+        /// </param>
+        /// <param name="ciphertextHex">密文文本，Hex(密文)；不接受 Base64（CBC/ECB 只有 Hex 一条路径）。</param>
+        /// <remarks>
+        /// 委托 <see cref="DecryptEcbToString(byte[], string)"/>：只解析 keyHex，
+        /// 长度校验、PKCS#7 去填充与异常包装全部复用既有实现。
+        /// </remarks>
+        [Obsolete(CbcEcbObsoleteMessage)]
+        public static string DecryptEcbToString(string keyHex, string ciphertextHex)
+        {
+            return DecryptEcbToString(ParseFixedHex(keyHex, Sm4KeyByteLength, KeyHexExpectation, nameof(keyHex)), ciphertextHex);
         }
 
         // ------------------- 内部实现（CBC/ECB） -------------------

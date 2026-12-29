@@ -10,7 +10,9 @@ Cross-language SM2/SM3/SM4 cryptographic utilities. The Python implementation is
 - Hex and Base64 encodings supported throughout.
 - Guaranteed cross-language interop (simplified Chinese, traditional Chinese and English Unicode input).
 
-> **1.9.2（当前）**：无新增公开函数、无参数顺序变化，但有**一处行为变更**——6 个带 `iv` 形参的 GCM 入口（`encrypt_gcm`、`encrypt_gcm_hex`、`encrypt_gcm_base64`、`encrypt_gcm_string`、`encrypt_gcm_string_with_iv`、`encrypt_gcm_string_with_iv_base64`）在 `iv=None` **或 `iv=b''`** 时都生成随机 12 字节 IV（1.9.1 及更早：`b''` 抛 `ValueError`）；`iv` 非空且不是 12 字节仍抛 `ValueError('SM4 GCM IV must be 12 bytes')`。IV 始终随密文输出，线格式不变。依赖 `gmssl` 保持 3.2.2。
+> **1.9.3（当前）**：**Python 侧本版没有任何代码变更**——`pyproject.toml` 与 `__version__` 从 1.9.2 推进到 1.9.3，公开函数名、参数顺序、异常类型与线格式与 1.9.2 完全一致，调用代码一行都不用改。1.9.3 的实质变更集中在 C（删除两个 fail-open 验签函数）、C++（无 GmSSL 时改为编译期 `#error`）与 C#（新增字符串密钥入口）。用例数保持 **163 项**，1.9.3 已重跑：`pytest -q` → 163 passed。
+
+> **1.9.2（历史，规则仍然有效）**：无新增公开函数、无参数顺序变化，但有**一处行为变更**——6 个带 `iv` 形参的 GCM 入口（`encrypt_gcm`、`encrypt_gcm_hex`、`encrypt_gcm_base64`、`encrypt_gcm_string`、`encrypt_gcm_string_with_iv`、`encrypt_gcm_string_with_iv_base64`）在 `iv=None` **或 `iv=b''`** 时都生成随机 12 字节 IV（1.9.1 及更早：`b''` 抛 `ValueError`）；`iv` 非空且不是 12 字节仍抛 `ValueError('SM4 GCM IV must be 12 bytes')`。IV 始终随密文输出，线格式不变。依赖 `gmssl` 保持 3.2.2。
 
 ## 1.9.2 变更（`iv=b''` 等同随机 IV）
 
@@ -55,7 +57,7 @@ Cross-language SM2/SM3/SM4 cryptographic utilities. The Python implementation is
 ## Installation
 
 ```bash
-pip install crossmool==1.9.2
+pip install crossmool==1.9.3
 ```
 
 Requires Python 3.8+.
@@ -279,6 +281,11 @@ pytest -q
 ```
 
 ## 变更记录
+
+### 1.9.3
+
+- **无代码变更**：`pyproject.toml` 的 `version` 与 `crossmool/__init__.py` 的 `__version__` 推进到 `1.9.3`；公开函数名、参数顺序、异常类型与线格式与 1.9.2 完全一致。
+- 依赖 `gmssl` 保持 3.2.2；用例数保持 163 项，1.9.3 已重跑：163 passed。
 
 ### 1.9.2
 

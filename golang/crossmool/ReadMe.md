@@ -11,7 +11,10 @@ one language can be consumed by another.
 - SM4: GCM with a 96-bit IV and a 128-bit tag, wire format `Hex(IV||CT||Tag)`.
 - SM3/HMAC-SM3: 32-byte digest, HEX by default.
 
-> **1.9.2 (current)**: one breaking signature change and one dependency bump.
+> **1.9.2 changes (superseded banner)**: the HMAC-key-length change described below is still
+> in force on 1.9.3; only the version numbers moved. See the 1.9.3 note above.
+>
+> **1.9.2 (historical)**: one breaking signature change and one dependency bump.
 > `GenerateHmacKey` / `GenerateHmacKeyToStr` now **return an `error`** as their last value
 > (`([]byte, error)` / `(string, error)`): a requested HMAC key length below 32 bytes is an
 > explicit error instead of being silently raised to 32. Callers that pass `>= 32` only need
@@ -27,6 +30,12 @@ one language can be consumed by another.
 > `error`（`"HMAC-SM3 key length must be at least 32 bytes, got N"`）。
 > 影响面：只有"故意传 `< 32` 并依赖静默补齐"的调用点；`length >= 32` 的产物逐字节不变。
 > 这是本版唯一需要改调用代码的改动——`go build` 会直接报错，不会静默错下去。
+
+> **1.9.3 (current)**: **no code change on the Go side.** `version.go`'s `Version` string moves `1.9.2` → `1.9.3`; every exported name, signature, argument order, error sentinel and wire format is identical to 1.9.2, so nothing in calling code has to change. The substance of 1.9.3 lands in C (two fail-open verify functions deleted), C++ (a build without GmSSL is now a compile-time `#error`) and C# (string-key entry points). The 1.9.2 HMAC-key-length rule (`length < 32` → `error`) stays as documented. Test suite is still **101** (`go test -count=1 ./...`); it was re-run for 1.9.3: 101 PASS, 0 FAIL.
+
+## 1.9.3 changes (Go: none)
+
+Version bump only: `Version` in `version.go` is `1.9.3`. Nothing else moved, and the module dependency set is untouched. Upgrade requires no code change and no re-run of the cross-language interop matrix (ciphertexts and signatures are byte-identical to 1.9.2).
 
 ## 1.9.2 changes (HMAC key length returns an error + dependency bump)
 
@@ -96,7 +105,7 @@ one of these instead:
 
 ```go
 // go.mod - same repository
-require cc.iili.tools/crossmool v1.9.2
+require cc.iili.tools/crossmool v1.9.3
 replace cc.iili.tools/crossmool => ../crossmool/golang/crossmool
 ```
 

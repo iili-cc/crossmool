@@ -11,9 +11,53 @@ produced by one language can be consumed by another.
 - SM4: GCM with a 96-bit IV and a 128-bit tag, wire format `Hex(IV||CT||Tag)`.
 - SM3/HMAC-SM3: 32-byte digest.
 
-> **1.9.2 (current)**: no public type, function name, argument order, exception type or wire format changes. Two things move: (1) an empty `iv` now means "random IV" in the four explicit-IV entry points (behaviour change — `std::vector<unsigned char>{}` used to throw), and (2) five brace-ambiguity holes outside `SM4Util` are closed at compile time with `= delete`d overloads. Dependency: GmSSL stays as vendored source (no version coordinate; the 1.9.2 CVE audit did not cover it).
+> **1.9.3 (current)**: no public type, function name, argument order, exception type or wire format changes; nothing about how data is laid out on the wire moved. Three things change: (1) version drift is now caught at **configure** time — both `CMakeLists.txt` read the repository-root `VERSION` file, feed it to `project(... VERSION ...)` and `FATAL_ERROR` when a header macro disagrees; this caught a real drift, `CROSSMOOL_CPP_VERSION_PATCH` had been left at `2` and is now `3` (`test_all.cpp` assertion synced). (2) A build **without** GmSSL no longer produces fake implementations — the "all-zero IV + XOR" encrypt/decrypt stubs in `SM4Util.cpp` were deleted and replaced with compile-time `#error` (MSVC `C1189`), so a missing `USE_GMSSL` fails the build instead of emitting something that merely looks like ciphertext. (3) Dependency: GmSSL is a **pinned prebuilt GmSSL 3.1.1** (`gmssl_install/`, tracked in git); the 1.9.2 statement "vendored source, no version coordinate, audit did not cover it" was wrong — re-verified as **0 CVE hits across NVD / OSV / GitHub Advisory**, with the caveat that "no hit" is not "no vulnerability".
+
+## 1.9.3 changes (version gate at configure time + `#error` instead of fake crypto + perf smoke)
+
+1.9.3 keeps the 1.8.0/1.9.0/1.9.2 surface exactly: same public types, same member names, same argument order, same exception types, same wire format `Hex|Base64(IV[12]||CT||Tag[16])`. Nothing has to be rewritten in calling code. What changes is what the *build* and the *release process* refuse to accept.
+
+### 1. Version drift is a configure-time `FATAL_ERROR`
+
+| | 1.9.2 and earlier | 1.9.3 |
+|---|---|---|
+| Where the version lives | hand-written `project(crossmool-cpp VERSION ...)` in `CMakeLists.txt`, plus the macros in `include/crossmool_config.h` — two independent copies | both `CMakeLists.txt` (C and C++) read the repository-root `VERSION` file: `project(... VERSION ${CROSSMOOL_ROOT_VERSION})`, so there is one source of truth |
+| When drift is detected | only when `node testcase/check-version.mjs` is run | at `cmake` configure time: the header's version string **and** the three-part `MAJOR`/`MINOR`/`PATCH` spelling are compared against `VERSION`; any mismatch is a `FATAL_ERROR` with a fix hint |
+
+Checking only one of the two forms is exactly how "the string was bumped, `PATCH` was left behind" survives a release, so all four macros are compared. The gate immediately caught a real one: `CROSSMOOL_CPP_VERSION_PATCH` was still `2` while the release was `1.9.3`; it is now `3`, and the assertion in `test_all.cpp` was synced.
+
+### 2. No-GmSSL builds are a compile error, not a fake implementation
+
+`SM4Util.cpp` used to have `#else` branches that, without `USE_GMSSL`, "encrypted" with an all-zero IV and XOR and "decrypted" by XOR-ing back. Both are deleted:
+
+| | 1.9.2 and earlier | 1.9.3 |
+|---|---|---|
+| `SM4Util::encryptGcm*` without `USE_GMSSL` | returned a value that looked like ciphertext but had no SM4 and no authentication | `#error` at preprocessing (MSVC `C1189`), the translation unit does not compile |
+| `SM4Util::decryptGcm*` without `USE_GMSSL` | returned ciphertext as if it were plaintext, silently bypassing GCM tag verification | `#error`; the second stub carries its own message |
+| A real build (`USE_GMSSL` defined) | unchanged | unchanged — byte-identical output |
+
+This is a compile-time-only change: if you build with GmSSL (which `CMakeLists.txt` already requires), nothing differs at run time. It only removes a way to produce non-cryptographic output and mistake it for crypto.
+
+### 3. Perf / soak smoke gate (not part of `ctest`)
+
+`cpp/crossmool/tests/perf_smoke.cpp` adds four cases — `sm4_gcm_1k`, `sm3_digest_4k`, `sm2_sign_verify`, `sm4_gcm_soak` — with thresholds set to 1/20 of the measured baseline, so it only catches order-of-magnitude collapse, not a few percent of regression. Extra resource assertions: RSS growth ≤ 8 MiB, soak sample spread ≤ 16 MiB, handle growth ≤ 16. It is deliberately **not registered in `ctest`** (it would slow the normal suite); run it separately:
+
+```bash
+cmake --build build --config Release --target perf_smoke
+node testcase/perf-smoke/run-perf-smoke.mjs    # drives both C and C++ sides
+```
+
+### 4. Dependency: pinned prebuilt GmSSL 3.1.1
+
+GmSSL here is a **pinned prebuilt install tree** (`gmssl_install/`, tracked in git), not "vendored source with no version coordinate" — that 1.9.2 wording was wrong. The coordinate is **GmSSL 3.1.1** (`GMSSL_VERSION_NUM 30101`), with `include/gmssl` byte-identical to upstream tag `v3.1.1` (commit `d655c06b`). Re-checked per that coordinate: **0 CVE hits across NVD / OSV / GitHub Advisory** and an empty upstream security-advisories list — with the honest caveat that **"no hit" ≠ "no vulnerability"** (OSV has no C-library ecosystem, NVD has no GmSSL CPE). GmSSL 3.2.0 is the only later release and carries no security fixes, so this release does **not** upgrade; the upgrade path and triggers live in [`userdoc/1.9.3-gmssl-provenance.md`](../../userdoc/1.9.3-gmssl-provenance.md).
+
+Measured test count for 1.9.3: **229** (`ctest -C Release`).
+
+---
 
 ## 1.9.2 changes (IV empty-value unification + brace traps outside SM4Util)
+
+> **Historical.** The 1.9.2 dependency paragraph (§4 below) has been corrected in place — GmSSL is a pinned prebuilt 3.1.1 with 0 CVE hits, see the 1.9.3 section above. Everything else in this section still holds on 1.9.3.
 
 1.9.2 keeps the 1.8.0/1.9.0 surface: same names, same argument order, same exception types, same wire format `Hex|Base64(IV[12]||CT||Tag[16])`.
 
@@ -41,7 +85,7 @@ This is compile-time protection, not runtime validation: there is no behaviour c
 
 ### 4. Dependency
 
-GmSSL is vendored source here — there is no version coordinate to bump, and the 1.9.2 CVE audit **did not cover it** (recorded as such in [userdoc/1.9.2-cve-audit.md](../../userdoc/1.9.2-cve-audit.md)). Nothing was upgraded or patched in this release.
+GmSSL is a **pinned prebuilt GmSSL 3.1.1** here (`gmssl_install/`, tracked in git, `GMSSL_VERSION_NUM 30101`); the 1.9.2 CVE audit re-verified it as **0 CVE hits across NVD / OSV / GitHub Advisory** once the version coordinate was established, so the earlier "no version coordinate / not covered" statement is corrected here (see [userdoc/1.9.2-cve-audit.md](../../userdoc/1.9.2-cve-audit.md) for the annotated history and [userdoc/1.9.3-gmssl-provenance.md](../../userdoc/1.9.3-gmssl-provenance.md) for the evidence). Nothing was upgraded or patched in 1.9.2.
 
 ## 1.9.0 changes（header-only: brace disambiguation + version macro）
 
@@ -72,7 +116,7 @@ declaration lives in the headers.
    writes the brace form keeps linking against the old DLL unchanged.
 5. SM4-GCM keeps **AAD off by default** — see the AAD section below; per-entry call samples
    for all eight languages: `userdoc/sm4-gcm-call-samples.md`.
-6. Measured test count for this release: **225** (`ctest -C Release`).
+6. Measured test count (current suite, 1.9.3): **229** (`ctest -C Release`). 1.9.0 shipped 225.
 
 ## 1.8.0 参数顺序变更
 

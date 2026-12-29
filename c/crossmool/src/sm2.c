@@ -1,6 +1,6 @@
-/* 1.9.2：本文件必须继续实现 crossmool_sm2_verify() / crossmool_sm2_verify_bytes()
- * （它们的原型已标为废弃），因此在这里关闭弃用告警；外部调用方仍会收到告警。 */
-#define CROSSMOOL_ALLOW_DEPRECATED
+/* 1.9.3：crossmool_sm2_verify() / crossmool_sm2_verify_bytes() 已删除，
+ * 本文件不再实现任何被弃用的公开 API，因此不再需要 CROSSMOOL_ALLOW_DEPRECATED。
+ * （sm4.c 仍需该宏，因为那里还留着 CBC/ECB 旧入口。） */
 #include "crossmool_sm2.h"
 #include "crossmool_util.h"
 /* 禁用 GmSSL 的 error_print()/fprintf(stderr) 宏，
@@ -1058,10 +1058,15 @@ int crossmool_sm2_sign(
     return ret;
 }
 
-int crossmool_sm2_verify(
+int crossmool_sm2_verify_ex(
     const char* public_key, const char* content, const char* charset,
-    const char* signature)
+    const char* signature, int* signature_valid)
 {
+    if (!signature_valid) return CROSSMOOL_ERR_INVALID_PARAM;
+
+    /* 先把结论置为“不成立”，任何提前返回都不会留下未初始化或陈旧的 1。 */
+    *signature_valid = 0;
+
     if (!content || !signature || !public_key) return CROSSMOOL_ERR_INVALID_PARAM;
 
     unsigned char* data = NULL;
@@ -1069,22 +1074,12 @@ int crossmool_sm2_verify(
     int ret = crossmool_string_to_bytes(content, charset, &data, &data_len);
     if (ret != CROSSMOOL_SUCCESS) return ret;
 
+    /* sm2_verify_core: 1 = 签名成立，0 = 签名不成立，<0 = 执行出错。
+     * 这里的 0 只表示“已执行”，结论一律走 *signature_valid。 */
     ret = sm2_verify_core(data, data_len, signature, public_key);
     free(data);
-    return ret;
-}
-
-int crossmool_sm2_verify_ex(
-    const char* public_key, const char* content, const char* charset,
-    const char* signature, int* signature_valid)
-{
-    if (!signature_valid) return CROSSMOOL_ERR_INVALID_PARAM;
-
-    *signature_valid = 0;
-
-    int rc = crossmool_sm2_verify(public_key, content, charset, signature);
-    if (rc < 0) return rc;             /* 真正的错误：密钥/编码/参数问题 */
-    *signature_valid = (rc == 1) ? 1 : 0;
+    if (ret < 0) return ret;           /* 真正的错误：密钥/编码/参数问题 */
+    *signature_valid = (ret == 1) ? 1 : 0;
     return CROSSMOOL_SUCCESS;          /* 验签已执行，结果见 *signature_valid */
 }
 
@@ -1210,13 +1205,7 @@ int crossmool_sm2_sign_to_base64(
     return ret;
 }
 
-int crossmool_sm2_verify_bytes(
-    const char* public_key, const unsigned char* content, size_t content_len,
-    const char* signature)
-{
-    if (!content || !signature || !public_key) return CROSSMOOL_ERR_INVALID_PARAM;
-    return sm2_verify_core(content, content_len, signature, public_key);
-}
+
 
 /* ====================================================
  * 组合接口

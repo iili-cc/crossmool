@@ -133,7 +133,7 @@ int main(void)
 
     printf("  ContentSignature ::: %s\n", signature_hex);
 
-    /* 1.9.2: crossmool_sm2_verify() 已废弃（0 = 无效签名，会与 CROSSMOOL_SUCCESS 混淆），
+    /* 1.9.3: crossmool_sm2_verify() 已删除（0 = 无效签名会与 CROSSMOOL_SUCCESS 混淆），
      * 改用 crossmool_sm2_verify_ex()：0 = 验签已执行，结论在 verify_valid 里。 */
     int verify_valid = -1;
     int verify_ret = crossmool_sm2_verify_ex(keypair2->public_key_hex,

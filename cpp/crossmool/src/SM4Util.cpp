@@ -177,19 +177,10 @@ std::string SM4Util::encryptGcmWithAad(const std::vector<unsigned char>& key,
     }
     return HexUtil::encodeHexStr(combined);
 #else
-    /* 无 GmSSL 时没有真实 SM4-GCM：带 AAD 的请求必须显式失败，不能退化成 XOR 假实现 */
-    if (!aad.empty()) {
-        throw std::runtime_error("SM4 GCM with AAD requires a real SM4 implementation (GmSSL, USE_GMSSL=1)");
-    }
-    /* Stub implementation */
-    std::vector<unsigned char> output = input;
-    for (size_t i = 0; i < output.size(); ++i) {
-        output[i] ^= key[i % key.size()];
-    }
-    if (toBase64) {
-        return Base64Util::encodeBase64Str(output);
-    }
-    return HexUtil::encodeHexStr(output);
+    /* 无 GmSSL：没有真实 SM4-GCM。这里曾有一段「全零 IV + XOR」的假实现，看起来
+     * 是密文、实际不具任何密码学性质；1.9.3 起改为编译期硬失败，不再保留假算法。
+     * 该 #error 在预处理阶段触发，整个文件在没有 USE_GMSSL 时无法编译。 */
+#error "crossmool-cpp requires a real GmSSL build: USE_GMSSL is not defined. Fake 'encryption' stubs were removed in 1.9.3 because they silently produced non-cryptographic output. Configure with GmSSL available (see CMakeLists.txt)."
 #endif
 }
 
@@ -260,22 +251,10 @@ std::vector<unsigned char> SM4Util::decryptGcmWithAad(const std::vector<unsigned
     plaintext.resize(ciphertextLen);
     return plaintext;
 #else
-    /* 无 GmSSL 时没有真实 SM4-GCM：带 AAD 的请求必须显式失败，不能退化成 XOR 假实现 */
-    if (!aad.empty()) {
-        throw std::runtime_error("SM4 GCM with AAD requires a real SM4 implementation (GmSSL, USE_GMSSL=1)");
-    }
-    /* Stub implementation */
-    std::vector<unsigned char> combined;
-    if (HexUtil::isHexString(ciphertextEncoded)) {
-        combined = HexUtil::decodeHexStr(ciphertextEncoded);
-    } else {
-        combined = Base64Util::decodeBase64Str(ciphertextEncoded);
-    }
-    std::vector<unsigned char> output = combined;
-    for (size_t i = 0; i < output.size(); ++i) {
-        output[i] ^= key[i % key.size()];
-    }
-    return output;
+    /* 无 GmSSL 时没有真实 SM4-GCM。这里曾有一段「XOR 解码」的假实现：它会把密文
+     * 当明文吐出来，等于静默绕过完整性校验。1.9.3 起统一为编译期硬失败——
+     * 同文件 encryptGcmWithAad 的 #else 已触发 #error，本分支永不可达，仅作意图声明。 */
+#error "crossmool-cpp requires a real GmSSL build: USE_GMSSL is not defined. The XOR 'decryption' stub was removed in 1.9.3 because it returned ciphertext as if it were plaintext, silently bypassing GCM tag verification."
 #endif
 }
 

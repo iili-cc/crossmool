@@ -42,6 +42,11 @@
  * 让新加的弃用标注读起来更直白：
  *   CROSSMOOL_API CROSSMOOL_DEPRECATED_MSG("...") int foo(...);
  * 同样受 CROSSMOOL_ALLOW_DEPRECATED 控制。
+ *
+ * 1.9.3 现状：本宏当前无使用者——它唯二的使用点
+ * crossmool_sm2_verify() / crossmool_sm2_verify_bytes() 已被直接删除
+ * （保留弃用告警并不能消除 fail-open，所以 1.9.3 改为删符号）。
+ * 宏本身按"未来统一口径"保留为过渡工具，不删除；新加弃用标注时可直接用它。
  */
 #define CROSSMOOL_DEPRECATED_MSG(msg) CROSSMOOL_DEPRECATED(msg)
 

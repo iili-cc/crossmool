@@ -16,7 +16,15 @@ JavaScript, Go, Rust, C, C++, C#).
   PEM import/export, HEX (default) and Base64 encodings
 - **TypeScript-first** — full type declarations, ESM + CommonJS + IIFE (browser) builds
 
-> **1.9.2 (current)**: one behaviour change and a dev-toolchain upgrade. An **empty** `Uint8Array` (`new Uint8Array(0)`) IV now means "generate a random 12-byte IV" in the whole GCM family, matching omitted / `undefined` / `null`; 1.9.1 and earlier threw on an empty array. A non-empty IV that is not 12 bytes still throws `GCM IV must be 12 bytes`, and the wire format `Hex|Base64(IV[12]‖CT‖Tag[16])` is unchanged. Dev tooling: `vitest` 2.1.9 → 5.1.2 with a transitive `esbuild` override to 0.28.2 (`npm audit` reports 0 vulnerabilities). The `dist/` + lockfile discipline below is unchanged.
+> **1.9.3 (current)**: **no code change on the JavaScript / TypeScript side.** `package.json`'s `version` moves `1.9.2` → `1.9.3`; every exported name, function signature, argument order, error message and wire format is identical to 1.9.2, so no calling code changes and no interop re-run is needed. The substance of 1.9.3 lands in C (two fail-open verify functions deleted), C++ (a build without GmSSL is now a compile-time `#error`) and C# (string-key entry points). The 1.9.2 empty-IV rule (`new Uint8Array(0)` = random 12-byte IV) stays as documented. Test count is still **149** (`npx vitest run`); it was re-run for 1.9.3: 149 passed in 4 test files.
+
+> **1.9.2 (superseded banner, rule still in force)**: the empty-IV rule below still holds on 1.9.3; only the version number moved.
+
+> **1.9.2 (historical)**: one behaviour change and a dev-toolchain upgrade. An **empty** `Uint8Array` (`new Uint8Array(0)`) IV now means "generate a random 12-byte IV" in the whole GCM family, matching omitted / `undefined` / `null`; 1.9.1 and earlier threw on an empty array. A non-empty IV that is not 12 bytes still throws `GCM IV must be 12 bytes`, and the wire format `Hex|Base64(IV[12]‖CT‖Tag[16])` is unchanged. Dev tooling: `vitest` 2.1.9 → 5.1.2 with a transitive `esbuild` override to 0.28.2 (`npm audit` reports 0 vulnerabilities). The `dist/` + lockfile discipline below is unchanged.
+
+## 1.9.3 changes (JavaScript / TypeScript: none)
+
+Version bump only: `version` in `package.json` is `1.9.3`. Runtime dependencies (`sm-crypto-v2`, exact pin) and the dev toolchain (`vitest` 5.1.2, `esbuild` override 0.28.2) are untouched, so `dist/` output vectors are unchanged.
 
 ## 1.9.2 changes (empty IV = random IV + dev-toolchain upgrade)
 
@@ -95,7 +103,7 @@ types, thrown errors and wire formats are unchanged.
 ## Installation
 
 ```bash
-npm install crossmool@1.9.2
+npm install crossmool@1.9.3
 ```
 
 ## Quick start

@@ -556,8 +556,14 @@ namespace Crossmool.Crypto.Tests
 
             // 4) 3 参 DecryptGcmToString 候选：裸 null 的唯一目标是 (byte[], string, byte[]?)，
             //    UTF-8 文本重载靠 in 修饰退出字面量匹配（不是靠改名或砍能力）
+            //    1.9.3 的 keyHex 重载 DecryptGcmToString(string, string, string?) 也落在
+            //    「3 个形参」这个筛子上，但它的首形参是 string 而非 byte[]，裸 null 永远不会与
+            //    byte[] 候选争抢（CS0121 只可能发生在首形参同为引用类型的调用上）。因此这里只
+            //    取首形参为 byte[] 的重载来验证「byte[] 组内不存在按值 string 的 AAD 候选」。
             var thirdParams = typeof(SM4Util).GetMethods()
-                .Where(m => m.Name == nameof(SM4Util.DecryptGcmToString) && m.GetParameters().Length == 3)
+                .Where(m => m.Name == nameof(SM4Util.DecryptGcmToString)
+                            && m.GetParameters().Length == 3
+                            && m.GetParameters()[0].ParameterType == typeof(byte[]))
                 .Select(m => m.GetParameters()[2])
                 .ToList();
             Assert.Contains(thirdParams, p => p.ParameterType == typeof(byte[]));

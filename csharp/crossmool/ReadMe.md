@@ -29,15 +29,15 @@
 
 ## 安装
 
-> **1.9.2（当前）**：无新增公开成员、无参数顺序变化，但有 **1 处行为变更**——带 IV 形参的 `SM4Util.EncryptGcmWithIV(key, plaintext, iv)` 与带 AAD 的 `EncryptGcmWithIV(key, plaintext, iv, aad, toBase64)`，IV 传 `null` 或 `Array.Empty<byte>()` 现在**生成随机 12 字节 IV**（1.9.1 及更早：`null` 抛 `ArgumentNullException`）；IV 非空且不是 12 字节仍抛 `ArgumentException("GCM IV must be 12 bytes")`。IV 始终随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` 不变。另有依赖升级（`BouncyCastle.Cryptography` 2.6.2 → 2.7.0）。1.9.0 的 GCM 易用性修复（AAD 末位 `toBase64` 默认值、`in string?` 消歧）原样保留。
+> **1.9.3（当前）**：**无破坏性变更、无参数顺序变化、无线格式变化**，新增 **9 个字符串密钥入口**（8 语言 API 对齐）+ `EncryptGcmRaw` 由 `private` 改 `public`。新入口全部是「解析 `keyHex` → 委托既有 `byte[]` 重载」，**不含算法逻辑**，所以行为与你手写 `EncodingUtils.FromHex(keyHex)` 后调用老重载完全一致：`EncryptGcmString(keyHex, plainText[, aad][, toBase64])`、`DecryptGcmToString(keyHex, ciphertextEncoded[, aad])`、`EncryptCbcString(keyHex, plainText[, ivHex])`、`DecryptCbcToString(keyHex, ciphertextHex)`、`EncryptEcbString(keyHex, plainText)`、`DecryptEcbToString(keyHex, ciphertextHex)`；`keyHex` 必须 32 个十六进制字符（16 字节）、`ivHex` 必须 32 个，空/非法/长度不符统一抛带形参名的 `ArgumentException`。CBC/ECB 新入口与既有 CBC/ECB 一样带 `[Obsolete]`。`EncryptGcmRaw(byte[] key, byte[] plaintext, byte[]? iv = null, byte[]? aad = null)` 现为 `public`，返回 `IV(12)‖CT‖Tag(16)` 原始字节（对齐 Python `encrypt_gcm(...) -> bytes`）。本轮实测 **162** 项测试全绿。
 
 ```bash
-dotnet add package Crossmool.Crypto --version 1.9.2
+dotnet add package Crossmool.Crypto --version 1.9.3
 ```
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Crossmool.Crypto" Version="1.9.2" />
+  <PackageReference Include="Crossmool.Crypto" Version="1.9.3" />
 </ItemGroup>
 ```
 
@@ -185,8 +185,8 @@ internal static class LegacySm4
 ```bash
 cd csharp/crossmool
 dotnet build -c Release
-dotnet test  -c Release          # 152 个用例
-dotnet pack  -c Release -o ../../.artifacts     # 产出 Crossmool.Crypto.1.9.2.nupkg
+dotnet test  -c Release          # 162 个用例
+dotnet pack  -c Release -o ../../.artifacts     # 产出 Crossmool.Crypto.1.9.3.nupkg
 ```
 
 ## 本地验证包的做法（不推 nuget.org 也能试）
@@ -201,10 +201,11 @@ dotnet pack  -c Release -o ../../.artifacts     # 产出 Crossmool.Crypto.1.9.2.
 </configuration>
 ```
 
-然后 `dotnet add package Crossmool.Crypto --version 1.9.2` 即可，示例代码与线上包完全一致。
+然后 `dotnet add package Crossmool.Crypto --version 1.9.3` 即可，示例代码与线上包完全一致。
 
 ## 变更记录
 
+- **1.9.3**：**纯增量——无破坏性变更、无参数顺序变化、无线格式变化。**（1）**新增 9 个字符串密钥入口**，让 C# 与另外 7 种语言「密钥直接收十六进制字符串」的写法对齐：`EncryptGcmString(string keyHex, string plainText, bool toBase64 = false)`、`EncryptGcmString(string keyHex, string plainText, string? aad, bool toBase64 = false)`、`DecryptGcmToString(string keyHex, string ciphertextEncoded)`、`DecryptGcmToString(string keyHex, string ciphertextEncoded, string? aad)`、`EncryptCbcString(string keyHex, string plainText)`、`EncryptCbcString(string keyHex, string plainText, string ivHex)`、`DecryptCbcToString(string keyHex, string ciphertextHex)`、`EncryptEcbString(string keyHex, string plainText)`、`DecryptEcbToString(string keyHex, string ciphertextHex)`。这些入口**只做「解析 Hex → 委托既有 `byte[]` 重载」**，没有第二份算法实现，因此输出与你手写 `EncodingUtils.FromHex(keyHex)` 再调老重载逐字节相同；`keyHex` 必须 32 个十六进制字符（16 字节）、`ivHex` 必须 32 个，空串 / 非法字符 / 长度不符统一抛**带形参名**的 `ArgumentException`，不会静默填空。CBC/ECB 新入口与既有 CBC/ECB 一致带 `[Obsolete]`（CS0618）。（2）**`SM4Util.EncryptGcmRaw` 由 `private` 改为 `public`**：`public static byte[] EncryptGcmRaw(byte[] key, byte[] plaintext, byte[]? iv = null, byte[]? aad = null)`，返回未编码的 `IV(12)‖CT‖Tag(16)` 原始字节（`iv` 省略 = 随机 12 字节），对齐 Python `SM4Util.encrypt_gcm(...) -> bytes` 这类「拿原始字节自行编排」的用法；不传 `iv` 时仍走同一随机源，密文与 `EncryptGcm(key, plaintext, aad, false)` 同构。（3）既有成员一个未删、一个未改签名。本轮实测 **162** 项测试全绿。
 - **1.9.2**：**无新增公开成员、无参数顺序变化，有 1 处行为变更 + 依赖升级。**（1）**IV 空值语义统一（行为变更）**：`SM4Util.EncryptGcmWithIV(key, plaintext, iv)` 与 `EncryptGcmWithIV(key, plaintext, iv, aad, toBase64)` 的 `iv` 传 `null` 或 `Array.Empty<byte>()` 时，现在**生成随机 12 字节 IV**——1.9.1 及更早 `null` 抛 `ArgumentNullException`；`iv` 非空且不是 12 字节仍抛 `ArgumentException("GCM IV must be 12 bytes")`。IV 一律随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` **不变**。影响面：只影响"本来就传空 IV"的调用点，正常传 12 字节固定 IV（复现向量/老报文互通）与不传 IV 的入口行为完全不变。（2）HMAC 密钥长度：`SM3Util.generateHmacKey` / `generateHmacKeyToStr` 本就要求 `>= 32` 字节，1.9.2 只补文档与回归用例，行为未变。（3）依赖：`BouncyCastle.Cryptography` 2.6.2 → 2.7.0（OSV 中 2.6.2 无 CVE 记录，属例行跟进；审计口径见 [userdoc/1.9.2-cve-audit.md](../../userdoc/1.9.2-cve-audit.md)）。本轮实测 152 项测试全绿。
 - **1.9.1**：打包与门禁治理，公开 API 零变化（版本号推进、`testcase/` 入库、C 示例所有权改用 `crossmool_free()`）。
 - **1.9.0**：**只降低 GCM 调用摩擦，方法名/参数顺序/线格式/异常类型全部不变。**（1）全部带 AAD 的 SM4-GCM 加密重载（`EncryptGcm(key, plain, aad[, toBase64])`、`EncryptGcmWithIV(key, plain, iv, aad[, toBase64])`、`EncryptGcmString(key, text, aad[, toBase64])`）的末位 `toBase64` 补默认值 `false`：只想给 AAD 时不必再写 `, false`，`EncryptGcm(key, plain, null)` / `EncryptGcmWithIV(key, plain, iv, null)` 从 CS1503 变为可编译（= 无 AAD）。（2）`DecryptGcmToString(byte[] key, string ct, null)` 从 **CS0121 二义** 变为唯一解析（= 无 AAD）：UTF-8 AAD 那个重载的形参加了 `in` 修饰（`in string?`，只读引用），重载解析在"同参数类型、一个按值一个按 `in`"的两个候选之间优先按值传入的那个，于是裸 `null` 只解析到 `byte[]?` 重载；既有 `"aad"`／`string` 变量／字符串表达式／`(string?)null` 调用一行都不用改（`in` 形参照旧可以接收字面量与表达式，按值传入，调用点不必写 `in`），UTF-8 编码与 Tag 语义不变。空 AAD 与不带 AAD 的密文仍逐字节相同。本轮实测 150 项测试全绿。

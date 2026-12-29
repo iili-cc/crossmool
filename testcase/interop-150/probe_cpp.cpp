@@ -28,7 +28,7 @@
 namespace {
 
 const char kLang[] = "cpp";
-const char kVersion[] = "1.9.2";
+const char kVersion[] = "1.9.3";
 
 /* Fixed inputs shared by every language implementation. */
 const char kMsg[] = "Hello, 这是跨语言国密互通性测试数据";

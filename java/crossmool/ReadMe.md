@@ -16,7 +16,17 @@ String cipher = SM2Util.encrypt(publicKeyHex, "hello 国密");
 String plain  = SM2Util.decrypt(privateKeyHex, cipher);
 ```
 
-> **1.9.2（当前）**：无新增公开成员、无参数顺序变化，但有一处**行为变更**——`SM4Util` 带 `iv` 形参的 GCM 入口（`encryptGcmHex` / `encryptGcmBase64` / `encryptGcmNative` / `encryptGcmJca` 及其 AAD 变体）在 `iv == null` 或 `new byte[0]` 时改为**生成随机 12 字节 IV**（1.9.1 及更早：空数组抛 `IllegalArgumentException`）；`iv` 非空且不是 12 字节仍抛 `IllegalArgumentException("GCM IV must be 12 bytes")`。IV 始终随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` 不变。依赖：`bcprov-jdk18on` 1.82 → 1.87。
+> **1.9.2（历史，规则仍然有效）**：无新增公开成员、无参数顺序变化，但有一处**行为变更**——`SM4Util` 带 `iv` 形参的 GCM 入口（`encryptGcmHex` / `encryptGcmBase64` / `encryptGcmNative` / `encryptGcmJca` 及其 AAD 变体）在 `iv == null` 或 `new byte[0]` 时改为**生成随机 12 字节 IV**（1.9.1 及更早：空数组抛 `IllegalArgumentException`）；`iv` 非空且不是 12 字节仍抛 `IllegalArgumentException("GCM IV must be 12 bytes")`。IV 始终随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` 不变。依赖：`bcprov-jdk18on` 1.82 → 1.87。
+
+> **1.9.3（当前）**：**Java 侧本版没有任何代码变更**——`pom.xml` 只有 `<version>` 从 1.9.2 推进到 1.9.3，字节码、公开方法签名、参数顺序、返回类型、异常类型与线格式与 1.9.2 **完全一致**，已编译的调用方一行都不用改，也不需要重新适配。1.9.3 的实质变更集中在 C（删除 fail-open 的两个验签函数）、C++（无 GmSSL 时改为编译期 `#error`）与 C#（新增字符串密钥入口）；逐条见 `userdoc/1.9.0-canonical-api.md`（契约与 1.9.3 变化摘要）、`userdoc/1.9.3-gmssl-provenance.md`（GmSSL 依赖口径）以及 `c/crossmool/ReadMe.md` 的 1.9.3 一节。测试套件仍是 **97 项**，1.9.3 已重跑：`mvn test` → `Tests run: 97, Failures: 0, Errors: 0`。
+
+## 1.9.3 变更（Java：无）
+
+本版对 Java 是**版本号推进**：`pom.xml` 的 `<version>` 1.9.2 → 1.9.3，其余零改动。`SM4Util` / `SM2Util` / `SM3Util` / `SM2KeyUtil` 的公开成员逐一比对与 1.9.2 相同（含 1.9.2 的 IV 空值语义与 1.9.0 的 `allowExplicitParams` 重载），依赖 `bcprov-jdk18on` 保持 1.87 不变。所以：
+
+- 依赖 1.9.2 的项目升级到 1.9.3 不需要改代码，也不需要重跑互通矩阵（密文/签名逐字节不变）；
+- 1.9.2 记录的 IV 空值语义（`iv == null` 或 `new byte[0]` = 随机 12 字节 IV）继续有效；
+- 用例数保持 **97 项**（`mvn test`）：1.9.3 已重跑，97 passed / 0 failures / 0 errors。
 
 ## 1.9.2 变更（IV 空值统一 + 依赖升级）
 
@@ -76,7 +86,7 @@ IV 一律随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` 不变�
 <dependency>
   <groupId>cc.iili.tools</groupId>
   <artifactId>crossmool</artifactId>
-  <version>1.9.2</version>
+  <version>1.9.3</version>
 </dependency>
 ```
 

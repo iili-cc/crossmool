@@ -198,7 +198,7 @@ class TestPackageVersion:
     def test_package_version_is_1_9_0(self):
         import crossmool
 
-        assert crossmool.__version__ == '1.9.2'
+        assert crossmool.__version__ == '1.9.3'
 
     def test_pyproject_version_matches_package_version(self):
         import re

@@ -218,48 +218,19 @@ CROSSMOOL_API int crossmool_sm2_sign(
 );
 
 /**
- * SM2 verification
- *
- * ⚠️ Return value convention differs from every other function in this library:
- * this one returns **1 = signature valid, 0 = signature invalid**, and a
- * negative value only on a real error (bad parameter etc.).
- *
- * CROSSMOOL_SUCCESS is 0, so the natural-looking `if (rc == 0) { /* ok *\/ }`
- * reads an INVALID signature as success - a fail-open. Prefer
- * crossmool_sm2_verify_ex() (1.5.1+) below, which follows the 0 = success
- * convention and reports validity through an out-parameter.
- *
- * 1.8.0: `(public_key, content, charset, signature)` - the key leads and the
- * signature stays after the data.
- *
- * @param public_key Public key (HEX or Base64)
- * @param content Original string (C string)
- * @param charset Character set (can be NULL)
- * @param signature Signature (HEX or Base64)
- * @return 1 on success, 0 on failure, negative on error
- *
- * @deprecated 1.9.2. This legacy return convention collides with the library-wide
- * CROSSMOOL_SUCCESS == 0: `if (rc == CROSSMOOL_SUCCESS)` reads an INVALID
- * signature as success (fail-open). Use crossmool_sm2_verify_ex() instead,
- * which returns 0 = verification ran and reports the verdict through its
- * `signature_valid` out-parameter.
- */
-CROSSMOOL_API
-CROSSMOOL_DEPRECATED_MSG("crossmool_sm2_verify: 0 means INVALID signature, not CROSSMOOL_SUCCESS; use crossmool_sm2_verify_ex() instead")
-int crossmool_sm2_verify(
-    const char* public_key,
-    const char* content,
-    const char* charset,
-    const char* signature
-);
-
-/**
  * SM2 verification, 0 = success convention (added in 1.5.1)
  *
- * Same work as crossmool_sm2_verify(), but the return value means what it means
- * everywhere else in the library: 0 = the operation ran, negative = it did not.
- * Whether the signature is valid comes back through `signature_valid`:
- * 1 = valid, 0 = invalid.
+ * This is the ONLY string verification entry point: crossmool_sm2_verify() was
+ * removed in 1.9.3 precisely because its 1/0/negative convention collided with
+ * the library-wide CROSSMOOL_SUCCESS == 0 (fail-open).
+ *
+ * Read the return value as an execution status, never as the verdict:
+ *   0  = verification ran; the verdict is in *signature_valid
+ *   <0 = verification could not run (bad parameter / bad key / bad encoding)
+ * The verdict itself: *signature_valid == 1 means valid, == 0 means invalid.
+ * So the correct check is:
+ *   `rc == CROSSMOOL_SUCCESS && signature_valid == 1`
+ * Writing `rc == CROSSMOOL_SUCCESS` alone reads an INVALID signature as a pass.
  *
  * 1.8.0: `(public_key, content, charset, signature, signature_valid)`.
  *
@@ -268,7 +239,8 @@ int crossmool_sm2_verify(
  * @param charset Character set (can be NULL)
  * @param signature Signature (HEX or Base64)
  * @param signature_valid Output: 1 = valid, 0 = invalid. Must not be NULL.
- * @return 0 when verification ran (check *signature_valid), negative on error
+ *        Set to 0 before any work, so it is never left uninitialised.
+ * @return 0 when verification ran (conclusion in *signature_valid), negative on error
  */
 CROSSMOOL_API int crossmool_sm2_verify_ex(
     const char* public_key,
@@ -314,25 +286,6 @@ CROSSMOOL_API int crossmool_sm2_sign_to_base64(
     char** signature_base64
 );
 
-/**
- * SM2 verification (byte array input)
- *
- * Same legacy return convention as crossmool_sm2_verify(): 1 = valid,
- * 0 = invalid, negative = error.
- *
- * @deprecated 1.9.2. 0 means INVALID, not CROSSMOOL_SUCCESS, so
- * `if (rc == CROSSMOOL_SUCCESS)` fails open. Use crossmool_sm2_verify_ex()
- * (0 = ran, verdict in `signature_valid`) instead.
- */
-CROSSMOOL_API
-CROSSMOOL_DEPRECATED_MSG("crossmool_sm2_verify_bytes: 0 means INVALID signature, not CROSSMOOL_SUCCESS; use crossmool_sm2_verify_ex() instead")
-int crossmool_sm2_verify_bytes(
-    const char* public_key,
-    const unsigned char* content,
-    size_t content_len,
-    const char* signature
-);
-
 /* ====================================================
  * Encrypt+Sign / Verify+Decrypt
  * ==================================================== */
@@ -359,13 +312,23 @@ CROSSMOOL_API int crossmool_sm2_encrypt_sign(
 /**
  * Verify and decrypt (string output)
  * 1.8.0: both keys lead (verification key -> decryption key), then cipher, then sig.
+ *
+ * Return value = execution status, and the signature verdict is folded into it:
+ *   0                          = signature valid AND decryption succeeded
+ *   CROSSMOOL_ERR_SIGN_VERIFY  = signature invalid (decryption is NOT attempted)
+ *   other negative             = real error (bad parameter / bad key / bad padding)
+ * So on this entry point "invalid signature" is never confused with success:
+ * checking `rc == CROSSMOOL_SUCCESS` is safe here (unlike the removed
+ * crossmool_sm2_verify(), which returned 0 for an invalid signature).
+ *
  * @param sign_public_key Verification public key
  * @param dec_private_key Decryption private key
  * @param ciphertext Ciphertext (HEX or Base64)
  * @param signature Signature (HEX or Base64)
  * @param charset Character set (can be NULL)
  * @param plaintext Output plaintext string
- * @return 0 on success, negative error code on failure
+ * @return 0 on success, negative error code on failure (invalid signature =>
+ *         CROSSMOOL_ERR_SIGN_VERIFY)
  * @note 出参 plaintext 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
  */
 CROSSMOOL_API int crossmool_sm2_verify_decrypt(

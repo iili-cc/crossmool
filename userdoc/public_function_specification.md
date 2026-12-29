@@ -3,12 +3,19 @@
 > 本文档为 Crossmool 跨语言国密工具集（SM2 / SM3 / SM4）的公有函数接口规范。
 > 涵盖 8 种编程语言实现：C、C++、C#、Java、Python、Go、Rust、JavaScript。
 >
-> **版本**: v1.0 | **文档日期**: 2026-06-29 | **对应产品版本**: **1.9.2（现行；1.9.2 相对 1.9.1 无参数顺序/签名变化，但有两处行为变更：SM4-GCM 的 IV 空值统一为随机 IV、Go `GenerateHmacKey*` 在 `length < 32` 时返回 `error`）**
+> **版本**: v1.1 | **文档日期**: 2026-12-29 | **对应产品版本**: **1.9.3（现行；1.9.3 不改任何参数顺序，但 C 侧有破坏性删除：`crossmool_sm2_verify()` / `crossmool_sm2_verify_bytes()` 已移除，改用 `crossmool_sm2_verify_ex()`；C# 新增 9 个字符串密钥入口，属纯增量）**
 >
-> ⚠️ **1.9.2 行为变更摘要（细则已并入对应语言小节）**：
+> 🔴 **1.9.3 变更摘要（必读）**：
+> 1. **C：两个验签函数已删除（破坏性）**：`crossmool_sm2_verify()` 与 `crossmool_sm2_verify_bytes()` 在 1.9.3 **已从源码与头文件中移除**，`c/crossmool/include/crossmool_sm2.h` 的注释记录了删除位置与替代函数。原因：它们把「签名无效」写成返回值 `0`，而 `0` 又等于 `CROSSMOOL_SUCCESS`，调用方按「`0` = 成功」判就会把伪造签名当通过——fail-open。替代：`crossmool_sm2_verify_ex(public_key, content, content_charset, signature, &signature_valid)`，**返回值只是执行状态，判据是 `rc == CROSSMOOL_SUCCESS && signature_valid == 1`**；`signature_valid` 传 `NULL` 返回 `CROSSMOOL_ERR_INVALID_PARAM`（不允许把结论丢掉）。含解密的一体化入口 `crossmool_sm2_verify_decrypt(...)` 把结论折进返回码：`0` = 验签通过且解密成功，`CROSSMOOL_ERR_SIGN_VERIFY` = 签名无效。迁移见 §3.1 与各语言 `ReadMe.md` 的 1.9.3 一节。
+> 2. **C：库返回的内存一律用 `crossmool_free()` 释放**：1.9.3 起 C 示例与测试统一走 `crossmool_free()`（`test_all.c` 里 119 处裸 `free()` 已替换，4 处本地 `malloc` 的 `free()` 保留），`crossmool_free(NULL)` 是安全的。影响面：只有「拿到库返回的指针后用 `free()` 释放」的调用点（跨 CRT / 不同 VS 运行时版本会破坏堆）。
+> 3. **C#：新增 9 个字符串密钥入口（纯增量）**：`keyHex` 直接传十六进制字符串（32 个字符 = 16 字节），内部只做「解析 Hex → 委托既有 `byte[]` 重载」；同时 `SM4Util.EncryptGcmRaw` 由 `private` 改为 `public`。既有成员一个未删、签名一个未改。见 §5.3。
+> 4. **C++：无 GmSSL 时改为编译期失败**：删除 `#else` 桩实现，用 `#error`（MSVC `C1189`）在编译期直接拒绝无 GmSSL 构建，不再提供「编译通过但运行时假实现」的路径。
+> 5. **版本一致性门禁**：C/C++ 的 CMake 改为读仓库根 `VERSION` 派生版本号，不一致时 `FATAL_ERROR`（本版就因此抓到 `CROSSMOOL_CPP_VERSION_PATCH` 仍写着 2 的真实漂移）。
+>
+> ⚠️ **1.9.2 行为变更摘要（历史，规则仍然有效；细则已并入对应语言小节）**：
 > 1. **IV 空值 = 随机 IV（8 语言统一）**：C `iv == NULL`、C++ 空 `std::vector<unsigned char>`、C# `null`/`Array.Empty<byte>()`、Java `null`/`new byte[0]`、JS `new Uint8Array(0)`、Python `iv=b''`、Rust `&[]` 由「报错」改为「随机 12 字节 IV」；非空且 ≠12 字节仍显式报错；IV 始终随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` 不变。Go 自 1.9.0 起即为随机，本项无变化。
 > 2. **Go HMAC 密钥长度**：`GenerateHmacKey(length int) ([]byte, error)` / `GenerateHmacKeyToStr(length int, toBase64 bool) (string, error)`，`length < 32` 由「静默抬到 32」改为返回 `error`（其余 7 种语言一直就是 `< 32` 报错）。
-> 3. **C 验签弃用**：`crossmool_sm2_verify()` / `crossmool_sm2_verify_bytes()` 自 1.9.2 起标注弃用（返回 0 同时表示「签名无效」与 `CROSSMOOL_SUCCESS`，是 fail-open 陷阱），行为不变，建议改用 `crossmool_sm2_verify_ex()` / `crossmool_sm2_verify_decrypt()`；2.0.0 移除。
+> 3. **C 验签弃用 → 1.9.3 已删除**：`crossmool_sm2_verify()` / `crossmool_sm2_verify_bytes()` 在 1.9.2 只是标注弃用（行为不变），**1.9.3 已实际移除**，见上方 1.9.3 摘要第 1 条。
 > 4. **C++ 花括号兜底**：`SM3Util::generateHmacKey({})` / `digestToStr("abc", {})` / `SM2Util::sign(key, content, {})` 等 5 处花括号会静默绑到 `bool` 形参的成员已 `= delete`，改为编译期报错（MSVC `C2280`）。
 >
 > ⚠️ **1.5.0 增量说明（2026-12-24）**：下列 1.5.0 新增/变更的签名已并入正文各语言小节（本轮 1.8.0 回填时逐条对齐源码），规范原文仍见 [`contract-1.5.0.md`](contract-1.5.0.md)、[`1.5.0-release-notes.md`](1.5.0-release-notes.md)：
@@ -447,18 +454,39 @@ SM2 签名（字符串输入，输出 HEX 签名）。
 | **返回值** | 成功返回 0，失败返回负数错误码 |
 | **注意** | 调用者需调用 `crossmool_free()` 释放 `signature_hex`；不要用 `free()`（跨 CRT / 不同 VS 运行时版本会破坏堆） |
 
-##### `crossmool_sm2_verify`
+##### `crossmool_sm2_verify_ex`
 
-SM2 验签。
+SM2 验签（**1.9.3 起 C 的唯一字符串验签入口**；已删除的 `crossmool_sm2_verify()` 的替代）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_verify(const char* public_key, const char* content, const char* charset, const char* signature)` |
+| **签名** | `int crossmool_sm2_verify_ex(const char* public_key, const char* content, const char* charset, const char* signature, int* signature_valid)` |
 | **入参** | `public_key` — 公钥（HEX 或 Base64） |
-| | `content` — 原始数据, `charset` — 字符集 |
+| | `content` — 原始数据, `charset` — 字符集（NULL 表示 UTF-8） |
 | | `signature` — 签名（HEX 或 Base64） |
-| **返回值** | 验证成功返回 1，签名无效返回 0，执行/参数错误返回负数 |
-| **⚠️ 1.9.2 弃用** | 本函数自 1.9.2 起标注 `CROSSMOOL_DEPRECATED`：返回值 0 同时表示「签名无效」与 `CROSSMOOL_SUCCESS`（`0`），按 `if (ret != CROSSMOOL_SUCCESS) 失败` 的惯用写法会把**验签失败当成功**（fail-open）。行为与 ABI 不变，**建议改用 `crossmool_sm2_verify_ex()`**（返回 0 = 已执行，结论在 `int* signature_valid`）或 `crossmool_sm2_verify_decrypt()`（0 = 成功，验签不过返回 `CROSSMOOL_ERR_SIGN_VERIFY`）；本函数计划在 2.0.0 移除 |
+| **出参** | `signature_valid` — `1` = 签名有效，`0` = 签名无效；调用前会被清零。**必须传入非 `NULL` 指针**（传 `NULL` 返回 `CROSSMOOL_ERR_INVALID_PARAM`） |
+| **返回值** | 仅表示**执行状态**：`0` = 函数已执行完（结论看 `signature_valid`），负数 = 执行/参数错误 |
+| **判据** | **`rc == CROSSMOOL_SUCCESS && signature_valid == 1` 才算验签通过**；只看 `rc` 会把无效签名当通过 |
+| **⚠️ 破坏性** | 1.9.2 及更早的 `crossmool_sm2_verify(public_key, content, charset, signature)` 把「签名无效」写成返回值 `0`，而 `0` 又等于 `CROSSMOOL_SUCCESS`，`if (ret != CROSSMOOL_SUCCESS) 失败` 会把伪造签名当成功（fail-open）。该函数已在 **1.9.3 移除**（见头文件注释）；迁移写法见下表 |
+
+迁移对照（1.9.2 及更早 → 1.9.3）：
+
+| 1.9.2 及更早 | 1.9.3 |
+|---|---|
+| `int ok = crossmool_sm2_verify(pub, data, cs, sig); if (ok == 1) 通过;` | `int valid = 0; int rc = crossmool_sm2_verify_ex(pub, data, cs, sig, &valid); if (rc == CROSSMOOL_SUCCESS && valid == 1) 通过;` |
+| `crossmool_sm2_verify_bytes(pub, data, len, sig)`（已删除） | **C 侧不再有字节入参的验签入口**：把数据按业务编码（如 HEX）转成字符串后调 `crossmool_sm2_verify_ex()`，判据同上；或在 C++ / 其它语言侧用对应的 `verify` 重载 |
+
+```c
+int valid = 0;
+int rc = crossmool_sm2_verify_ex(public_key, content, NULL, signature, &valid);
+if (rc != CROSSMOOL_SUCCESS) {
+    /* 执行/参数错误：不是「验证不通过」，要按错误处理 */
+} else if (valid) {
+    /* 签名有效 */
+} else {
+    /* 签名无效 */
+}
+```
 
 ##### `crossmool_sm2_sign_bytes`
 
@@ -472,15 +500,13 @@ SM2 签名（字节数组输入，返回字节数组）。
 
 字节数组输入，返回 HEX 或 Base64 签名。
 
-##### `crossmool_sm2_verify_bytes`
-
-字节数组验签。
+##### `crossmool_sm2_verify_bytes`（**1.9.3 已删除**）
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_verify_bytes(const char* public_key, const unsigned char* content, size_t content_len, const char* signature)` |
-| **返回值** | 1 = 签名有效；0 = 签名无效；负数 = 执行/参数错误 |
-| **⚠️ 1.9.2 弃用** | 与 `crossmool_sm2_verify()` 同一 fail-open 陷阱（0 既表示无效又等于 `CROSSMOOL_SUCCESS`），自 1.9.2 起标注 `CROSSMOOL_DEPRECATED`；建议改用 `crossmool_sm2_verify_ex()`，2.0.0 移除 |
+| **状态** | **已移除**：1.9.2 及更早期标注弃用，1.9.3 连同 `crossmool_sm2_verify()` 一并从源码与头文件删除 |
+| **原因** | 与 `crossmool_sm2_verify()` 同一 fail-open 陷阱：`0` 既表示「签名无效」又等于 `CROSSMOOL_SUCCESS` |
+| **替代** | 字节数据按业务编码转字符串后调 `crossmool_sm2_verify_ex()`（判据 `rc == CROSSMOOL_SUCCESS && valid == 1`）；C 侧没有字节入参的验签入口 |
 
 ---
 
@@ -512,7 +538,8 @@ SM2 签名（字节数组输入，返回字节数组）。
 | | `ciphertext` — 密文, `signature` — 签名 |
 | | `charset` — 字符集（NULL 表示 UTF-8） |
 | **出参** | `plaintext` — 明文字符串 |
-| **返回值** | 成功返回 0，失败返回负数错误码 |
+| **返回值** | `0` = **验签通过且解密成功**；`CROSSMOOL_ERR_SIGN_VERIFY` = **签名无效**（此时**不会**尝试解密，`plaintext` 不会被写出）；其它负数 = 执行/参数错误 |
+| **注意** | 这是 C 侧「验签 + 解密」的一体化入口：验签结论折进返回码，不存在「验签失败返回 0」的歧义。调用者需调用 `crossmool_free()` 释放 `plaintext`；不要用 `free()`（跨 CRT / 不同 VS 运行时版本会破坏堆） |
 
 ##### `crossmool_sm2_encrypt_sign_ex`
 
@@ -1249,6 +1276,16 @@ bool valid = SM2Util.verify(publicKeyHex, "Hello", signature);
 | `DecryptGcmToString`（AAD 重载 · **`in string?`** ⭐） | `public static string DecryptGcmToString(byte[] key, string ciphertextEncoded, in string? aad)` | UTF-8 明文 |
 | `DecryptGcmToString`（AAD + `TextFormat`） | `public static string DecryptGcmToString(byte[] key, string ciphertextEncoded, byte[]? aad, TextFormat ciphertextFormat)` | UTF-8 明文 |
 | `DecryptGcmToString`（`TextFormat` 重载） | `public static string DecryptGcmToString(byte[] key, string ciphertextEncoded, TextFormat ciphertextFormat)` | UTF-8 明文 |
+| `EncryptGcmRaw` ⭐（**1.9.3 起 `public`**） | `public static byte[] EncryptGcmRaw(byte[] key, byte[] plaintext, byte[]? iv = null, byte[]? aad = null)` | 裸字节（IV‖密文‖Tag，**不带编码**） |
+| `EncryptGcmString`（**字符串密钥**，1.9.3 新增） | `public static string EncryptGcmString(string keyHex, string plainText, bool toBase64 = false)` | HEX/Base64 密文 |
+| `EncryptGcmString`（**字符串密钥** + AAD，1.9.3 新增） | `public static string EncryptGcmString(string keyHex, string plainText, string? aad, bool toBase64 = false)` | HEX/Base64 密文（字符串 AAD 按 UTF-8 取字节） |
+| `DecryptGcmToString`（**字符串密钥**，1.9.3 新增） | `public static string DecryptGcmToString(string keyHex, string ciphertextEncoded)` | UTF-8 明文 |
+| `DecryptGcmToString`（**字符串密钥** + AAD，1.9.3 新增） | `public static string DecryptGcmToString(string keyHex, string ciphertextEncoded, string? aad)` | UTF-8 明文 |
+| `EncryptCbcString`（**字符串密钥**，1.9.3 新增，`[Obsolete]`） | `public static string EncryptCbcString(string keyHex, string plainText)` | Hex(IV‖密文) |
+| `EncryptCbcString`（**字符串密钥** + IV，1.9.3 新增，`[Obsolete]`） | `public static string EncryptCbcString(string keyHex, string plainText, string ivHex)` | Hex(IV‖密文) |
+| `DecryptCbcToString`（**字符串密钥**，1.9.3 新增，`[Obsolete]`） | `public static string DecryptCbcToString(string keyHex, string ciphertextHex)` | UTF-8 明文 |
+| `EncryptEcbString`（**字符串密钥**，1.9.3 新增，`[Obsolete]`） | `public static string EncryptEcbString(string keyHex, string plainText)` | Hex(密文) |
+| `DecryptEcbToString`（**字符串密钥**，1.9.3 新增，`[Obsolete]`） | `public static string DecryptEcbToString(string keyHex, string ciphertextHex)` | UTF-8 明文 |
 
 C# 的 `aad` 位于 `iv`/密文之后、`toBase64` 与 `TextFormat` 之前（参数序 `key → data → iv → aad → toBase64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)）：`byte[] aad` 是**原始字节**，`string aad` 按 **UTF-8 字面量**取字节；AAD 不一致抛 `CryptographicException`；空 AAD 走旧路径，密文逐字节不变。
 
@@ -1286,6 +1323,33 @@ string plain1 = SM4Util.DecryptGcmToString(key, noAad, null);
 string textAad = SM4Util.EncryptGcmString(key, "Hello, SM4!", "orderId=20261228");
 string plain2 = SM4Util.DecryptGcmToString(key, textAad, "orderId=20261228");
 ```
+
+**⭐ 1.9.3 新增：9 个字符串密钥入口**
+
+C# 一直是 8 种语言里唯一「只收 `byte[]` 密钥」的实现，与其它 7 种语言的 `keyHex` 入口不对称。1.9.3 补上 9 个重载（GCM 4 个 + CBC 3 个 + ECB 2 个），并把 `EncryptGcmRaw` 由 `private` 改为 `public`：
+
+```csharp
+// keyHex = 32 个十六进制字符（16 字节密钥）；ivHex = 32 个十六进制字符（16 字节 IV）
+string keyHex = SM4Util.GenerateKeyAsHex();
+
+string sealedGcm = SM4Util.EncryptGcmString(keyHex, "Hello, SM4!");
+string openedGcm = SM4Util.DecryptGcmToString(keyHex, sealedGcm);
+
+// GCM + 字符串 AAD
+string sealedAad = SM4Util.EncryptGcmString(keyHex, "Hello, SM4!", "orderId=20261228");
+string openedAad = SM4Util.DecryptGcmToString(keyHex, sealedAad, "orderId=20261228");
+
+// 裸字节（不带 Hex/Base64 编码），1.9.3 起 public
+byte[] raw = SM4Util.EncryptGcmRaw(SM4Util.ParseHexKey(keyHex), Encoding.UTF8.GetBytes("Hello, SM4!"));
+```
+
+三条约束（照 1.9.3 源码）：
+
+1. **只做「解析 Hex → 委托既有 `byte[]` 重载」**：解析出来的字节直接交给同名 `byte[]` 版本，不复制一份实现，所以密文/明文与「自己 `ParseHexKey` 再调 `byte[]` 重载」逐字节相同。
+2. **长度是硬要求**：`keyHex` 必须是 32 个十六进制字符；CBC 的 `ivHex` 同样必须是 32 个十六进制字符（CBC 的 IV 是 16 字节，不是 GCM 的 12 字节）。空串、非法字符、长度不对一律抛 `ArgumentException`，异常消息里带形参名（`keyHex` / `ivHex`），不会静默补齐或截断。
+3. **CBC / ECB 的 5 个字符串入口仍标 `[Obsolete]`**，与既有 `byte[]` 版本同一理由：CBC/ECB 无认证，仅用于兼容老系统；新代码用 GCM。标 `[Obsolete]` 不等于删除，调用能编译（按项目设置可能产生告警）。
+
+影响面：纯增量——既有成员一个未删、签名一个未改，所以升级 1.9.3 **不需要改任何既有调用代码**。
 
 ---
 

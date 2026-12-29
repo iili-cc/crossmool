@@ -86,7 +86,7 @@ function produce() {
   const sm4Ecb = SM4Util.encryptEcbHex(KEYS.sm4_key, MSG);
 
   return {
-    meta: { lang: 'js', version: '1.9.2' },
+    meta: { lang: 'js', version: '1.9.3' },
     sm3: { digest_hex: SM3Util.digestToHex(MSG) },
     sm3_hmac: { hmac_hex: SM3Util.hmacToHex(KEYS.hmac_key, MSG) },
     sm2_encrypt: { cipher_hex: sm2Enc },

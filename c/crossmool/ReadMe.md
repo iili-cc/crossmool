@@ -12,9 +12,113 @@ C 语言实现的国密算法（SM2、SM3、SM4）工具库，基于 GmSSL 开�
 - **字符集支持**: 默认 UTF-8，支持其他常用字符集
 - **跨平台**: 代码为 C99/C20 兼容写法；**已验证工具链为 MSVC（VS 2019+/VS 2022/VS 2026）**，GCC/Clang 需自行编译 GmSSL 后使用，尚未在发布流程中验证
 
-> **1.9.2（当前）**：公开函数一个不删、参数顺序一个不改，但有两处**行为/编译期**变化与一处文档级口径统一：（1）`crossmool_sm4_*_gcm_*_iv*` 四个带 IV 形参的入口，`iv == NULL` 现在表示「由库生成随机 12 字节 IV」（1.9.1 及更早返回 `CROSSMOOL_ERR_INVALID_PARAM`）；（2）`crossmool_sm2_verify()` / `crossmool_sm2_verify_bytes()` 标记为**编译期弃用**（`CROSSMOOL_DEPRECATED_MSG`），返回值语义不变，但 `0` 表示「签名不成立」而不是成功——`if (rc == CROSSMOOL_SUCCESS)` 是 fail-open，请改用 `crossmool_sm2_verify_ex()`；（3）`crossmool_sm3_generate_hmac_key()` / `_hex()` 的 `key_length < 32` 一律返回 `CROSSMOOL_ERR_INVALID_PARAM`（对齐另外 7 种语言），新增常量 `CROSSMOOL_SM3_MIN_HMAC_KEY_LENGTH`。详见下方「1.9.2 变更」。
+> **1.9.3（当前）**：这是一次**破坏性**发布——`crossmool_sm2_verify()` 与 `crossmool_sm2_verify_bytes()` 已被**删除**（1.9.2 只给它们加了弃用告警，没解决 fail-open），唯一正解是 `crossmool_sm2_verify_ex()`（返回 0 = 已执行，结论在 `int* signature_valid`；判通过写 `rc == CROSSMOOL_SUCCESS && signature_valid == 1`）与 `crossmool_sm2_verify_decrypt()`（0 = 验签通过且解密成功，`CROSSMOOL_ERR_SIGN_VERIFY` = 签名无效）。其余三件事：出参所有权统一到 `crossmool_free()`（库返回值只能用 `crossmool_free()` 释放，`test_all.c` 里 119 处裸 `free()` 已全部改掉）；C / C++ 的版本漂移从「靠人记」变成 **configure 期 `FATAL_ERROR`**；GmSSL 的依赖口径更正为**外部预编译安装树、版本坐标 3.1.1**（1.9.2 文档里「随仓库带的源码、无版本坐标、审计未覆盖」是错的）。详见下方「1.9.3 变更」。
+
+## 1.9.3 变更（删除 fail-open 验签入口 / 所有权统一 / 版本门禁 / GmSSL 口径更正）
+
+1.9.3 的公开 API **少两个函数**；其余函数名、参数顺序、错误码、线格式与 ABI 不变。少掉的两个是刻意删的：它们的返回值约定与库内 `CROSSMOOL_SUCCESS == 0` 相撞，任何「看起来对」的写法都会 fail-open（无效签名被读成通过）。
+
+### 1. `crossmool_sm2_verify()` / `crossmool_sm2_verify_bytes()` 已删除（breaking）
+
+| 项目 | 1.9.2 及更早 | 1.9.3 |
+|---|---|---|
+| `crossmool_sm2_verify(public_key, content, charset, signature)` | 存在；1 = 有效 / 0 = 不成立 / 负 = 错误；1.9.2 起带弃用告警 | **符号已删除**（编译 / 链接报错） |
+| `crossmool_sm2_verify_bytes(public_key, content, content_len, signature)` | 存在；同上返回值语义 | **符号已删除** |
+| `crossmool_sm2_verify_ex(public_key, content, charset, signature, &signature_valid)` | 存在 | 保留，唯一字符串验签入口 |
+| `crossmool_sm2_verify_decrypt(...)` | 存在 | 保留，签名无效折叠进返回码 |
+
+**为什么 1.9.2 的告警不够**：1.9.2 只加了编译期弃用属性，符号还在、ABI 还在、返回值还是 1/0/负。而「0 = 签名不成立」与 `CROSSMOOL_SUCCESS == 0` 撞车这件事，恰恰**在编译期完全合法**——`if (rc == CROSSMOOL_SUCCESS)` 不报错，运行时把无效签名读成通过。告警可以被 `/wd4996`、`CROSSMOOL_ALLOW_DEPRECATED`、`#pragma warning(disable)` 关掉，也可以被「反正能编过」忽略；只有让错误写法**编不过 / 链不上**，才不会在线上静默放过一个无效签名。原计划 2.0.0 移除，提前到 1.9.3。
+
+迁移对照：
+
+```c
+/* 1.9.2 及更早（1.9.3 起编译 / 链接不过） */
+int rc = crossmool_sm2_verify(public_key_hex, message, NULL, signature_hex);
+if (rc == 1) { /* valid */ }            /* 注意：rc == 0 是「签名不成立」，不是成功 */
+
+/* 1.9.3 正解：判通过必须是两个条件同时成立 */
+int signature_valid = 0;
+int rc2 = crossmool_sm2_verify_ex(public_key_hex, message, NULL, signature_hex, &signature_valid);
+if (rc2 == CROSSMOOL_SUCCESS && signature_valid == 1) {
+    /* 验签通过 */
+} else if (rc2 == CROSSMOOL_SUCCESS && signature_valid == 0) {
+    /* 签名不成立：这是业务结论，不是调用错误 */
+} else {
+    /* rc2 < 0：参数 / 编码 / 密钥有问题，验签根本没跑起来 */
+}
+```
+
+要点：
+
+- `crossmool_sm2_verify_ex()` 的返回是**执行状态**，不是结论。`0` 只说明「验签跑了」，结论在出参；只写 `rc == CROSSMOOL_SUCCESS` 会把无效签名判成通过。
+- `signature_valid` **不能传 `NULL`**（返回 `CROSSMOOL_ERR_INVALID_PARAM`）；函数入口会先把它置 `0`，不会留未初始化值。
+- `crossmool_sm2_verify_decrypt()` 已经把「签名无效」折叠进返回码：`0` = 验签通过且解密成功，`CROSSMOOL_ERR_SIGN_VERIFY` = 签名无效（不再尝试解密），其它负值 = 真错误。这个入口上 `rc == CROSSMOOL_SUCCESS` 是安全判据。
+- 原来用 `_verify_bytes` 的调用点：字节数据二选一——转成 HEX 后走 `_verify_ex`，或改用 `crossmool_sm2_verify_decrypt` 所在的「验签 + 解密」链路。
+- 仓库自身（`test_all.c`、`samples/sm2_sample.c`、`samples/interop_sample.c`）已全部改用 `_verify_ex`，本版构建零告警。
+
+### 2. 出参所有权：一律 `crossmool_free()`
+
+**规则**：库内分配的返回值**只能**用 `crossmool_free()` 释放，不能用 `free()` / `delete` / `LocalFree` 等任何其它释放器。`crossmool_free(NULL)` 是安全的（空操作）。
+
+为什么这条要写成硬规定：库与 EXE 可能链接不同 CRT 或不同 VS 运行时版本，两侧堆不同源。用 `free()` 释放库的返回值，崩溃点会落在后续某个**无关**的分配上，现象和密文/验签毫无关系，排查成本极高。
+
+本版把这条从「注释里写了」变成「测试里锁住了」：
+
+| 项目 | 1.9.2 及更早 | 1.9.3 |
+|---|---|---|
+| `test_all.c` 里的释放方式 | 大量裸 `free()` | **119 处改为 `crossmool_free()`**，仅保留 4 处针对**本地 `malloc` 缓冲**的 `free()`（本地分配本地释放，与库堆无关） |
+| `crossmool_free(NULL)` | 未专门覆盖 | 新增用例：传 `NULL` 是空操作，不崩 |
+| 反复分配 / 释放 | 未覆盖 | 新增用例：1000 轮 allocate/free 后进程存活（抓「释放器用错」型隐性破坏） |
+
+影响面：**只影响「拿库的返回值去 `free()`」的调用点**——这类代码本来就是未定义行为，本版只是把它在测试里暴露出来。自己 `malloc` 的缓冲仍用自己的 `free()` 释放，`crossmool_free()` 不要求也不应该用在非库分配的指针上。
+
+### 3. 版本漂移变成 configure 期错误
+
+| 项目 | 1.9.2 及更早 | 1.9.3 |
+|---|---|---|
+| 版本来源 | `CMakeLists.txt` 里手写一份 `project(... VERSION ...)`，与头文件宏是**两份** | 两个 `CMakeLists.txt` 都从仓库根 `VERSION` 读（`project(... VERSION ${CROSSMOOL_ROOT_VERSION})`），**单一来源** |
+| 漂移检测 | 只有 `node testcase/check-version.mjs` 事后查 | 额外在 **configure 期**校验：头文件版本字符串 + 三段宏拼串，任一与 `VERSION` 不一致即 `FATAL_ERROR`，并打印修法提示 |
+| 检出时机 | 门禁跑的时候 | `cmake` 配置的时候（比门禁更早、更靠近写代码的人） |
+
+这条门禁在落地时**立刻抓到一处真实漂移**：`CROSSMOOL_CPP_VERSION_PATCH` 停在 `2` 而版本是 `1.9.3`（C++ 侧的宏），本版已一并修正为 `3`。
+
+### 4. GmSSL 依赖口径更正（C / C++ 同一事实）
+
+1.9.2 文档里写的「随仓库带的源码、没有版本坐标、CVE 审计未覆盖」**是错的**，本版在 C / C++ 两份 ReadMe 与 `userdoc/1.9.2-cve-audit.md` 里一并更正。真实情况：
+
+- `c/crossmool/gmssl_install/` 是**外部预编译安装树**，且已被 git 跟踪（66 个文件），不是"源码随手放在仓库里"；
+- 版本坐标明确：**GmSSL 3.1.1**（`GMSSL_VERSION_NUM 30101`、`GMSSL_VERSION_STR "GmSSL 3.1.1"`）；其 `include/gmssl` 下 62 个头文件与上游 tag `v3.1.1`（commit `d655c06b`）**逐字节一致**；
+- CVE 查证：NVD `keywordSearch=0`、NVD CPE `=0`、OSV `list=0`、GitHub Advisory `=0`、上游 security-advisories 为空 → **0 命中**。但**未命中 ≠ 无漏洞**：OSV 没有 C 库生态、NVD 也没有 GmSSL 的 CPE 条目，检索通道本身不完整。
+- GmSSL 3.2.0 是 3.1.1 之后唯一的新版本，release body 全是性能与新算法模式（LMS/XMSS/SPHINCS+/Kyber 等），**没有安全修复**，故本版**不升级**；升级触发条件与真实升级路径写在 [`userdoc/1.9.3-gmssl-provenance.md`](../../userdoc/1.9.3-gmssl-provenance.md)。
+
+### 5. 依赖下限：`GmSSL >= 3.1.1`
+
+| 项目 | 1.9.2 及更早 | 1.9.3 |
+|---|---|---|
+| 文档写的最低版本 | `GmSSL >= 2.3.0` | **`GmSSL >= 3.1.1`**（本仓库验证基线 = 3.1.1） |
+| 运行时版本断言 | 无 | `test_all.exe` 会打印 header / runtime 的 GmSSL 版本，并断言 `gmssl_version_num() >= 30101` |
+
+注意：`test_all.exe` 打印的 header 版本来自编译期头文件、runtime 版本来自 `gmssl_version_num()`，两者不一致通常说明 DLL 与头文件不是同一次安装。**换 GmSSL 版本时必须同步把该阈值（`30101`）与审计文档一起改**，否则测试会在版本更高的环境上误报。
+
+### 6. 性能 / 压力冒烟（不进 `ctest`）
+
+新增 `c/crossmool/tests/perf_smoke.c`（4 个用例：`sm4_gcm_1k` / `sm3_digest_4k` / `sm2_sign_verify` / `sm4_gcm_soak`），阈值取实测基线的 1/20，只抓「量级塌方」而不是做性能回归；另有 RSS 增量 ≤ 8 MiB、soak 采样极差 ≤ 16 MiB、句柄增量 ≤ 16 三条资源判据。它**不注册进 `ctest`**（避免拖慢常规回归），需要单独构建运行：
+
+```bat
+cmake --build build --config Release --target perf_smoke
+:: 或从仓库根统一跑 C + C++ 两侧
+node testcase/perf-smoke/run-perf-smoke.mjs
+```
+
+### 7. 测试数
+
+本轮实测 **405** 项全部通过（`ctest -C Release`；1.9.2 是 399）。
+
+---
 
 ## 1.9.2 变更（IV 空值统一 / 验签弃用 / HMAC 密钥长度）
+
+> **本节是历史记录。** 其中 §2「验签只是弃用」的处理已被 1.9.3 取代——那两个函数在 1.9.3 已**直接删除**，见上节。§1（IV 空值 = 随机 IV）与 §3（HMAC 密钥长度下限 32）在 1.9.3 上仍然有效。
 
 1.9.2 的 C 公开函数名、参数顺序、错误码、线格式与 ABI **全部不变**；改动集中在三处「同一件事在不同语言里有不同答案」的地方。
 
@@ -30,18 +134,18 @@ C 语言实现的国密算法（SM2、SM3、SM4）工具库，基于 GmSSL 开�
 
 IV 一律随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` **不变**。影响面：只有"本来就传 `NULL` 并准备接错误码"的调用点；固定 IV 复现向量与随机 IV 入口（不带 `_iv` 的那批）行为完全不变。
 
-### 2. 验签结论怎么读（`crossmool_sm2_verify()` 弃用）
+### 2. 验签结论怎么读（`crossmool_sm2_verify()` 弃用；1.9.3 已改为删除）
 
-`crossmool_sm2_verify()` 与 `crossmool_sm2_verify_bytes()` 沿用 OpenSSL 风格：**1 = 签名有效 / 0 = 签名不成立 / 负数 = 出错**。问题在于 `CROSSMOOL_SUCCESS == 0`，于是 `if (rc == CROSSMOOL_SUCCESS)` 会把「签名不成立」读成成功（fail-open）。1.9.2 给这两个函数加了编译期弃用属性（MSVC `__declspec(deprecated)`、GCC/Clang `__attribute__((deprecated))`，可用 `CROSSMOOL_ALLOW_DEPRECATED` 关闭告警），**返回值与 ABI 不变**，计划在 2.0.0 移除。
+`crossmool_sm2_verify()` 与 `crossmool_sm2_verify_bytes()` 沿用 OpenSSL 风格：**1 = 签名有效 / 0 = 签名不成立 / 负数 = 出错**。问题在于 `CROSSMOOL_SUCCESS == 0`，于是 `if (rc == CROSSMOOL_SUCCESS)` 会把「签名不成立」读成成功（fail-open）。1.9.2 给这两个函数加了编译期弃用属性（MSVC `__declspec(deprecated)`、GCC/Clang `__attribute__((deprecated))`，可用 `CROSSMOOL_ALLOW_DEPRECATED` 关闭告警），**返回值与 ABI 不变**，当时计划在 2.0.0 移除。**1.9.3 已直接把两个符号删掉**（见上方「1.9.3 变更」§1）——弃用告警能被关掉、而 fail-open 写法编译期合法，只有让错误写法编不过才算收口。
 
 | 函数 | 返回/判据 | 状态 |
 |---|---|---|
-| `crossmool_sm2_verify()` | 1 = 有效，0 = 不成立，负 = 错误 | **1.9.2 起弃用**，编译告警 |
-| `crossmool_sm2_verify_bytes()` | 同上 | **1.9.2 起弃用**，编译告警 |
-| `crossmool_sm2_verify_ex()` ✅ 推荐 | 返回 0 = 已执行完毕，结论在出参 `int* signature_valid`（1 = 有效 / 0 = 不成立） | 未弃用 |
+| `crossmool_sm2_verify()` | 1 = 有效，0 = 不成立，负 = 错误 | **1.9.2 弃用 → 1.9.3 已删除** |
+| `crossmool_sm2_verify_bytes()` | 同上 | **1.9.2 弃用 → 1.9.3 已删除** |
+| `crossmool_sm2_verify_ex()` ✅ 唯一字符串验签入口 | 返回 0 = 已执行完毕，结论在出参 `int* signature_valid`（1 = 有效 / 0 = 不成立） | 未弃用 |
 | `crossmool_sm2_verify_decrypt()` | 返回 0 = 成功；签名不成立返回 `CROSSMOOL_ERR_SIGN_VERIFY` | 未弃用 |
 
-**不要把 `0` 当成功**：调用 `crossmool_sm2_verify*` 时必须写成 `rc == 1` 才算通过（并单独判断 `rc < 0`）；更推荐直接换成 `crossmool_sm2_verify_ex()`，按 `rc == CROSSMOOL_SUCCESS && signature_valid == 1` 判断。
+**不要把 `0` 当成功**：1.9.3 起 `crossmool_sm2_verify*` 这两个名字已经不存在，一律按 `rc == CROSSMOOL_SUCCESS && signature_valid == 1` 判断 `_verify_ex` 的结果。
 
 ### 3. HMAC 密钥长度下限 32 字节（对齐 8 语言）
 
@@ -49,7 +153,7 @@ IV 一律随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` **不�
 
 ### 4. 依赖
 
-C 侧的 GmSSL 是**随仓库带的源码**，没有可对齐的版本坐标，本轮 CVE 审计**未覆盖**它（这一点在 [userdoc/1.9.2-cve-audit.md](../../userdoc/1.9.2-cve-audit.md) 中如实记录），本轮未升级、未打补丁。
+C 侧的 GmSSL 是**外部预编译安装树**（`c/crossmool/gmssl_install/`，已被 git 跟踪），版本坐标明确为 **GmSSL 3.1.1**（`GMSSL_VERSION_NUM 30101`）。整棵 `include/gmssl` 与上游 tag `v3.1.1`（commit `d655c06b`）逐字节一致，按该坐标经 NVD / OSV / GitHub Advisory / 上游公告四通道查证**均 0 命中**——但**未命中 ≠ 无漏洞**（OSV 没有 C 库生态、NVD 也没有 GmSSL 的 CPE，检索通道不完整）。本版未升级、未打补丁；升级路径与触发条件见 [`userdoc/1.9.3-gmssl-provenance.md`](../../userdoc/1.9.3-gmssl-provenance.md)。1.9.2 原文写的「随仓库带的源码、没有可对齐的版本坐标、审计未覆盖」是**错的**，已在此更正（历史记录保留在 [`userdoc/1.9.2-cve-audit.md`](../../userdoc/1.9.2-cve-audit.md) 的更正标注里）。
 
 ## 1.9.0 变更（只固化所有权与成功判据，公开 API 不变）
 
@@ -85,7 +189,7 @@ C 侧的 GmSSL 是**随仓库带的源码**，没有可对齐的版本坐标，�
 
 - CMake >= 3.20
 - vcpkg (用于依赖管理)
-- GmSSL >= 2.3.0
+- GmSSL >= 3.1.1（本仓库验证基线 3.1.1；`test_all.exe` 会断言 `gmssl_version_num() >= 30101`，换版需同步该阈值与审计文档）
 - C20 兼容编译器（GCC 10+、Clang 14+、MSVC 2019+）
 
 ## 快速开始
@@ -239,11 +343,10 @@ if (rc != CROSSMOOL_SUCCESS) {
     printf("Signature valid!\n");
 }
 
-/* 兼容旧代码：crossmool_sm2_verify() 仍然返回 1/0/负数
- * （1 = 签名有效，0 = 签名不成立，负 = 出错）。
- * 1.9.2 起它被标记为弃用（编译告警），因为 0 与 CROSSMOOL_SUCCESS 撞车：
+/* 1.9.3：crossmool_sm2_verify() / _verify_bytes() 已删除，不要再找它们。
+ * 它们返回的 0 既表示「签名不成立」又等于 CROSSMOOL_SUCCESS，
  * 写成 if (rc == CROSSMOOL_SUCCESS) 会把"签名不成立"当成成功（fail-open）。
- * 必须写成 rc == 1 才算通过；建议直接改用上面的 verify_ex。 */
+ * 上面这段 verify_ex 是唯一正解；出参只用 crossmool_free() 释放。 */
 crossmool_free(signature_hex);
 ```
 
@@ -429,7 +532,7 @@ crossmool_sm2_cipher_sig_pair_free(pair);   /* 这是指针版，可以安全调
 - `crossmool_sm2_encrypt()`: 加密
 - `crossmool_sm2_decrypt()`: 解密
 - `crossmool_sm2_sign()`: 签名
-- `crossmool_sm2_verify()`: 验签，返回 **1 有效 / 0 签名不成立 / 负数出错**；**1.9.2 起标记弃用**（编译告警），不要写成 `rc == CROSSMOOL_SUCCESS`
+- `crossmool_sm2_verify_ex()`: 验签，返回 **0 = 已执行**（结论在 `int* signature_valid`，1 有效 / 0 不成立）/ 负数 = 出错；判通过写 `rc == CROSSMOOL_SUCCESS && signature_valid == 1`。**1.9.3 删除了 `crossmool_sm2_verify()` / `_verify_bytes()`**，它们返回的 0 既表示「签名不成立」又等于 `CROSSMOOL_SUCCESS`（fail-open）
 - `crossmool_sm2_verify_ex()`: 验签，`0=执行成功（结论在 valid）` / `<0=执行失败`（**推荐**）
 - `crossmool_sm2_encrypt_sign()`: 加密并签名（返回 `cipher_sig_pair_t*`）
 - `crossmool_sm2_verify_decrypt()`: 验签并解密
@@ -567,7 +670,7 @@ GPLv3 License
 
 ## 标准发布包结构
 
-crossmool-1.9.2-x64/
+crossmool-1.9.3-x64/
 ├── include/
 │   ├── crossmool.h
 │   ├── crossmool_error.h

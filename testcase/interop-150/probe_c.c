@@ -20,7 +20,7 @@
 #include "crossmool.h"
 
 #define PROBE_LANG    "c"
-#define PROBE_VERSION "1.9.2"
+#define PROBE_VERSION "1.9.3"
 
 /* Fixed inputs shared by every language implementation. */
 static const char MSG[] = "Hello, 这是跨语言国密互通性测试数据";
@@ -286,6 +286,37 @@ typedef struct {
 /* Defined further down next to the verification helpers; declared here because
  * the 1.8.0 raw_pub_64 self check decrypts its own record with ENC_PRIV. */
 static int decrypt_matches(const char* cipher_hex, const unsigned char* msg, size_t msg_len);
+
+/*
+ * 1.9.3: crossmool_sm2_verify_bytes() was deleted (its 1 = valid / 0 = invalid
+ * convention collides with CROSSMOOL_SUCCESS == 0, i.e. fail-open). The probe
+ * messages are fixed UTF-8 payloads without embedded NUL bytes, so a
+ * NUL-terminated copy can go through crossmool_sm2_verify_ex(), whose "charset
+ * NULL => UTF-8 => byte-verbatim copy" path hashes exactly the same bytes.
+ *
+ * Return contract is unchanged (this is NOT a relaxed check):
+ *   1 = signature valid, 0 = signature invalid, <0 = verification error.
+ */
+static int verify_sig_bytes(const char* pub, const unsigned char* data, size_t data_len,
+                            const char* sig) {
+    char* text = NULL;
+    int valid = 0;
+    int rc;
+
+    if (pub == NULL || sig == NULL || (data == NULL && data_len != 0))
+        return CROSSMOOL_ERR_INVALID_PARAM;
+
+    text = (char*)malloc(data_len + 1);
+    if (text == NULL) return CROSSMOOL_ERR_MEMORY_ALLOC;
+    if (data_len > 0) memcpy(text, data, data_len);
+    text[data_len] = '\0';
+
+    rc = crossmool_sm2_verify_ex(pub, text, NULL, sig, &valid);
+    free(text); /* local malloc, not a library allocation: free() is correct here */
+
+    if (rc != CROSSMOOL_SUCCESS) return rc;
+    return valid ? 1 : 0;
+}
 
 /* Build the fixed 300-byte payload: 0x00..0xFF then the 44-byte ASCII tail.
  * Returns 0 if the constants and the declared length disagree, so a typo can
@@ -615,7 +646,7 @@ static int generate_vectors(vectors_t* v) {
          * reason in the report) rather than faked if the import is unsupported. */
         v->raw_pub_self_ok = 0;
         if (decrypt_matches(v->raw_pub_cipher, msg, msg_len) &&
-            crossmool_sm2_verify_bytes(raw_pub, msg, msg_len, v->raw_pub_sig) == 1) {
+            verify_sig_bytes(raw_pub, msg, msg_len, v->raw_pub_sig) == 1) {
             v->raw_pub_self_ok = 1;
         }
     }
@@ -846,7 +877,7 @@ static int verify_reference(const char* path) {
     int sm2_ver_ok = 0;
     if (!json_object_get(json, "sm2_sign", "signature_hex", ref_sign, sizeof(ref_sign))) {
         add_problem(&problems, "missing field: sm2_sign.signature_hex%s", NULL);
-    } else if (crossmool_sm2_verify_bytes(SIG_PUB, msg, msg_len, ref_sign) != 1) {
+    } else if (verify_sig_bytes(SIG_PUB, msg, msg_len, ref_sign) != 1) {
         add_problem(&problems, "sm2 signature verification failed%s", NULL);
     } else {
         sm2_ver_ok = 1;
@@ -867,8 +898,8 @@ static int verify_reference(const char* path) {
         add_problem(&problems, "missing field: sm2_encrypt_sign.signature_hex%s", NULL);
     }
     if (have_es_cipher && have_es_sign) {
-        int sig_ok = crossmool_sm2_verify_bytes(SIG_PUB, (const unsigned char*)es_cipher,
-                                               strlen(es_cipher), es_sign) == 1;
+        int sig_ok = verify_sig_bytes(SIG_PUB, (const unsigned char*)es_cipher,
+                                      strlen(es_cipher), es_sign) == 1;
         if (!sig_ok) {
             add_problem(&problems, "encrypt_sign signature does not cover the ciphertext string%s", NULL);
         }
@@ -1203,7 +1234,7 @@ static int verify_reference(const char* path) {
 
             if (!json_object_get(json, "raw_pub_64", "sig_hex", ref_sig, sizeof(ref_sig))) {
                 add_problem(&problems, "missing field: raw_pub_64.sig_hex%s", NULL);
-            } else if (crossmool_sm2_verify_bytes(ref_pub, msg, msg_len, ref_sig) != 1) {
+            } else if (verify_sig_bytes(ref_pub, msg, msg_len, ref_sig) != 1) {
                 add_problem(&problems,
                             "raw_pub_64.sig_hex did not verify under the bare 64-byte public key%s", NULL);
             } else {

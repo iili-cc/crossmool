@@ -4,7 +4,7 @@
 
 - 密钥/密文/签名/摘要全部是**可直接存库、可直接跨服务传输**的字符串（HEX 默认，Base64 可选）
 - 没有"选哪个格式""要不要 DER""Padding 怎么填"这类决定：默认值就是互通值
-- 目标框架 `net8.0`；唯一依赖 `BouncyCastle.Cryptography` 2.6.2（`dotnet add package` 时自动还原，无需手动引用）
+- 目标框架 `net8.0`；唯一依赖 `BouncyCastle.Cryptography` 2.7.0（`dotnet add package` 时自动还原，无需手动引用）
 
 ## 1.8.0 参数顺序变更（破坏性：只改顺序）
 
@@ -36,16 +36,18 @@
 ## 安装
 
 ```bash
-dotnet add package Crossmool.Crypto --version 1.9.2
+dotnet add package Crossmool.Crypto --version 1.9.3
 ```
 
 或在 `.csproj` 里：
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Crossmool.Crypto" Version="1.9.2" />
+  <PackageReference Include="Crossmool.Crypto" Version="1.9.3" />
 </ItemGroup>
 ```
+
+> **1.9.3（当前）**：纯增量——**既有成员一个未删、签名一个未改、参数顺序与线格式不变**，升级不需要改调用代码。新增 9 个**字符串密钥入口**（`keyHex` 直接传十六进制字符串，对齐另外 7 种语言），并把 `SM4Util.EncryptGcmRaw` 由 `private` 改为 `public`；详见下方「字符串密钥入口（1.9.3 新增）」一节与变更记录。本轮实测 162 项测试全绿。
 
 ## 60 秒快速开始
 
@@ -131,6 +133,49 @@ string openedPlain  = SM4Util.DecryptGcmToString(key, sealedCipher, aad);
 [userdoc/public_function_specification.md](../../../../userdoc/public_function_specification.md) §2.5，
 8 语言逐入口调用样例见 [userdoc/sm4-gcm-call-samples.md](../../../../userdoc/sm4-gcm-call-samples.md)。
 
+## 字符串密钥入口（1.9.3 新增）
+
+以前 C# 只收 `byte[]` 密钥，另外 7 种语言都直接收十六进制字符串——跨语言抄示例时最常卡的一步就是「我这里还得先 `ParseHexKey` / `FromHex`」。1.9.3 补上这层门面，**密钥可以直接传 `keyHex` 字符串**：
+
+| 成员 | 说明 |
+|------|------|
+| `SM4Util.EncryptGcmString(string keyHex, string plainText, bool toBase64 = false)` | GCM 加密，随机 IV |
+| `SM4Util.EncryptGcmString(string keyHex, string plainText, string? aad, bool toBase64 = false)` | GCM 加密 + 字符串 AAD（UTF-8） |
+| `SM4Util.DecryptGcmToString(string keyHex, string ciphertextEncoded)` | GCM 解密为字符串 |
+| `SM4Util.DecryptGcmToString(string keyHex, string ciphertextEncoded, string? aad)` | GCM 解密 + 字符串 AAD |
+| `SM4Util.EncryptCbcString(string keyHex, string plainText)` | CBC 加密（随机 16 字节 IV）— `[Obsolete]` |
+| `SM4Util.EncryptCbcString(string keyHex, string plainText, string ivHex)` | CBC 加密 + 固定 IV — `[Obsolete]` |
+| `SM4Util.DecryptCbcToString(string keyHex, string ciphertextHex)` | CBC 解密 — `[Obsolete]` |
+| `SM4Util.EncryptEcbString(string keyHex, string plainText)` | ECB 加密 — `[Obsolete]` |
+| `SM4Util.DecryptEcbToString(string keyHex, string ciphertextHex)` | ECB 解密 — `[Obsolete]` |
+
+```csharp
+using Crossmool.Crypto;
+
+string keyHex = "0123456789abcdeffedcba9876543210";   // 32 个 hex 字符 = 16 字节
+
+string sealedText = SM4Util.EncryptGcmString(keyHex, "hello 国密");
+string plainText   = SM4Util.DecryptGcmToString(keyHex, sealedText);   // "hello 国密"
+
+// 带 AAD：仍是「AAD 在 toBase64 之前」
+string sealed2 = SM4Util.EncryptGcmString(keyHex, "hello 国密", "orderId=20261228");
+string plain2  = SM4Util.DecryptGcmToString(keyHex, sealed2, "orderId=20261228");
+```
+
+三条使用约束：
+
+- **只解析，不重新实现**：新入口内部就是「`EncodingUtils.FromHex(keyHex)` → 调既有 `byte[]` 重载」，没有第二份算法。同一密钥下，`EncryptGcmString(keyHex, text)` 与 `EncryptGcm(EncodingUtils.FromHex(keyHex), Encoding.UTF8.GetBytes(text))` 的输出同构，可混用。
+- **长度必须是硬要求**：`keyHex` 32 个十六进制字符（16 字节），`ivHex` 32 个（CBC 的 IV 是 16 字节，不是 GCM 的 12）。空串、非法字符、长度不符统一抛**带形参名**的 `ArgumentException`（形参名帮助直接定位是密钥还是 IV 传错），不会静默补零或截断。
+- **CBC / ECB 的新入口同样带 `[Obsolete]`**：1.9.3 只是让密钥写法更顺手，没有改变 CBC/ECB 的安全结论（无完整性保护），新项目仍然一律用 GCM。
+
+另外把 `SM4Util.EncryptGcmRaw` 从 `private` 提升为 `public`：
+
+```csharp
+public static byte[] EncryptGcmRaw(byte[] key, byte[] plaintext, byte[]? iv = null, byte[]? aad = null)
+```
+
+返回**未编码**的原始记录 `IV(12)‖CT‖Tag(16)`（`iv` 省略 = 随机 12 字节），供「要自己决定怎么编码、怎么拼报文」的调用方使用（对齐 Python `SM4Util.encrypt_gcm(...) -> bytes`）。日常调用仍然用 `EncryptGcm` / `EncryptGcmString` 这类带编码的重载。
+
 ## 老系统兼容模式（SM4-CBC / SM4-ECB，1.6.0 新增）
 
 ### SM4-CBC / SM4-ECB（⚠️ DEPRECATED，仅用于兼容老系统）
@@ -195,6 +240,7 @@ System.Console.WriteLine($"{text} | {Encoding.UTF8.GetString(back)} | {ecb} | {e
 
 ## 变更记录
 
+- **1.9.3**：**纯增量——无破坏性变更、无参数顺序变化、无线格式变化，升级不用改调用代码。**（1）**新增 9 个字符串密钥入口**（含 CBC 的固定 IV 重载）：`EncryptGcmString(string keyHex, string plainText, bool toBase64 = false)`、`EncryptGcmString(string keyHex, string plainText, string? aad, bool toBase64 = false)`、`DecryptGcmToString(string keyHex, string ciphertextEncoded)`、`DecryptGcmToString(string keyHex, string ciphertextEncoded, string? aad)`、`EncryptCbcString(string keyHex, string plainText)`、`EncryptCbcString(string keyHex, string plainText, string ivHex)`、`DecryptCbcToString(string keyHex, string ciphertextHex)`、`EncryptEcbString(string keyHex, string plainText)`、`DecryptEcbToString(string keyHex, string ciphertextHex)`。它们**只做「解析 Hex → 委托既有 `byte[]` 重载」**，不引入第二份算法实现，输出与手写 `EncodingUtils.FromHex(keyHex)` 后调老重载同构；`keyHex` 必须 32 个十六进制字符（16 字节）、`ivHex` 必须 32 个，空串/非法字符/长度不符统一抛带形参名的 `ArgumentException`；CBC/ECB 这几个新入口与既有 CBC/ECB 一样带 `[Obsolete]`。（2）**`SM4Util.EncryptGcmRaw` 由 `private` 改为 `public`**：`byte[] EncryptGcmRaw(byte[] key, byte[] plaintext, byte[]? iv = null, byte[]? aad = null)`，返回未编码的 `IV(12)‖CT‖Tag(16)`，对齐 Python `encrypt_gcm(...) -> bytes` 那类「自行编排报文」的用法。（3）既有成员一个未删、签名一个未改。本轮实测 162 项测试全绿。
 - **1.9.2**：**无新增公开成员、无参数顺序变化，有 1 处行为变更 + 依赖升级。**（1）**IV 空值语义统一（行为变更）**：`EncryptGcmWithIV` 的两个重载在 `iv` 为 `null` 或 `Array.Empty<byte>()` 时改为**生成随机 12 字节 IV**（此前 `null` 抛 `ArgumentNullException`、空数组抛 `ArgumentException`），非空非 12 字节仍抛 `ArgumentException("GCM IV must be 12 bytes")`；IV 输出与线格式不变，详见上文「IV 传空值是什么意思」。（2）HMAC 密钥长度：`SM3Util.generateHmacKey` / `generateHmacKeyToStr` 本就要求 `>= 32` 字节，1.9.2 只补文档与回归用例，行为未变。（3）依赖：`BouncyCastle.Cryptography` 2.6.2 → 2.7.0（OSV 中 2.6.2 无 CVE 记录，属例行跟进；审计口径见 [userdoc/1.9.2-cve-audit.md](../../../../userdoc/1.9.2-cve-audit.md)）。本轮实测 152 项测试全绿。
 - **1.9.1**：**无 API、无行为变化。** `<Version>` 推进到 `1.9.1`；1.9.0 的 `toBase64` 默认值与 `in string?` 消歧原样保留。当时实测 150 项测试全绿。
 - **1.9.0**：**只降低 SM4-GCM 调用摩擦，方法名/参数顺序/线格式/异常类型全部不变。**（1）全部带 AAD 的加密重载（`EncryptGcm(key, plain, aad[, toBase64])`、`EncryptGcmWithIV(key, plain, iv, aad[, toBase64])`、`EncryptGcmString(key, text, aad[, toBase64])`）的末位 `toBase64` 补默认值 `false`，只想给 AAD 时不必再写 `, false`；`EncryptGcm(key, plain, null)` / `EncryptGcmWithIV(key, plain, iv, null)` 从 CS1503 变为可编译（= 无 AAD）。（2）`DecryptGcmToString(key, ct, null)` 从 **CS0121 二义** 变为唯一解析（= 无 AAD）：UTF-8 AAD 重载的形参加了 `in` 修饰（`in string?`，只读引用），重载解析在"同参数类型、一个按值一个按 `in`"的两个候选之间优先按值传入的那个，裸 `null` 于是只解析到 `byte[]?` 重载；既有 `"aad"`／`string` 变量／字符串表达式／`(string?)null` 调用无需修改（`in` 形参照样接收字面量与表达式，按值传入，调用点不必写 `in`），UTF-8 编码与 Tag 语义不变，空 AAD 与不带 AAD 的密文仍逐字节相同。本轮实测 150 项测试全绿。

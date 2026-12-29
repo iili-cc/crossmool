@@ -616,7 +616,7 @@ fn vectors_json(vectors: &Vectors) -> Json {
             "meta",
             json_obj(vec![
                 ("lang", json_str("rust")),
-                ("version", json_str("1.9.2")),
+                ("version", json_str("1.9.3")),
             ]),
         ),
         (

@@ -9,7 +9,13 @@ crossmool 是一个 SM2 / SM3 / SM4 工具箱，命名取自 cross **sm** **tool
 
 一句话：傻瓜式使用，不用自己去做封装和选择。目前覆盖 Java、Python、JavaScript、Go、Rust、C++、C、C# 八种语言。
 
-> **1.9.2（当前）**：无新增公开函数、无参数顺序变化，但有**一处行为变更**——6 个带 `iv` 形参的 GCM 入口（`encrypt_gcm_with_iv`、`encrypt_gcm_hex_with_iv`、`encrypt_gcm_base64_with_iv`、`encrypt_gcm_iv_with_aad`、`encrypt_gcm_hex_iv_with_aad`、`encrypt_gcm_base64_iv_with_aad`）传 `&[]` 时改为**生成随机 12 字节 IV**（1.9.1 及更早返回 `Err`）；其它非 12 字节长度仍返回 `Err("GCM IV must be 12 bytes")`。IV 始终随密文输出，线格式不变。依赖 crates 不变。
+> **1.9.2（历史，规则仍然有效）**：无新增公开函数、无参数顺序变化，但有**一处行为变更**——6 个带 `iv` 形参的 GCM 入口（`encrypt_gcm_with_iv`、`encrypt_gcm_hex_with_iv`、`encrypt_gcm_base64_with_iv`、`encrypt_gcm_iv_with_aad`、`encrypt_gcm_hex_iv_with_aad`、`encrypt_gcm_base64_iv_with_aad`）传 `&[]` 时改为**生成随机 12 字节 IV**（1.9.1 及更早返回 `Err`）；其它非 12 字节长度仍返回 `Err("GCM IV must be 12 bytes")`。IV 始终随密文输出，线格式不变。依赖 crates 不变。
+
+> **1.9.3（当前）**：**Rust 侧本版没有任何代码变更**——`Cargo.toml` 的 `version` 从 1.9.2 推进到 1.9.3，公开函数名、参数顺序、`Result<T, String>` 返回、错误文案与线格式与 1.9.2 完全一致，调用代码一行都不用改。1.9.3 的实质变更集中在 C（删除两个 fail-open 验签函数）、C++（无 GmSSL 时改为编译期 `#error`）与 C#（新增字符串密钥入口）。用例数保持 **61 项**，1.9.3 已重跑：`cargo test --offline` → 56 + 3 + 2，0 failed。
+
+## 1.9.3 变更（Rust：无）
+
+本版对 Rust 是**版本号推进**：`Cargo.toml` 的 `version` 1.9.2 → 1.9.3，其余零改动；依赖栈（`gmssl`-free 的纯 Rust 实现与 `base64` / `hex` / `getrandom` / `subtle` / `zeroize`）保持 1.9.2 状态。所以升级不需要改代码，也不需要重跑互通矩阵——密文/签名与 1.9.2 逐字节相同。用例数保持 61 项，1.9.3 已重跑（56 + 3 + 2，0 failed）。
 
 ## 1.9.2 变更（空 IV 切片 = 随机 IV）
 
@@ -58,7 +64,7 @@ crossmool 是一个 SM2 / SM3 / SM4 工具箱，命名取自 cross **sm** **tool
 
 ```toml
 [dependencies]
-crossmool = { version = "1.9.2", path = "../crossmool" }          # 同仓库内使用
+crossmool = { version = "1.9.3", path = "../crossmool" }          # 同仓库内使用
 ```
 
 （`git = ...` 形式的引用要等正式发布并打 tag 后才可用，现在请用 path 或 `.crate`。）
@@ -67,7 +73,7 @@ crossmool = { version = "1.9.2", path = "../crossmool" }          # 同仓库内
 
 ```bash
 cd rust/crossmool && cargo package --allow-dirty
-# target/package/crossmool-1.9.2.crate
+# target/package/crossmool-1.9.3.crate
 ```
 
 环境要求：Rust 1.95.0 或以上。
