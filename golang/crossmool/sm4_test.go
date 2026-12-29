@@ -2,7 +2,9 @@ package crossmool
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"testing"
 )
 
@@ -275,5 +277,330 @@ func TestSM4_Gcm_AADRoundTrip(t *testing.T) {
 	}
 	if noAAD != legacy {
 		t.Fatalf("wire format drift with nil AAD:\n  AAD variant: %s\n  legacy:      %s", noAAD, legacy)
+	}
+}
+
+// 1.5.1: string-shaped SM4 API. Before this the only way to use SM4 from Go was
+// to decode a HEX key and to handle hex ciphertext yourself - a decision every
+// other crossmool language had already removed.
+func TestSM4_GcmStringAPI(t *testing.T) {
+	keyHex, err := GenerateKeyHex()
+	if err != nil {
+		t.Fatalf("GenerateKeyHex failed: %v", err)
+	}
+	if len(keyHex) != 32 || !IsHexString(keyHex) {
+		t.Fatalf("GenerateKeyHex must return 32 hex chars, got %q", keyHex)
+	}
+
+	plain := "Hello, 這是国密SM4測試數據"
+	ct, err := EncryptGcmString(keyHex, plain)
+	if err != nil {
+		t.Fatalf("EncryptGcmString failed: %v", err)
+	}
+	if !IsHexString(ct) {
+		t.Fatalf("EncryptGcmString must return hex, got %s", ct)
+	}
+
+	back, err := DecryptGcmString(keyHex, ct)
+	if err != nil {
+		t.Fatalf("DecryptGcmString failed: %v", err)
+	}
+	if back != plain {
+		t.Fatalf("round trip mismatch: got %q", back)
+	}
+
+	// The byte-oriented API must consume the very same wire format.
+	key, err := DecodeHexString(keyHex)
+	if err != nil {
+		t.Fatalf("DecodeHexString failed: %v", err)
+	}
+	raw, err := DecryptGcmHex(key, ct)
+	if err != nil {
+		t.Fatalf("DecryptGcmHex on string-API ciphertext failed: %v", err)
+	}
+	if string(raw) != plain {
+		t.Fatalf("wire format mismatch between string and byte APIs")
+	}
+
+	// A wrong-length or non-hex key must be rejected, never silently truncated.
+	if _, err := EncryptGcmString("00112233", "x"); err == nil {
+		t.Fatalf("short key must be rejected")
+	}
+	if _, err := EncryptGcmString("zz", "x"); err == nil {
+		t.Fatalf("non-hex key must be rejected")
+	}
+
+	// Tampered ciphertext must fail authentication.
+	tampered := ct[:len(ct)-2] + "00"
+	if _, err := DecryptGcmString(keyHex, tampered); err == nil {
+		t.Fatalf("tampered ciphertext must be rejected")
+	}
+}
+
+// ========================
+// SM4-CBC / SM4-ECB（已弃用的兼容模式）
+// ========================
+//
+// 向量全部来自 testcase/sm4-modes/vectors.json（由 C 参考实现生成），
+// 必须逐字节复现，线格式为 CBC = Hex(IV‖C)、ECB = Hex(C)。
+
+const (
+	sm4ModeVectorKeyHex = "0123456789abcdeffedcba9876543210"
+	sm4ModeVectorIVHex  = "000102030405060708090a0b0c0d0e0f"
+)
+
+// TestSM4_CbcEcb_StandardVector 先断言不依赖任何实现产物的 GB/T 32907 单块向量
+// （16 字节明文 + PKCS#7 整块填充后，首个密文块必须等于 681edf…4246）。
+func TestSM4_CbcEcb_StandardVector(t *testing.T) {
+	keyHex := sm4ModeVectorKeyHex
+	plainHex := "0123456789abcdeffedcba9876543210"
+	const gbCipherBlock = "681edf34d206965e86b3e94f536e4246"
+
+	plain, err := DecodeHexString(plainHex)
+	if err != nil {
+		t.Fatalf("DecodeHexString(plain) failed: %v", err)
+	}
+
+	ct, err := EncryptEcbString(keyHex, string(plain))
+	if err != nil {
+		t.Fatalf("EncryptEcbString failed: %v", err)
+	}
+	if len(ct) != 2*(2*sm4BlockSize) {
+		t.Fatalf("16-byte plaintext must pad to 32 bytes, got %d hex chars", len(ct))
+	}
+	if ct[:32] != gbCipherBlock {
+		t.Fatalf("first ECB block mismatch:\n  got  %s\n  want %s", ct[:32], gbCipherBlock)
+	}
+}
+
+// TestSM4_CbcEcb_FrozenVectors 逐字复现 vectors.json 的 4 个向量并做解密回环。
+func TestSM4_CbcEcb_FrozenVectors(t *testing.T) {
+	cases := []struct {
+		id        string
+		mode      string
+		keyHex    string
+		ivHex     string
+		plainHex  string
+		cipherHex string
+	}{
+		{
+			id:        "ecb_16b",
+			mode:      "ecb",
+			keyHex:    sm4ModeVectorKeyHex,
+			plainHex:  "0123456789abcdeffedcba9876543210",
+			cipherHex: "681edf34d206965e86b3e94f536e4246002a8a4efa863ccad024ac0300bb40d2",
+		},
+		{
+			id:        "cbc_16b",
+			mode:      "cbc",
+			keyHex:    sm4ModeVectorKeyHex,
+			ivHex:     sm4ModeVectorIVHex,
+			plainHex:  "0123456789abcdeffedcba9876543210",
+			cipherHex: "000102030405060708090a0b0c0d0e0fa9a268883a336315bac0c9c9ff350ab1e004a8baddb756f693cbc3f96c4baeae",
+		},
+		{
+			id:        "cbc_utf8",
+			mode:      "cbc",
+			keyHex:    sm4ModeVectorKeyHex,
+			ivHex:     sm4ModeVectorIVHex,
+			plainHex:  "68656c6c6f20e59bbde5af8620434243",
+			cipherHex: "000102030405060708090a0b0c0d0e0f76ecdde6f43afff08cc19ea34c72aa1d97af151bba0fbf619d2b7f09a20b6299",
+		},
+		{
+			id:        "ecb_empty",
+			mode:      "ecb",
+			keyHex:    sm4ModeVectorKeyHex,
+			plainHex:  "",
+			cipherHex: "002a8a4efa863ccad024ac0300bb40d2",
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.id, func(t *testing.T) {
+			plain, err := DecodeHexString(tc.plainHex)
+			if err != nil {
+				t.Fatalf("DecodeHexString(plain) failed: %v", err)
+			}
+
+			var got string
+			if tc.mode == "cbc" {
+				got, err = EncryptCbcStringWithIV(tc.keyHex, string(plain), tc.ivHex)
+			} else {
+				got, err = EncryptEcbString(tc.keyHex, string(plain))
+			}
+			if err != nil {
+				t.Fatalf("encrypt failed: %v", err)
+			}
+			if got != tc.cipherHex {
+				t.Fatalf("cipherHex mismatch for %s:\n  got  %s\n  want %s", tc.id, got, tc.cipherHex)
+			}
+
+			// 解密回环：字符串 API 与字节 API 必须读同一份线格式
+			var back string
+			if tc.mode == "cbc" {
+				back, err = DecryptCbcString(tc.keyHex, tc.cipherHex)
+			} else {
+				back, err = DecryptEcbString(tc.keyHex, tc.cipherHex)
+			}
+			if err != nil {
+				t.Fatalf("decrypt failed: %v", err)
+			}
+			if back != string(plain) {
+				t.Fatalf("round trip mismatch for %s: got %x want %x", tc.id, back, plain)
+			}
+
+			key, err := DecodeHexString(tc.keyHex)
+			if err != nil {
+				t.Fatalf("DecodeHexString(key) failed: %v", err)
+			}
+			var raw []byte
+			if tc.mode == "cbc" {
+				raw, err = DecryptCbc(key, tc.cipherHex)
+			} else {
+				raw, err = DecryptEcb(key, tc.cipherHex)
+			}
+			if err != nil {
+				t.Fatalf("byte-API decrypt failed: %v", err)
+			}
+			if !bytes.Equal(raw, plain) {
+				t.Fatalf("byte-API round trip mismatch for %s", tc.id)
+			}
+		})
+	}
+}
+
+// TestSM4_CbcEcb_NegativeCases 覆盖 vectors.json 的 4 个负例：
+// 填充非法、CBC 密文过短、key 非 hex、key 长度不足；都必须返回错误且不返回明文。
+func TestSM4_CbcEcb_NegativeCases(t *testing.T) {
+	// ecb_bad_padding：末字节被改成 0x??，整块填充校验必须失败
+	if _, err := DecryptEcbString(sm4ModeVectorKeyHex,
+		"681edf34d206965e86b3e94f536e4246002a8a4efa863ccad024ac0300bb40d3"); err == nil {
+		t.Fatal("ECB decrypt with bad padding must fail")
+	} else if !errors.Is(err, ErrSM4Padding) {
+		t.Fatalf("bad padding should wrap ErrSM4Padding, got %v", err)
+	}
+
+	// cbc_short：不足 IV + 一个块
+	if _, err := DecryptCbcString(sm4ModeVectorKeyHex, "00112233"); err == nil {
+		t.Fatal("CBC decrypt of a short ciphertext must fail")
+	}
+
+	// key_bad_hex：非 hex key
+	if _, err := EncryptEcbString("zz", "0123456789abcdeffedcba9876543210"); err == nil {
+		t.Fatal("non-hex key must be rejected")
+	}
+	if _, err := DecryptEcbString("zz", "002a8a4efa863ccad024ac0300bb40d2"); err == nil {
+		t.Fatal("non-hex key must be rejected on decrypt")
+	}
+
+	// key_short：长度不足，绝不能被静默填充或截断
+	if _, err := EncryptEcbString("00112233", "0123456789abcdeffedcba9876543210"); err == nil {
+		t.Fatal("short key must be rejected")
+	}
+
+	// 额外边界：ECB 密文长度非法、CBC IV 长度非法
+	if _, err := DecryptEcbString(sm4ModeVectorKeyHex, ""); err == nil {
+		t.Fatal("empty ECB ciphertext must fail")
+	}
+	if _, err := DecryptEcbString(sm4ModeVectorKeyHex, "002a8a4efa863ccad024ac0300bb40"); err == nil {
+		t.Fatal("ECB ciphertext that is not block aligned must fail")
+	}
+	if _, err := EncryptCbcStringWithIV(sm4ModeVectorKeyHex, "x", "00010203"); err == nil {
+		t.Fatal("short IV must be rejected")
+	}
+}
+
+// TestSM4_Cbc_RandomIV 验证默认随机 IV：两次加密结果不同，但都能解密回原明文，
+// 且输出前缀（IV）确实不同。
+func TestSM4_Cbc_RandomIV(t *testing.T) {
+	plain := "hello 国密 CBC random iv"
+
+	first, err := EncryptCbcString(sm4ModeVectorKeyHex, plain)
+	if err != nil {
+		t.Fatalf("EncryptCbcString failed: %v", err)
+	}
+	second, err := EncryptCbcString(sm4ModeVectorKeyHex, plain)
+	if err != nil {
+		t.Fatalf("EncryptCbcString failed: %v", err)
+	}
+	if first == second {
+		t.Fatal("two random-IV encryptions must differ")
+	}
+	if first[:32] == second[:32] {
+		t.Fatalf("random IVs must differ, both were %s", first[:32])
+	}
+
+	for _, ct := range []string{first, second} {
+		back, err := DecryptCbcString(sm4ModeVectorKeyHex, ct)
+		if err != nil {
+			t.Fatalf("DecryptCbcString failed: %v", err)
+		}
+		if back != plain {
+			t.Fatalf("round trip mismatch: got %q want %q", back, plain)
+		}
+	}
+
+	// GenerateCbcIv 必须给出 16 字节随机值
+	iv, err := GenerateCbcIv()
+	if err != nil {
+		t.Fatalf("GenerateCbcIv failed: %v", err)
+	}
+	if len(iv) != sm4BlockSize {
+		t.Fatalf("GenerateCbcIv must return %d bytes, got %d", sm4BlockSize, len(iv))
+	}
+}
+
+// TestSM4_CbcEcb_PaddingBoundaries 用 0..99 字节的随机明文验证 PKCS#7 对齐：
+// 覆盖长度已是 16 倍数（须追加整块）与空明文（须产生一个填充块）两类易错点。
+func TestSM4_CbcEcb_PaddingBoundaries(t *testing.T) {
+	rng := rand.Reader
+	key, err := DecodeHexString(sm4ModeVectorKeyHex)
+	if err != nil {
+		t.Fatalf("DecodeHexString(key) failed: %v", err)
+	}
+	iv, err := DecodeHexString(sm4ModeVectorIVHex)
+	if err != nil {
+		t.Fatalf("DecodeHexString(iv) failed: %v", err)
+	}
+
+	for n := 0; n < 100; n++ {
+		plain := make([]byte, n)
+		if _, err := rng.Read(plain); err != nil {
+			t.Fatalf("rng.Read failed: %v", err)
+		}
+
+		// 密文长度：CBC = 16(IV) + 16*k，ECB = 16*k，k 由 PKCS#7 决定
+		wantBlocks := ((n / sm4BlockSize) + 1) * sm4BlockSize
+
+		ct, err := EncryptEcb(key, plain)
+		if err != nil {
+			t.Fatalf("EncryptEcb(len=%d) failed: %v", n, err)
+		}
+		if len(ct) != 2*wantBlocks {
+			t.Fatalf("ECB len=%d: cipher hex len %d, want %d", n, len(ct), 2*wantBlocks)
+		}
+		back, err := DecryptEcb(key, ct)
+		if err != nil {
+			t.Fatalf("DecryptEcb(len=%d) failed: %v", n, err)
+		}
+		if !bytes.Equal(back, plain) {
+			t.Fatalf("ECB len=%d round trip mismatch", n)
+		}
+
+		ct, err = EncryptCbc(key, plain, iv)
+		if err != nil {
+			t.Fatalf("EncryptCbc(len=%d) failed: %v", n, err)
+		}
+		if len(ct) != 2*(sm4BlockSize+wantBlocks) {
+			t.Fatalf("CBC len=%d: cipher hex len %d, want %d", n, len(ct), 2*(sm4BlockSize+wantBlocks))
+		}
+		back, err = DecryptCbc(key, ct)
+		if err != nil {
+			t.Fatalf("DecryptCbc(len=%d) failed: %v", n, err)
+		}
+		if !bytes.Equal(back, plain) {
+			t.Fatalf("CBC len=%d round trip mismatch", n)
+		}
 	}
 }

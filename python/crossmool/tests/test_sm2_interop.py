@@ -23,22 +23,22 @@ def test_encrypt_decrypt_roundtrip():
     priv_raw, pub_raw = SM2Util.generate_keypair_raw()
     plaintext = "hello crossmool 简体中文 繁體中文 English"
 
-    cipher_hex = SM2Util.encrypt(plaintext, pub_raw, to_base64=False)
-    assert SM2Util.decrypt(cipher_hex, priv_raw) == plaintext
+    cipher_hex = SM2Util.encrypt(pub_raw, plaintext, to_base64=False)
+    assert SM2Util.decrypt(priv_raw, cipher_hex) == plaintext
 
-    cipher_b64 = SM2Util.encrypt(plaintext, pub_raw, to_base64=True)
-    assert SM2Util.decrypt(cipher_b64, priv_raw) == plaintext
+    cipher_b64 = SM2Util.encrypt(pub_raw, plaintext, to_base64=True)
+    assert SM2Util.decrypt(priv_raw, cipher_b64) == plaintext
 
 
 def test_sign_verify_roundtrip():
     priv_raw, pub_raw = SM2Util.generate_keypair_raw()
     content = "sign me 123"
 
-    sig_hex = SM2Util.sign(content, priv_raw, to_base64=False)
-    assert SM2Util.verify_str(content, pub_raw, sig_hex)
+    sig_hex = SM2Util.sign(priv_raw, content, to_base64=False)
+    assert SM2Util.verify_str(pub_raw, content, sig_hex)
 
-    sig_b64 = SM2Util.sign(content, priv_raw, to_base64=True)
-    assert SM2Util.verify_str(content, pub_raw, sig_b64)
+    sig_b64 = SM2Util.sign(priv_raw, content, to_base64=True)
+    assert SM2Util.verify_str(pub_raw, content, sig_b64)
 
 
 def test_encrypt_sign_verify_decrypt():
@@ -46,9 +46,9 @@ def test_encrypt_sign_verify_decrypt():
     kp2 = SM2Util.generate_keypair_hex()
     content = "combined flow 简体中文"
 
-    pair = SM2Util.encrypt_sign(content, kp1['publicKey'], kp2['privateKey'])
+    pair = SM2Util.encrypt_sign(kp1['publicKey'], kp2['privateKey'], content)
     recovered = SM2Util.verify_decrypt(
-        pair['ciphertext'], pair['signature'], kp2['publicKey'], kp1['privateKey']
+        kp2['publicKey'], kp1['privateKey'], pair['ciphertext'], pair['signature']
     )
     assert recovered == content
 
@@ -67,6 +67,6 @@ def test_der_signature_roundtrip():
     priv_raw, pub_raw = SM2Util.generate_keypair_raw()
     content = b"raw bytes signature"
 
-    der_sig = SM2Util.sign_to_der(content, priv_raw)
+    der_sig = SM2Util.sign_to_der(priv_raw, content)
     assert der_sig[0] == 0x30  # DER SEQUENCE
-    assert SM2Util.verify(content, pub_raw, der_sig)
+    assert SM2Util.verify(pub_raw, content, der_sig)

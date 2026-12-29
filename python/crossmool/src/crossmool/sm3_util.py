@@ -44,7 +44,7 @@ class SM3Util:
         return bytes_to_hex(digest_bytes)
 
     @staticmethod
-    def hmac(data: bytes, key: bytes) -> bytes:
+    def hmac(key: bytes, data: bytes) -> bytes:
         block_size = 64
         if len(key) > block_size:
             key = SM3Util.digest(key)
@@ -58,11 +58,17 @@ class SM3Util:
         return bytes.fromhex(outer)
 
     @staticmethod
-    def hmac_from_str(data_str: str, key_str: str) -> bytes:
-        if not key_str or not key_str.strip():
+    def hmac_from_str(key_str: str, data_str: str) -> bytes:
+        """HMAC-SM3，字符串重载。
+
+        跨语言契约（1.7.0 起，8 种语言一致）：
+        - data_str 一律按 UTF-8 原样取字节，不做 Hex/Base64 探测，
+          空字符串合法（RFC 2104 允许空消息）；
+        - key_str 先按 Hex 解码，不是合法 Hex 时按标准 Base64 解码，
+          两者都不是则抛 ValueError，绝不退化为 UTF-8。
+        """
+        if not key_str:
             raise ValueError("key_str cannot be empty")
-        if not data_str or not data_str.strip():
-            raise ValueError("data_str cannot be empty")
 
         if is_hex_string(key_str):
             key_bytes = hex_to_bytes(key_str)
@@ -71,33 +77,27 @@ class SM3Util:
         else:
             raise ValueError("key_str must be Hex string or Base64 string")
 
-        if is_hex_string(data_str):
-            data_bytes = hex_to_bytes(data_str)
-        elif is_base64_string(data_str):
-            data_bytes = base64_to_bytes(data_str)
-        else:
-            data_bytes = data_str.encode('utf-8')
-
-        return SM3Util.hmac(data_bytes, key_bytes)
+        data_bytes = data_str.encode('utf-8') if isinstance(data_str, str) else data_str
+        return SM3Util.hmac(key_bytes, data_bytes)
 
     @staticmethod
-    def hmac_to_hex(data: bytes, key: bytes) -> str:
-        return bytes_to_hex(SM3Util.hmac(data, key))
+    def hmac_to_hex(key: bytes, data: bytes) -> str:
+        return bytes_to_hex(SM3Util.hmac(key, data))
 
     @staticmethod
-    def hmac_to_base64(data: bytes, key: bytes) -> str:
-        return bytes_to_base64(SM3Util.hmac(data, key))
+    def hmac_to_base64(key: bytes, data: bytes) -> str:
+        return bytes_to_base64(SM3Util.hmac(key, data))
 
     @staticmethod
-    def hmac_to_str(data: bytes, key: bytes, to_base64: bool = False) -> str:
-        hmac_bytes = SM3Util.hmac(data, key)
+    def hmac_to_str(key: bytes, data: bytes, to_base64: bool = False) -> str:
+        hmac_bytes = SM3Util.hmac(key, data)
         if to_base64:
             return bytes_to_base64(hmac_bytes)
         return bytes_to_hex(hmac_bytes)
 
     @staticmethod
-    def hmac_str(data_str: str, key_str: str, to_base64: bool = False) -> str:
-        hmac_bytes = SM3Util.hmac_from_str(data_str, key_str)
+    def hmac_str(key_str: str, data_str: str, to_base64: bool = False) -> str:
+        hmac_bytes = SM3Util.hmac_from_str(key_str, data_str)
         if to_base64:
             return bytes_to_base64(hmac_bytes)
         return bytes_to_hex(hmac_bytes)
@@ -116,7 +116,7 @@ class SM3Util:
         return bytes_to_hex(key_bytes)
 
     @staticmethod
-    def hmac_verify(data_str: str, key_str: str, received_hmac: str) -> bool:
+    def hmac_verify(key_str: str, data_str: str, received_hmac: str) -> bool:
         """Verify an HMAC-SM3 value in constant time.
 
         ``received_hmac`` may be carried as Hex or Base64; both are decoded to
@@ -125,7 +125,7 @@ class SM3Util:
         """
         if not isinstance(received_hmac, str):
             return False
-        expected = SM3Util.hmac_from_str(data_str, key_str)
+        expected = SM3Util.hmac_from_str(key_str, data_str)
         received = received_hmac.strip()
         if is_hex_string(received):
             received_bytes = hex_to_bytes(received)

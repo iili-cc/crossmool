@@ -3,3 +3,33 @@
 include("${CMAKE_CURRENT_LIST_DIR}/crossmool-cpp-targets.cmake")
 
 check_required_components(crossmool-cpp)
+
+# Runtime deployment helper.
+#
+# crossmool-cpp links GmSSL privately, so a consumer never needs GmSSL headers or
+# import libraries - but at RUN time the process still loads gmssl.dll. Both DLLs
+# ship side by side in <prefix>/bin; a Windows process that finds only one of
+# them dies at startup with 0xC0000135 and prints nothing. Call
+#
+#   crossmoolcpp_copy_runtime(myapp)
+#
+# after target_link_libraries() instead of hand-writing the copy commands.
+set(crossmoolcpp_RUNTIME_DIR "${PACKAGE_PREFIX_DIR}/bin")
+function(crossmoolcpp_copy_runtime target)
+    if(NOT WIN32)
+        return()
+    endif()
+    if(NOT TARGET ${target})
+        message(WARNING "crossmoolcpp_copy_runtime: '${target}' is not a target")
+        return()
+    endif()
+    foreach(_cmm_dll IN ITEMS crossmool.dll gmssl.dll)
+        if(EXISTS "${crossmoolcpp_RUNTIME_DIR}/${_cmm_dll}")
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${crossmoolcpp_RUNTIME_DIR}/${_cmm_dll}"
+                        "$<TARGET_FILE_DIR:${target}>"
+                COMMENT "crossmool-cpp: deploy ${_cmm_dll}")
+        endif()
+    endforeach()
+endfunction()

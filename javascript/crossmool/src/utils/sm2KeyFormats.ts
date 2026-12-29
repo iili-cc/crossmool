@@ -150,8 +150,29 @@ function toBytes(input: KeyInput): Uint8Array {
   return decodeHexOrBase64ToBytes(input);
 }
 
-function looksLikeDer(bytes: Uint8Array): boolean {
-  return bytes.length > 2 && bytes[0] === 0x30;
+// ────────────────── input shape classification ──────────────────
+//
+// The shape of a key is decided by its length and, for DER, by a complete and
+// self-consistent structural parse — never by the first byte. A bare 64-byte
+// X||Y public key (or a 32-byte private scalar) starts with 0x30 — the DER
+// SEQUENCE tag — roughly once in every 256 keys, and guessing "DER" from that
+// single byte made about 0.4% of perfectly valid keys fail at random.
+
+/** Raw SM2 public key as bare X||Y (no SEC1 tag), 64 bytes. */
+const RAW_PUBLIC_KEY_BYTES = 64;
+/** SEC1 uncompressed point marker. */
+const UNCOMPRESSED_POINT_TAG = 0x04;
+/** Uncompressed point 04||X||Y, 65 bytes. */
+const UNCOMPRESSED_POINT_BYTES = 65;
+/** Raw private scalar, 32 bytes. */
+const RAW_PRIVATE_SCALAR_BYTES = 32;
+
+function isRawPublicKeyBytes(bytes: Uint8Array): boolean {
+  return bytes.length === RAW_PUBLIC_KEY_BYTES;
+}
+
+function isUncompressedPointBytes(bytes: Uint8Array): boolean {
+  return bytes.length === UNCOMPRESSED_POINT_BYTES && bytes[0] === UNCOMPRESSED_POINT_TAG;
 }
 
 function ensureUncompressedPublicKeyHex(pubHex: string): string {
@@ -224,46 +245,106 @@ function readPkcs8CurveOid(alg: DerReader): void {
 
 export function sm2PublicKeyToRawHex(publicKey: KeyInput): string {
   const bytes = toBytes(publicKey);
-  if (!looksLikeDer(bytes)) {
-    return ensureUncompressedPublicKeyHex(typeof publicKey === 'string' ? publicKey : bytesToHex(bytes));
+
+  // Raw forms are classified by length alone: bare X||Y (64 bytes) or
+  // 04||X||Y (65 bytes). A bare key whose X starts with 0x30 is still a raw key.
+  if (isRawPublicKeyBytes(bytes) || isUncompressedPointBytes(bytes)) {
+    return ensureUncompressedPublicKeyHex(bytesToHex(bytes));
   }
 
-  // SubjectPublicKeyInfo
-  const spki = new DerReader(bytes).readSequence();
+  // Nothing else may be guessed: the input has to be a complete, self-consistent
+  // X.509 SubjectPublicKeyInfo, i.e. the outer SEQUENCE covers exactly the given
+  // bytes, the AlgorithmIdentifier is fully consumed and the BIT STRING carries
+  // the whole point.
+  const top = new DerReader(bytes);
+  const spki = top.readSequence();
+  if (!top.eof()) {
+    throw new Error('Invalid SM2 public key DER: trailing bytes after SubjectPublicKeyInfo');
+  }
   const alg = spki.readSequence();
   readSpkiCurveOid(alg);
+  if (!alg.eof()) {
+    throw new Error('Invalid SM2 public key DER: trailing bytes in AlgorithmIdentifier');
+  }
   const { unusedBits, data } = spki.readBitString();
   if (unusedBits !== 0) throw new Error('Unsupported BIT STRING with unused bits');
+  if (!spki.eof()) {
+    throw new Error('Invalid SM2 public key DER: trailing bytes after subjectPublicKey');
+  }
   const raw = bytesToHex(data);
   return ensureUncompressedPublicKeyHex(raw);
 }
 
-export function sm2PrivateKeyToRawHex(privateKey: KeyInput): string {
+// SM2 群阶 n（大端）。合法私钥标量 1 <= d <= n-2（GB/T 32918.1）。
+// 上限不是形式主义：签名要用 (1+d)^-1 mod n，d = n-1 时 1+d ≡ 0 (mod n) 无逆元，
+// 密钥根本签不了名，必须在入口就拒掉，而不是等底层库内部抛错。
+export const SM2_ORDER_N_HEX = 'fffffffeffffffffffffffffffffffff7203df6b21c6052b53bbf40939d54123';
+const SM2_ORDER_N_MINUS_1_HEX = 'fffffffeffffffffffffffffffffffff7203df6b21c6052b53bbf40939d54122';
+
+// 与 Python / Rust / C# / Java / Go / C 的文案保持一致，调用方可以用同一串字符串比对。
+const PRIVATE_SCALAR_RANGE_ERROR = 'Invalid SM2 private key: scalar out of range [1, n-2]';
+
+function assertPrivateScalarInRange(rawHex: string): string {
+  const hex = rawHex.toLowerCase();
+  if (hex.length !== 64 || !/^[0-9a-f]+$/.test(hex)) {
+    throw new Error('SM2 private scalar must be 32 bytes of hex');
+  }
+  // d = 0 与 d >= n-1 同样越界；用定长小写 hex 的字典序比较等价于数值比较。
+  if (hex === '0'.repeat(64) || hex >= SM2_ORDER_N_MINUS_1_HEX) {
+    throw new Error(PRIVATE_SCALAR_RANGE_ERROR);
+  }
+  return hex;
+}
+
+function sm2PrivateKeyToRawHexUnchecked(privateKey: KeyInput): string {
   const bytes = toBytes(privateKey);
-  if (!looksLikeDer(bytes)) {
-    const hex = typeof privateKey === 'string' ? privateKey.trim().toLowerCase() : bytesToHex(bytes);
-    // raw private key: 32-byte hex
-    if (isHexString(hex)) {
-      if (hex.length === 64) return hex;
-      if (hex.length < 64) return bytesToHex(leftPadHexToBytes(hex, 32));
-      // If someone passed ECPrivateKey DER hex as string, it starts with 30
-      if (hex.startsWith('30')) return sm2PrivateKeyToRawHex(hexToBytes(hex));
+
+  // 短 hex 标量先左补零到 32 字节（这是唯一一种长度不足的合法输入）。
+  if (typeof privateKey === 'string') {
+    const hex = privateKey.trim().toLowerCase();
+    if (isHexString(hex) && hex.length > 0 && hex.length < 64) {
+      return bytesToHex(leftPadHexToBytes(hex, 32));
     }
-    throw new Error('Unsupported SM2 private key format');
   }
 
-  // PrivateKeyInfo (PKCS8)
-  const pki = new DerReader(bytes).readSequence();
+  // 裸标量恰好 32 字节；任何被接受的 DER 编码都更长。首字节是不是 0x30 不参与判断。
+  if (bytes.length === RAW_PRIVATE_SCALAR_BYTES) {
+    return bytesToHex(bytes);
+  }
+
+  // PrivateKeyInfo (PKCS#8) — 结构必须自洽，外层 SEQUENCE 必须恰好覆盖全部输入。
+  const top = new DerReader(bytes);
+  const pki = top.readSequence();
+  if (!top.eof()) {
+    throw new Error('Invalid SM2 private key DER: trailing bytes after PrivateKeyInfo');
+  }
   pki.readIntegerBytes(); // version
   const alg = pki.readSequence();
   readPkcs8CurveOid(alg);
+  if (!alg.eof()) {
+    throw new Error('Invalid SM2 private key DER: trailing bytes in AlgorithmIdentifier');
+  }
 
   const privateKeyOctets = pki.readOctetString();
+  if (!pki.eof()) {
+    throw new Error('Invalid SM2 private key DER: trailing bytes after privateKey');
+  }
 
   // ECPrivateKey (SEC1)
-  const ec = new DerReader(privateKeyOctets).readSequence();
+  const ecTop = new DerReader(privateKeyOctets);
+  const ec = ecTop.readSequence();
+  if (!ecTop.eof()) {
+    throw new Error('Invalid SM2 private key DER: trailing bytes after ECPrivateKey');
+  }
   ec.readIntegerBytes(); // version
   const dOctets = ec.readOctetString();
   const dHex = bytesToHex(dOctets);
   return bytesToHex(leftPadHexToBytes(dHex, 32));
+}
+
+/**
+ * 私钥归一化为 32 字节裸标量 hex，并校验 1 <= d <= n-2。
+ */
+export function sm2PrivateKeyToRawHex(privateKey: KeyInput): string {
+  return assertPrivateScalarInRange(sm2PrivateKeyToRawHexUnchecked(privateKey));
 }

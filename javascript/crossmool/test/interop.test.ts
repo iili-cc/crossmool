@@ -82,12 +82,12 @@ describe('SM3 Digest', () => {
 describe('SM3 HMAC', () => {
   test('hmacToHex length 64', () => {
     const key = SM3Util.generateHmacKeyHex();
-    expect(SM3Util.hmacToHex('data', key).length).toBe(64);
+    expect(SM3Util.hmacToHex(key, 'data').length).toBe(64);
   });
 
   test('hmacToBase64', () => {
     const key = SM3Util.generateHmacKeyHex();
-    const b64 = SM3Util.hmacToBase64('data', key);
+    const b64 = SM3Util.hmacToBase64(key, 'data');
     expect(b64.length).toBeGreaterThan(0);
   });
 
@@ -107,26 +107,26 @@ describe('SM3 HMAC', () => {
   test('hmacVerify', () => {
     const key = SM3Util.generateHmacKeyHex();
     const data = 'test-data';
-    const mac = SM3Util.hmacToHex(data, key);
-    expect(SM3Util.hmacVerify(data, key, mac)).toBe(true);
-    expect(SM3Util.hmacVerify('wrong', key, mac)).toBe(false);
+    const mac = SM3Util.hmacToHex(key, data);
+    expect(SM3Util.hmacVerify(key, data, mac)).toBe(true);
+    expect(SM3Util.hmacVerify(key, 'wrong', mac)).toBe(false);
   });
 
   test('hmacBytes', () => {
     const key = SM3Util.generateHmacKeyBytes();
     const data = utf8ToBytes('data');
-    const mac = SM3Util.hmacToHex(data, key);
+    const mac = SM3Util.hmacToHex(key, data);
     expect(mac.length).toBe(64);
   });
 
   test('interop fixed vector (Java authoritative)', () => {
     const MSG = 'Hello, 这是跨语言国密互通性测试数据';
     const HMAC_KEY_HEX = '0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20';
-    const hmacHex = SM3Util.hmac(MSG, HMAC_KEY_HEX);
+    const hmacHex = SM3Util.hmac(HMAC_KEY_HEX, MSG);
     expect(hmacHex).toBe('3e0c629ac18e2ad27415a549707565b0063872d65384e88ee2d1f88735b280f6');
-    const hmacB64 = SM3Util.hmac(MSG, HMAC_KEY_HEX, true);
+    const hmacB64 = SM3Util.hmac(HMAC_KEY_HEX, MSG, true);
     expect(hmacB64).toBe('PgximsGOKtJ0FaVJcHVlsAY4ctZThOiO4tH4hzWygPY=');
-    expect(SM3Util.hmacVerify(MSG, HMAC_KEY_HEX, hmacHex)).toBe(true);
+    expect(SM3Util.hmacVerify(HMAC_KEY_HEX, MSG, hmacHex)).toBe(true);
   });
 });
 
@@ -155,7 +155,7 @@ describe('SM4 GCM', () => {
   test('encryptGcm / decryptGcm base64 roundtrip', () => {
     const key = SM4Util.generateKeyBytes();
     const plain = utf8ToBytes('Hello Base64');
-    const ct = SM4Util.encryptGcm(key, plain, undefined, true);
+    const ct = SM4Util.encryptGcm(key, plain, undefined, undefined, true);
     const pt = SM4Util.decryptGcm(key, ct);
     expect(bytesToUtf8(pt)).toBe('Hello Base64');
   });
@@ -230,56 +230,82 @@ describe('SM2', () => {
   });
 
   test('encryptToHex / decrypt', () => {
-    const ct = SM2Util.encryptToHex('Hello SM2', cipherPubKeyB64);
-    expect(SM2Util.decrypt(ct, cipherPrivKeyB64)).toBe('Hello SM2');
+    const ct = SM2Util.encryptToHex(cipherPubKeyB64, 'Hello SM2');
+    expect(SM2Util.decrypt(cipherPrivKeyB64, ct)).toBe('Hello SM2');
   });
 
   test('encryptToBase64 / decrypt', () => {
-    const ct = SM2Util.encryptToBase64('Hello B64', cipherPubKeyB64);
-    expect(SM2Util.decrypt(ct, cipherPrivKeyB64)).toBe('Hello B64');
+    const ct = SM2Util.encryptToBase64(cipherPubKeyB64, 'Hello B64');
+    expect(SM2Util.decrypt(cipherPrivKeyB64, ct)).toBe('Hello B64');
   });
 
   test('encrypt / decrypt with flags', () => {
-    const ctHex = SM2Util.encrypt('Hello', cipherPubKeyB64, false);
-    expect(SM2Util.decrypt(ctHex, cipherPrivKeyB64)).toBe('Hello');
-    const ctB64 = SM2Util.encrypt('Hello', cipherPubKeyB64, true);
-    expect(SM2Util.decrypt(ctB64, cipherPrivKeyB64)).toBe('Hello');
+    const ctHex = SM2Util.encrypt(cipherPubKeyB64, 'Hello', false);
+    expect(SM2Util.decrypt(cipherPrivKeyB64, ctHex)).toBe('Hello');
+    const ctB64 = SM2Util.encrypt(cipherPubKeyB64, 'Hello', true);
+    expect(SM2Util.decrypt(cipherPrivKeyB64, ctB64)).toBe('Hello');
   });
 
   test('signToHex / verify', () => {
-    const sig = SM2Util.signToHex('test msg', signPrivKeyB64);
-    expect(SM2Util.verify('test msg', signPubKeyB64, sig)).toBe(true);
-    expect(SM2Util.verify('wrong msg', signPubKeyB64, sig)).toBe(false);
+    const sig = SM2Util.signToHex(signPrivKeyB64, 'test msg');
+    expect(SM2Util.verify(signPubKeyB64, 'test msg', sig)).toBe(true);
+    expect(SM2Util.verify(signPubKeyB64, 'wrong msg', sig)).toBe(false);
   });
 
   test('signToBase64 / verify', () => {
-    const sig = SM2Util.signToBase64('test msg', signPrivKeyB64);
-    expect(SM2Util.verify('test msg', signPubKeyB64, sig)).toBe(true);
+    const sig = SM2Util.signToBase64(signPrivKeyB64, 'test msg');
+    expect(SM2Util.verify(signPubKeyB64, 'test msg', sig)).toBe(true);
   });
 
   test('sign / verify with flags', () => {
-    const sigHex = SM2Util.sign('msg', signPrivKeyB64, false);
-    expect(SM2Util.verify('msg', signPubKeyB64, sigHex)).toBe(true);
-    const sigB64 = SM2Util.sign('msg', signPrivKeyB64, true);
-    expect(SM2Util.verify('msg', signPubKeyB64, sigB64)).toBe(true);
+    const sigHex = SM2Util.sign(signPrivKeyB64, 'msg', false);
+    expect(SM2Util.verify(signPubKeyB64, 'msg', sigHex)).toBe(true);
+    const sigB64 = SM2Util.sign(signPrivKeyB64, 'msg', true);
+    expect(SM2Util.verify(signPubKeyB64, 'msg', sigB64)).toBe(true);
   });
 
   test('encryptSign / verifyDecrypt', () => {
-    const { ciphertext, signature } = SM2Util.encryptSign('combo', cipherPubKeyB64, signPrivKeyB64, false);
-    expect(SM2Util.verifyDecrypt(ciphertext, signature, signPubKeyB64, cipherPrivKeyB64)).toBe('combo');
+    const { ciphertext, signature } = SM2Util.encryptSign(cipherPubKeyB64, signPrivKeyB64, 'combo', false);
+    expect(SM2Util.verifyDecrypt(signPubKeyB64, cipherPrivKeyB64, ciphertext, signature)).toBe('combo');
   });
 
   test('byte APIs', () => {
     const plainBytes = utf8ToBytes('binary');
-    const ct = SM2Util.encryptToBytes(plainBytes, cipherPubKeyB64);
-    const pt = SM2Util.decryptToBytes(ct, cipherPrivKeyB64);
+    const ct = SM2Util.encryptToBytes(cipherPubKeyB64, plainBytes);
+    const pt = SM2Util.decryptToBytes(cipherPrivKeyB64, ct);
     expect(bytesToUtf8(pt)).toBe('binary');
 
     const ctB64 = bytesToBase64(ct);
-    const pt2 = SM2Util.decryptToBytesFromString(ctB64, cipherPrivKeyB64);
+    const pt2 = SM2Util.decryptToBytesFromString(cipherPrivKeyB64, ctB64);
     expect(bytesToUtf8(pt2)).toBe('binary');
 
-    const sig = SM2Util.signToBytes(plainBytes, signPrivKeyB64);
-    expect(SM2Util.verify(plainBytes, signPubKeyB64, bytesToHex(sig))).toBe(true);
+    const sig = SM2Util.signToBytes(signPrivKeyB64, plainBytes);
+    expect(SM2Util.verify(signPubKeyB64, plainBytes, bytesToHex(sig))).toBe(true);
+  });
+});
+
+// ===== 1.7.0 跨语言 HMAC-SM3 契约向量（8 种语言共用同一组期望值） =====
+describe('SM3 HMAC cross-language contract (1.7.0)', () => {
+  const KEY = '0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20';
+  const KAT: Array<[string, string]> = [
+    ['跨语言 HMAC-SM3 一致性向量 v1.7.0', 'fa87e619cf2727b371cd147ed31b3972757ed61e53a1a441a476d37a70ce289b'],
+    ['', '83dadf1641abcec1b8a7bf570af4d34a74f27ec4f7e7a5594c9e4c4cbeb1ca52'],
+    ['deadbeef', '1b0eee3df49552f262f0391d95735ce07bb34c74f284a37440f483fc5f72ff30'],
+  ];
+
+  test('shared known-answer vectors', () => {
+    for (const [data, expected] of KAT) {
+      expect(SM3Util.hmac(KEY, data)).toBe(expected);
+    }
+  });
+
+  test('data is taken as UTF-8 verbatim, empty data allowed', () => {
+    const hexLookalikeBytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef]);
+    expect(SM3Util.hmac(KEY, 'deadbeef')).not.toBe(SM3Util.hmacToHex(KEY, hexLookalikeBytes));
+    expect(SM3Util.hmac(KEY, '').length).toBe(64);
+  });
+
+  test('key never falls back to UTF-8', () => {
+    expect(() => SM3Util.hmac('not-a-key', 'data')).toThrow();
   });
 });

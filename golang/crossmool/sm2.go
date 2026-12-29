@@ -19,7 +19,7 @@ import (
 var (
 	// ErrDecrypt marks a decryption failure caused by a wrong key or by a
 	// tampered/forged ciphertext (C3 hash mismatch, invalid curve point).
-	ErrDecrypt = errors.New("sm2: decrypt failed (wrong key or tampered ciphertext)")
+	ErrDecrypt = errors.New("SM2 decrypt failed: invalid ciphertext or wrong key")
 
 	// ErrEmptyPlaintext is returned when the plaintext to encrypt is empty.
 	// See EncryptBytes for the rationale.
@@ -131,8 +131,9 @@ func parsePublicKeyFromBytes(b []byte) (*ecdsa.PublicKey, error) {
 
 // privateScalarUpperBound returns the exclusive upper bound n-1 for a private
 // scalar. GB/T 32918.1-2016 requires a long-term private key to satisfy
-// 1 <= d <= n-2: n-1 is excluded because it is the additive inverse of 1 and
-// yields a degenerate (non-interoperable) key pair.
+// 1 <= d <= n-2, and the bound is not cosmetic: SM2 signing needs the inverse of
+// (1 + d) mod n, and d = n-1 makes (1 + d) ≡ 0 mod n, i.e. the key cannot sign at
+// all. So n-1 is rejected at import instead of exploding later inside the signer.
 func privateScalarUpperBound() *big.Int {
 	n := sm2.P256().Params().N
 	return new(big.Int).Sub(n, big.NewInt(1))
@@ -144,7 +145,7 @@ func validatePrivateScalar(d *big.Int) error {
 		return fmt.Errorf("%w: private scalar is nil", ErrInvalidPrivateScalar)
 	}
 	if d.Sign() <= 0 || d.Cmp(privateScalarUpperBound()) >= 0 {
-		return fmt.Errorf("%w: private scalar must satisfy 1 <= d <= n-2", ErrInvalidPrivateScalar)
+		return fmt.Errorf("%w: private scalar must satisfy 1 <= d <= n-2 (d = n-1 cannot produce the SM2 signature inverse of 1+d)", ErrInvalidPrivateScalar)
 	}
 	return nil
 }
@@ -223,7 +224,7 @@ func parsePrivateKeyFromBytes(b []byte) (*sm2.PrivateKey, error) {
 // returns no plaintext for an empty C2) bindings of this toolkit reject it as
 // well. Returning a typed error keeps the cross-language contract honest
 // instead of handing back an unusable empty ciphertext.
-func EncryptBytes(content []byte, pubDer []byte) ([]byte, error) {
+func EncryptBytes(pubDer []byte, content []byte) ([]byte, error) {
 	if len(content) == 0 {
 		return nil, ErrEmptyPlaintext
 	}
@@ -251,7 +252,7 @@ func EncryptBytes(content []byte, pubDer []byte) ([]byte, error) {
 // reported as an error wrapping ErrDecrypt, so callers can distinguish an
 // authentication failure from a parsing/internal error. The underlying cause
 // is preserved for diagnostics.
-func DecryptBytes(ciphertext []byte, privDer []byte) ([]byte, error) {
+func DecryptBytes(privDer []byte, ciphertext []byte) ([]byte, error) {
 	priv, err := parsePrivateKeyFromBytes(privDer)
 	if err != nil {
 		return nil, err
@@ -259,12 +260,24 @@ func DecryptBytes(ciphertext []byte, privDer []byte) ([]byte, error) {
 	pt, err := sm2.Decrypt(priv, ciphertext)
 	if err != nil {
 		if errors.Is(err, sm2.ErrDecryption) {
-			return nil, fmt.Errorf("%w: %w", ErrDecrypt, err)
+			return nil, &decryptError{cause: err}
 		}
 		return nil, fmt.Errorf("sm2 decrypt: %w", err)
 	}
 	return pt, nil
 }
+
+// decryptError reports ErrDecrypt to callers while keeping the underlying cause
+// reachable for diagnostics through errors.Unwrap/errors.As. The cause is
+// deliberately kept out of Error(): a decryption failure has one fixed outward
+// message, the same string every other crossmool language reports.
+type decryptError struct{ cause error }
+
+func (e *decryptError) Error() string { return ErrDecrypt.Error() }
+
+func (e *decryptError) Unwrap() error { return e.cause }
+
+func (e *decryptError) Is(target error) bool { return target == ErrDecrypt }
 
 // defaultSM2UserID is the default USER_ID used for SM2 signing/verification,
 // matching Java BouncyCastle's default "1234567812345678" (GB/T 32918 standard).
@@ -276,7 +289,7 @@ var defaultSM2UserID = []byte("1234567812345678")
 // The private key DER may be PKCS#8 or SEC1 and will be parsed via `smx509`.
 // Signing uses the SM2 standard USER_ID "1234567812345678" to match Java
 // BouncyCastle's behavior.
-func SignBytes(content []byte, privDer []byte) ([]byte, error) {
+func SignBytes(privDer []byte, content []byte) ([]byte, error) {
 	priv, err := parsePrivateKeyFromBytes(privDer)
 	if err != nil {
 		return nil, err
@@ -304,7 +317,7 @@ func SignBytes(content []byte, privDer []byte) ([]byte, error) {
 //
 // Verification uses the SM2 standard USER_ID "1234567812345678" to match Java
 // BouncyCastle's behavior.
-func VerifyBytes(content []byte, signature []byte, pubDer []byte) (bool, error) {
+func VerifyBytes(pubDer []byte, content []byte, signature []byte) (bool, error) {
 	pub, err := parsePublicKeyFromBytes(pubDer)
 	if err != nil {
 		return false, err
@@ -351,7 +364,7 @@ type CiphertextSignaturePair struct {
 // Encrypt encrypts the UTF-8 `content` string using the provided public key
 // string `encPublicKey` (accepted formats: Hex or Base64). The returned
 // ciphertext is encoded as Hex by default, or Base64 when `toBase64` is true.
-func Encrypt(content string, encPublicKey string, toBase64 bool) (string, error) {
+func Encrypt(encPublicKey string, content string, toBase64 bool) (string, error) {
 	if encPublicKey == "" {
 		return "", errors.New("sm2 encrypt error: public key is empty")
 	}
@@ -360,7 +373,7 @@ func Encrypt(content string, encPublicKey string, toBase64 bool) (string, error)
 		return "", fmt.Errorf("sm2 encrypt error: invalid public key: %w", err)
 	}
 	plaintext := []byte(content)
-	ct, err := EncryptBytes(plaintext, pubDer)
+	ct, err := EncryptBytes(pubDer, plaintext)
 	if err != nil {
 		return "", err
 	}
@@ -372,14 +385,14 @@ func Encrypt(content string, encPublicKey string, toBase64 bool) (string, error)
 
 // EncryptDefault encrypts `content` and returns the ciphertext as a Hex
 // string. This is a convenience wrapper around `Encrypt` with `toBase64=false`.
-func EncryptDefault(content string, encPublicKey string) (string, error) {
-	return Encrypt(content, encPublicKey, false)
+func EncryptDefault(encPublicKey string, content string) (string, error) {
+	return Encrypt(encPublicKey, content, false)
 }
 
 // Decrypt decrypts a ciphertext string (Hex or Base64 auto-detected) using
 // the provided private key string (Hex or Base64). The returned value is the
 // plaintext decoded as a UTF-8 string.
-func Decrypt(ciphertext string, privKey string) (string, error) {
+func Decrypt(privKey string, ciphertext string) (string, error) {
 	if privKey == "" {
 		return "", errors.New("sm2 decrypt error: private key is empty")
 	}
@@ -391,7 +404,7 @@ func Decrypt(ciphertext string, privKey string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("sm2 decrypt error: invalid private key encoding: %w", err)
 	}
-	pt, err := DecryptBytes(ctBytes, privDer)
+	pt, err := DecryptBytes(privDer, ctBytes)
 	if err != nil {
 		return "", err
 	}
@@ -401,7 +414,7 @@ func Decrypt(ciphertext string, privKey string) (string, error) {
 // Sign signs the UTF-8 `content` using the provided private key string
 // (Hex or Base64). The signature is returned as a Hex string by default, or
 // as Base64 when `toBase64` is true. The signature format is ASN.1 (r,s).
-func Sign(content string, signPrivateKey string, toBase64 bool) (string, error) {
+func Sign(signPrivateKey string, content string, toBase64 bool) (string, error) {
 	if signPrivateKey == "" {
 		return "", errors.New("sm2 sign error: private key is empty")
 	}
@@ -409,7 +422,7 @@ func Sign(content string, signPrivateKey string, toBase64 bool) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	sigBytes, err := SignBytes([]byte(content), privDer)
+	sigBytes, err := SignBytes(privDer, []byte(content))
 	if err != nil {
 		return "", err
 	}
@@ -420,14 +433,14 @@ func Sign(content string, signPrivateKey string, toBase64 bool) (string, error) 
 }
 
 // SignDefault signs `content` and returns the signature as a Hex string.
-func SignDefault(content string, signPrivateKey string) (string, error) {
-	return Sign(content, signPrivateKey, false)
+func SignDefault(signPrivateKey string, content string) (string, error) {
+	return Sign(signPrivateKey, content, false)
 }
 
 // Verify verifies a signature string (Hex or Base64) over `content` using the
 // provided public key string (Hex or Base64). The signature must be ASN.1
 // (r,s) encoded.
-func Verify(content string, publicKey string, signature string) (bool, error) {
+func Verify(publicKey string, content string, signature string) (bool, error) {
 	if publicKey == "" {
 		return false, errors.New("sm2 verify error: public key is empty")
 	}
@@ -439,20 +452,20 @@ func Verify(content string, publicKey string, signature string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return VerifyBytes([]byte(content), sigBytes, pubDer)
+	return VerifyBytes(pubDer, []byte(content), sigBytes)
 }
 
 // EncryptSign encrypts `content` with `encPublicKey` then signs the
 // ciphertext string with `signPrivateKey`. If `toBase64` is true outputs are
 // Base64-encoded; otherwise they are Hex-encoded. Returns a
 // `CiphertextSignaturePair` containing the ciphertext and signature strings.
-func EncryptSign(content string, encPublicKey string, signPrivateKey string, toBase64 bool) (*CiphertextSignaturePair, error) {
-	ct, err := Encrypt(content, encPublicKey, toBase64)
+func EncryptSign(encPublicKey string, signPrivateKey string, content string, toBase64 bool) (*CiphertextSignaturePair, error) {
+	ct, err := Encrypt(encPublicKey, content, toBase64)
 	if err != nil {
 		return nil, err
 	}
 	// sign the ciphertext string (as Java implementation does)
-	sig, err := Sign(ct, signPrivateKey, toBase64)
+	sig, err := Sign(signPrivateKey, ct, toBase64)
 	if err != nil {
 		return nil, err
 	}
@@ -462,44 +475,44 @@ func EncryptSign(content string, encPublicKey string, signPrivateKey string, toB
 // EncryptSignDefault encrypts and signs `content`, returning Hex-encoded
 // ciphertext and signature. It is a convenience wrapper for
 // `EncryptSign(..., toBase64=false)`.
-func EncryptSignDefault(content string, encPublicKey string, signPrivateKey string) (*CiphertextSignaturePair, error) {
-	return EncryptSign(content, encPublicKey, signPrivateKey, false)
+func EncryptSignDefault(encPublicKey string, signPrivateKey string, content string) (*CiphertextSignaturePair, error) {
+	return EncryptSign(encPublicKey, signPrivateKey, content, false)
 }
 
 // VerifyDecrypt verifies `signature` over `ciphertext` using `signPublicKey`.
 // If verification succeeds the function decrypts `ciphertext` using
 // `decPrivateKey` and returns the plaintext string. This mirrors the
 // Java `SM2Util.verifyDecrypt` convenience method.
-func VerifyDecrypt(ciphertext string, signature string, signPublicKey string, decPrivateKey string) (string, error) {
-	ok, err := Verify(ciphertext, signPublicKey, signature)
+func VerifyDecrypt(signPublicKey string, decPrivateKey string, ciphertext string, signature string) (string, error) {
+	ok, err := Verify(signPublicKey, ciphertext, signature)
 	if err != nil {
 		return "", err
 	}
 	if !ok {
 		return "", fmt.Errorf("%w: ciphertext signature mismatch", ErrVerify)
 	}
-	return Decrypt(ciphertext, decPrivateKey)
+	return Decrypt(decPrivateKey, ciphertext)
 }
 
 // EncryptSignWithHexKeys expects both `encPublicKey` and `signPrivateKey` to
 // be Hex strings and returns Hex-encoded ciphertext and signature. This is a
 // direct parity helper for the Java `encryptSignWithHexKeys` API.
-func EncryptSignWithHexKeys(content string, encPublicKey string, signPrivateKey string) (*CiphertextSignaturePair, error) {
+func EncryptSignWithHexKeys(encPublicKey string, signPrivateKey string, content string) (*CiphertextSignaturePair, error) {
 	hexEncPublicKey := IsHexString(encPublicKey)
 	hexSignPrivateKey := IsHexString(signPrivateKey)
 	if hexEncPublicKey && hexSignPrivateKey {
-		return EncryptSign(content, encPublicKey, signPrivateKey, false)
+		return EncryptSign(encPublicKey, signPrivateKey, content, false)
 	}
 	return nil, errors.New("sm2 encryptSignWithHexKeys error: the encPublicKey and signPrivateKey must be both Hex string.")
 }
 
 // EncryptSignWithBase64Keys expects both `encPublicKey` and `signPrivateKey`
 // to be Base64 strings and returns Base64-encoded ciphertext and signature.
-func EncryptSignWithBase64Keys(content string, encPublicKey string, signPrivateKey string) (*CiphertextSignaturePair, error) {
+func EncryptSignWithBase64Keys(encPublicKey string, signPrivateKey string, content string) (*CiphertextSignaturePair, error) {
 	base64EncPublicKey := IsBase64String(encPublicKey)
 	base64SignPrivateKey := IsBase64String(signPrivateKey)
 	if base64EncPublicKey && base64SignPrivateKey {
-		return EncryptSign(content, encPublicKey, signPrivateKey, true)
+		return EncryptSign(encPublicKey, signPrivateKey, content, true)
 	}
 	return nil, errors.New("sm2 encryptSignWithBase64Keys error: the encPublicKey and signPrivateKey must be both Base64 string.")
 }
@@ -507,16 +520,16 @@ func EncryptSignWithBase64Keys(content string, encPublicKey string, signPrivateK
 // EncryptSignWithSameFormatKeys accepts keys that are either both Hex or
 // both Base64 and returns ciphertext/signature encoded in the same format as
 // the input keys. This mirrors the Java `encryptSignWithSameFormatKeys`.
-func EncryptSignWithSameFormatKeys(content string, encPublicKey string, signPrivateKey string) (*CiphertextSignaturePair, error) {
+func EncryptSignWithSameFormatKeys(encPublicKey string, signPrivateKey string, content string) (*CiphertextSignaturePair, error) {
 	hexEncPublicKey := IsHexString(encPublicKey)
 	hexSignPrivateKey := IsHexString(signPrivateKey)
 	if hexEncPublicKey && hexSignPrivateKey {
-		return EncryptSign(content, encPublicKey, signPrivateKey, false)
+		return EncryptSign(encPublicKey, signPrivateKey, content, false)
 	}
 	base64EncPublicKey := IsBase64String(encPublicKey)
 	base64SignPrivateKey := IsBase64String(signPrivateKey)
 	if base64EncPublicKey && base64SignPrivateKey {
-		return EncryptSign(content, encPublicKey, signPrivateKey, true)
+		return EncryptSign(encPublicKey, signPrivateKey, content, true)
 	}
 	return nil, errors.New("sm2 encryptSignWithSameFormatKeys error: the encPublicKey and signPrivateKey must be both Hex string or both Base64 string.")
 }
@@ -525,11 +538,11 @@ func EncryptSignWithSameFormatKeys(content string, encPublicKey string, signPriv
 // and, on successful verification, decrypts the ciphertext using
 // `decPrivateKey` returning the plaintext string. Utility wrapper for the
 // paired workflow.
-func VerifyDecryptPair(pair *CiphertextSignaturePair, signPublicKey string, decPrivateKey string) (string, error) {
+func VerifyDecryptPair(signPublicKey string, decPrivateKey string, pair *CiphertextSignaturePair) (string, error) {
 	if pair == nil {
 		return "", errors.New("sm2 verifyDecryptPair error: nil pair")
 	}
-	return VerifyDecrypt(pair.Ciphertext, pair.Signature, signPublicKey, decPrivateKey)
+	return VerifyDecrypt(signPublicKey, decPrivateKey, pair.Ciphertext, pair.Signature)
 }
 
 // ExportPublicKeyPEM encodes DER public key bytes to PEM format (X.509 SubjectPublicKeyInfo).

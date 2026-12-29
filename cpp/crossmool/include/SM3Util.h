@@ -45,28 +45,39 @@ public:
 
     /**
      * Perform HMAC-SM3 operation
+     *
+     * 1.8.0 canonical order: (key, data) —— the key comes first, like every
+     * other keyed entry point in the library.
      */
-    static std::vector<unsigned char> hmac(const std::vector<unsigned char>& data, const std::vector<unsigned char>& key);
+    static std::vector<unsigned char> hmac(const std::vector<unsigned char>& key, const std::vector<unsigned char>& data);
 
     /**
      * Perform HMAC-SM3 operation with string parameters
+     *
+     * 1.8.0 canonical order: (key, data).
      */
-    static std::vector<unsigned char> hmac(const std::string& data, const std::string& key);
+    static std::vector<unsigned char> hmac(const std::string& key, const std::string& data);
 
     /**
      * Perform HMAC-SM3 operation and return as hex or base64 string
+     *
+     * 1.8.0 canonical order: (key, data, toBase64) —— the encoding flag stays last.
      */
-    static std::string hmacToStr(const std::vector<unsigned char>& data, const std::vector<unsigned char>& key, bool toBase64 = false);
+    static std::string hmacToStr(const std::vector<unsigned char>& key, const std::vector<unsigned char>& data, bool toBase64 = false);
 
     /**
      * Perform HMAC-SM3 operation with string parameters and return as hex or base64 string
+     *
+     * 1.8.0 canonical order: (key, data, toBase64).
      */
-    static std::string hmacToStr(const std::string& data, const std::string& key, bool toBase64 = false);
+    static std::string hmacToStr(const std::string& key, const std::string& data, bool toBase64 = false);
 
     /**
      * Verify HMAC-SM3 signature
+     *
+     * 1.8.0 canonical order: (key, data, receivedHmac).
      */
-    static bool hmacVerify(const std::string& data, const std::string& key, const std::string& receivedHmac);
+    static bool hmacVerify(const std::string& key, const std::string& data, const std::string& receivedHmac);
 };
 
 // 1.5.1: `crossmool::SM3Util` alias; see the note in SM2Util.h.

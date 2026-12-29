@@ -24,29 +24,29 @@ class TestEmptyPlaintextPolicy(unittest.TestCase):
 
     def test_encrypt_to_hex_rejects_empty(self):
         with self.assertRaises(ValueError) as ctx:
-            SM2Util.encrypt_to_hex(b"", self.pub)
+            SM2Util.encrypt_to_hex(self.pub, b"")
         self.assertIn("plaintext must not be empty", str(ctx.exception))
 
     def test_encrypt_text_rejects_empty(self):
         with self.assertRaises(ValueError) as ctx:
-            SM2Util.encrypt("", self.pub)
+            SM2Util.encrypt(self.pub, "")
         self.assertIn("plaintext must not be empty", str(ctx.exception))
 
     def test_encrypt_to_base64_rejects_empty(self):
         with self.assertRaises(ValueError):
-            SM2Util.encrypt_to_base64(b"", self.pub)
+            SM2Util.encrypt_to_base64(self.pub, b"")
 
     def test_encrypt_sign_rejects_empty(self):
         sign_priv, _ = SM2Util.generate_keypair_raw()
         with self.assertRaises(ValueError) as ctx:
-            SM2Util.encrypt_sign("", self.pub, sign_priv)
+            SM2Util.encrypt_sign(self.pub, sign_priv, "")
         self.assertIn("plaintext must not be empty", str(ctx.exception))
 
     def test_sign_of_empty_message_is_allowed(self):
         """GB/T 32918 permits signing an empty message; only encryption is gated."""
-        signature = SM2Util.sign_to_hex(b"", self.priv)
+        signature = SM2Util.sign_to_hex(self.priv, b"")
         self.assertTrue(signature)
-        self.assertTrue(SM2Util.verify(b"", self.pub, signature))
+        self.assertTrue(SM2Util.verify(self.pub, b"", signature))
 
     def test_sm3_digest_of_empty_data_is_allowed(self):
         """GB/T 32905 defines the digest of the empty string."""
@@ -111,7 +111,7 @@ class TestArgumentOrder(unittest.TestCase):
 
     def test_sm3_hmac_is_key_first(self):
         """HMAC must be computable from a 32-byte key and match RFC 2104 shape."""
-        digest = SM3Util.hmac_to_str(MSG.encode("utf-8"), HMAC_KEY, False)
+        digest = SM3Util.hmac_to_str(HMAC_KEY, MSG.encode("utf-8"), False)
         self.assertEqual(len(digest), 64)
 
 

@@ -50,13 +50,13 @@ int main()
     // ==================== 2. 加密并签名 → 验签并解密 ====================
     std::cout << ">>> 2. 加密并签名 → 验签并解密（先加密再签名，先验签再解密）" << std::endl;
 
-    auto pair = SM2Util::encryptSign(originalContent, pubKey1, priKey2);
+    auto pair = SM2Util::encryptSign(pubKey1, priKey2, originalContent);
     std::cout << "  CipherText ::: " << pair.ciphertext.substr(0, 150) << "..." << std::endl;
     std::cout << "  Signature  ::: " << pair.signature << std::endl;
     std::cout << std::endl;
 
     std::string verifyDecrypt = SM2Util::verifyDecrypt(
-        pair.ciphertext, pair.signature, pubKey2, priKey1);
+        pubKey2, priKey1, pair.ciphertext, pair.signature);
     std::cout << "  VerifyDecrypt ::: " << verifyDecrypt << std::endl;
     std::cout << "  WhetherVerifyDecryptEqualsOriginalContent ::: "
               << (originalContent == verifyDecrypt ? "true" : "false") << std::endl;
@@ -65,10 +65,10 @@ int main()
     // ==================== 3. 仅加密/解密 ====================
     std::cout << ">>> 3. 公钥加密 → 私钥解密" << std::endl;
 
-    std::string encryptedContent = SM2Util::encryptToHex(originalContent, pubKey1);
+    std::string encryptedContent = SM2Util::encryptToHex(pubKey1, originalContent);
     std::cout << "  EncryptedContent ::: " << encryptedContent.substr(0, 150) << "..." << std::endl;
 
-    std::string decryptedContent = SM2Util::decrypt(encryptedContent, priKey1);
+    std::string decryptedContent = SM2Util::decrypt(priKey1, encryptedContent);
     std::cout << "  DecryptedContent ::: " << decryptedContent << std::endl;
     std::cout << "  WhetherDecryptEqualsOriginalContent ::: "
               << (originalContent == decryptedContent ? "true" : "false") << std::endl;
@@ -77,10 +77,10 @@ int main()
     // ==================== 4. 签名/验签 ====================
     std::cout << ">>> 4. 私钥签名 → 公钥验签" << std::endl;
 
-    std::string contentSignature = SM2Util::signToHex(originalContent, priKey2);
+    std::string contentSignature = SM2Util::signToHex(priKey2, originalContent);
     std::cout << "  ContentSignature ::: " << contentSignature << std::endl;
 
-    bool verify = SM2Util::verify(originalContent, pubKey2, contentSignature);
+    bool verify = SM2Util::verify(pubKey2, originalContent, contentSignature);
     std::cout << "  WhetherVerifyEqualsOriginalContent ::: "
               << (verify ? "true" : "false") << std::endl;
     std::cout << std::endl;
@@ -88,10 +88,10 @@ int main()
     // ==================== 5. Base64 格式示例 ====================
     std::cout << ">>> 5. Base64 格式输出（可选）" << std::endl;
 
-    std::string encryptedB64 = SM2Util::encryptToBase64(originalContent, pubKey1);
+    std::string encryptedB64 = SM2Util::encryptToBase64(pubKey1, originalContent);
     std::cout << "  Encrypted (Base64) ::: " << encryptedB64.substr(0, 100) << "..." << std::endl;
 
-    std::string signatureB64 = SM2Util::signToBase64(originalContent, priKey2);
+    std::string signatureB64 = SM2Util::signToBase64(priKey2, originalContent);
     std::cout << "  Signature  (Base64) ::: " << signatureB64 << std::endl;
     std::cout << std::endl;
 

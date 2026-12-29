@@ -56,7 +56,7 @@ function main() {
   // ==================== 3. Base64 输出 GCM 加解密 ====================
   console.log('>>> 3. 使用 Base64 输出进行 GCM 加解密');
 
-  const encryptedB64 = SM4Util.encryptGcmString(hexKey, originalContent, undefined, true);
+  const encryptedB64 = SM4Util.encryptGcmString(hexKey, originalContent, undefined, undefined, true);
   console.log(`  Encrypted (Base64) ::: ${encryptedB64.substring(0, 100)}...`);
 
   const decryptedB64 = SM4Util.decryptGcmToString(hexKey, encryptedB64);

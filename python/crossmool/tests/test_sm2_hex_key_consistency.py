@@ -85,21 +85,21 @@ def test_sign_verify_with_private_key_msb_0x30():
     pub_hex = _pub_from_priv(priv_hex)
     assert len(pub_hex) == 130 and pub_hex.startswith('04')
 
-    signature = SM2Util.sign_to_hex(MESSAGE, priv_hex)
-    assert SM2Util.verify(MESSAGE, pub_hex, signature) is True
+    signature = SM2Util.sign_to_hex(priv_hex, MESSAGE)
+    assert SM2Util.verify(pub_hex, MESSAGE, signature) is True
 
-    cipher_hex = SM2Util.encrypt_to_hex(MESSAGE, pub_hex)
-    assert SM2Util.decrypt_from_hex(cipher_hex, priv_hex) == MESSAGE
+    cipher_hex = SM2Util.encrypt_to_hex(pub_hex, MESSAGE)
+    assert SM2Util.decrypt_from_hex(priv_hex, cipher_hex) == MESSAGE
 
 
 def test_generated_private_key_msb_0x30_roundtrip():
     kp = _find_kp(lambda pair: pair['privateKey'].startswith('30'))
     priv_hex = kp['privateKey']
     pub_hex = kp['publicKey']
-    signature = SM2Util.sign_to_hex(MESSAGE, priv_hex)
-    assert SM2Util.verify(MESSAGE, pub_hex, signature) is True
-    cipher_hex = SM2Util.encrypt_to_hex(MESSAGE, pub_hex)
-    assert SM2Util.decrypt_from_hex(cipher_hex, priv_hex) == MESSAGE
+    signature = SM2Util.sign_to_hex(priv_hex, MESSAGE)
+    assert SM2Util.verify(pub_hex, MESSAGE, signature) is True
+    cipher_hex = SM2Util.encrypt_to_hex(pub_hex, MESSAGE)
+    assert SM2Util.decrypt_from_hex(priv_hex, cipher_hex) == MESSAGE
 
 
 def test_public_key_raw_coordinates_accepted():
@@ -118,8 +118,8 @@ def test_public_key_coordinates_msb_0x30_accepted():
     assert pub_hex[2:4] == '30'
     # X||Y without the 0x04 marker: the first byte is 0x30 (DER SEQUENCE tag)
     assert sm2_public_key_to_raw_hex(pub_hex[2:]) == pub_hex
-    signature = SM2Util.sign_to_hex(MESSAGE, kp['privateKey'])
-    assert SM2Util.verify(MESSAGE, pub_hex[2:], signature) is True
+    signature = SM2Util.sign_to_hex(kp['privateKey'], MESSAGE)
+    assert SM2Util.verify(pub_hex[2:], MESSAGE, signature) is True
 
 
 def test_raw_signature_msb_0x30_verified():
@@ -128,14 +128,14 @@ def test_raw_signature_msb_0x30_verified():
     pub_hex = kp['publicKey']
     # find a raw r||s signature whose r starts with 0x30
     for _ in range(4000):
-        der_sig = SM2Util.sign_to_der(MESSAGE, priv_hex)
+        der_sig = SM2Util.sign_to_der(priv_hex, MESSAGE)
         from crossmool.sm2_util import der_to_raw_rs
         r_hex, s_hex = der_to_raw_rs(der_sig)
         raw_sig = r_hex + s_hex
         if not raw_sig.startswith('30'):
             continue
         assert len(raw_sig) == 128
-        assert SM2Util.verify(MESSAGE, pub_hex, raw_sig) is True
+        assert SM2Util.verify(pub_hex, MESSAGE, raw_sig) is True
         return
     raise AssertionError('no raw signature starting with 0x30 within 4000 attempts')
 
@@ -143,8 +143,8 @@ def test_raw_signature_msb_0x30_verified():
 def test_der_signature_still_verified():
     priv_hex = _priv_starting_with_0x30()
     pub_hex = _pub_from_priv(priv_hex)
-    der_sig = SM2Util.sign_to_hex(MESSAGE, priv_hex)
-    assert SM2Util.verify(MESSAGE, pub_hex, der_sig) is True
+    der_sig = SM2Util.sign_to_hex(priv_hex, MESSAGE)
+    assert SM2Util.verify(pub_hex, MESSAGE, der_sig) is True
 
 
 def _compress_pub(pub_hex):

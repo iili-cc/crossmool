@@ -80,7 +80,7 @@ func TestSM2_VerifyBytesAcceptsRawRS(t *testing.T) {
 	}
 	content := []byte("raw r||s signature acceptance")
 
-	derSig, err := SignBytes(content, privRaw)
+	derSig, err := SignBytes(privRaw, content)
 	if err != nil {
 		t.Fatalf("SignBytes: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestSM2_VerifyBytesAcceptsRawRS(t *testing.T) {
 	rs.R.FillBytes(rawSig[:32])
 	rs.S.FillBytes(rawSig[32:])
 
-	ok, err := VerifyBytes(content, rawSig, pubRaw)
+	ok, err := VerifyBytes(pubRaw, content, rawSig)
 	if err != nil {
 		t.Fatalf("VerifyBytes(raw r||s): %v", err)
 	}
@@ -105,10 +105,10 @@ func TestSM2_VerifyBytesAcceptsRawRS(t *testing.T) {
 	// A tampered raw signature must not verify, and the DER form must still
 	// verify unchanged.
 	rawSig[63] ^= 0xff
-	if ok, err := VerifyBytes(content, rawSig, pubRaw); err != nil || ok {
+	if ok, err := VerifyBytes(pubRaw, content, rawSig); err != nil || ok {
 		t.Fatalf("tampered r||s must not verify: ok=%v err=%v", ok, err)
 	}
-	if ok, err := VerifyBytes(content, derSig, pubRaw); err != nil || !ok {
+	if ok, err := VerifyBytes(pubRaw, content, derSig); err != nil || !ok {
 		t.Fatalf("DER signature must still verify: ok=%v err=%v", ok, err)
 	}
 }
@@ -122,7 +122,7 @@ func TestSM2_VerifyBytesRejectsBadSignatureEncodings(t *testing.T) {
 	}
 	content := []byte("signature encoding rejection")
 
-	derSig, err := SignBytes(content, privRaw)
+	derSig, err := SignBytes(privRaw, content)
 	if err != nil {
 		t.Fatalf("SignBytes: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestSM2_VerifyBytesRejectsBadSignatureEncodings(t *testing.T) {
 		{"der with trailing byte", append(append([]byte{}, derSig...), 0x00)},
 	}
 	for _, c := range cases {
-		if _, err := VerifyBytes(content, c.sig, pubRaw); err == nil {
+		if _, err := VerifyBytes(pubRaw, content, c.sig); err == nil {
 			t.Errorf("%s: VerifyBytes must return a format error", c.name)
 		}
 	}

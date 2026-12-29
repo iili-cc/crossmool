@@ -1,6 +1,18 @@
 export { SM2Util, type CiphertextSignaturePair, type KeyPair } from './SM2Util';
 export { SM3Util } from './SM3Util';
-export { SM4Util } from './SM4Util';
+export {
+  SM4Util,
+  // SM4-CBC / SM4-ECB：DEPRECATED，仅用于老系统互通，新项目请用 SM4Util 的 GCM API
+  generateCbcIv,
+  encryptCbc,
+  encryptCbcHex,
+  decryptCbc,
+  decryptCbcToBytes,
+  encryptEcb,
+  encryptEcbHex,
+  decryptEcb,
+  decryptEcbToBytes
+} from './SM4Util';
 
 export {
   bytesToBase64,

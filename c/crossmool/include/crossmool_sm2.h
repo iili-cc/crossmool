@@ -99,49 +99,52 @@ CROSSMOOL_API void crossmool_sm2_keypair_cleanup(crossmool_sm2_keypair_t* keypai
 
 /**
  * SM2 encryption (auto-detect charset, output HEX string)
+ * 1.8.0: key first, then data, then charset, out last.
+ * @param public_key Public key (supports HEX or Base64)
  * @param content  Plaintext string (C string, null-terminated)
  * @param charset  Character set (can be NULL for UTF-8)
- * @param public_key Public key (supports HEX or Base64)
  * @param ciphertext_hex Output HEX format ciphertext
  * @return 0 on success, negative error code on failure
  * @note Caller must call free() to release ciphertext_hex
  */
 CROSSMOOL_API int crossmool_sm2_encrypt(
+    const char* public_key,
     const char* content,
     const char* charset,
-    const char* public_key,
     char** ciphertext_hex
 );
 
 /**
  * SM2 decryption (auto-detect format, output string)
- * @param ciphertext Ciphertext (HEX or Base64 string)
+ * 1.8.0: key first, then cipher, then charset, out last.
  * @param private_key Private key (supports HEX or Base64)
+ * @param ciphertext Ciphertext (HEX or Base64 string)
  * @param charset Character set (can be NULL)
  * @param plaintext_str Output plaintext string
  * @return 0 on success, negative error code on failure
  * @note Caller must call free() to release plaintext_str
  */
 CROSSMOOL_API int crossmool_sm2_decrypt(
-    const char* ciphertext,
     const char* private_key,
+    const char* ciphertext,
     const char* charset,
     char** plaintext_str
 );
 
 /**
  * SM2 encryption (returns byte array)
+ * 1.8.0: key first, then data, out/out_len last.
+ * @param public_key Public key
  * @param content Plaintext data
  * @param content_len Plaintext length
- * @param public_key Public key
  * @param ciphertext Output ciphertext
  * @param ciphertext_len Output ciphertext length
  * @return 0 on success, negative error code on failure
  */
 CROSSMOOL_API int crossmool_sm2_encrypt_bytes(
+    const char* public_key,
     const unsigned char* content,
     size_t content_len,
-    const char* public_key,
     unsigned char** ciphertext,
     size_t* ciphertext_len
 );
@@ -150,10 +153,10 @@ CROSSMOOL_API int crossmool_sm2_encrypt_bytes(
  * SM2 encryption (returns HEX string, byte array input)
  */
 CROSSMOOL_API int crossmool_sm2_encrypt_to_hex(
+    const char* public_key,
     const unsigned char* content,
     size_t content_len,
     const char* charset,
-    const char* public_key,
     char** ciphertext_hex
 );
 
@@ -161,10 +164,10 @@ CROSSMOOL_API int crossmool_sm2_encrypt_to_hex(
  * SM2 encryption (returns Base64 string, byte array input)
  */
 CROSSMOOL_API int crossmool_sm2_encrypt_to_base64(
+    const char* public_key,
     const unsigned char* content,
     size_t content_len,
     const char* charset,
-    const char* public_key,
     char** ciphertext_base64
 );
 
@@ -172,8 +175,8 @@ CROSSMOOL_API int crossmool_sm2_encrypt_to_base64(
  * SM2 decryption (returns byte array)
  */
 CROSSMOOL_API int crossmool_sm2_decrypt_bytes(
-    const char* ciphertext,
     const char* private_key,
+    const char* ciphertext,
     unsigned char** plaintext,
     size_t* plaintext_len
 );
@@ -182,8 +185,8 @@ CROSSMOOL_API int crossmool_sm2_decrypt_bytes(
  * SM2 decryption and convert to string
  */
 CROSSMOOL_API int crossmool_sm2_decrypt_to_string(
-    const char* ciphertext,
     const char* private_key,
+    const char* ciphertext,
     const char* charset,
     char** plaintext_str
 );
@@ -194,17 +197,18 @@ CROSSMOOL_API int crossmool_sm2_decrypt_to_string(
 
 /**
  * SM2 signing (auto-detect charset, output HEX string)
+ * 1.8.0: key first, then data, then charset, out last.
+ * @param private_key Private key (supports HEX or Base64)
  * @param content Data to sign (C string)
  * @param charset Character set (can be NULL)
- * @param private_key Private key (supports HEX or Base64)
  * @param signature_hex Output HEX format signature
  * @return 0 on success, negative error code on failure
  * @note Caller must call free() to release signature_hex
  */
 CROSSMOOL_API int crossmool_sm2_sign(
+    const char* private_key,
     const char* content,
     const char* charset,
-    const char* private_key,
     char** signature_hex
 );
 
@@ -220,17 +224,20 @@ CROSSMOOL_API int crossmool_sm2_sign(
  * crossmool_sm2_verify_ex() (1.5.1+) below, which follows the 0 = success
  * convention and reports validity through an out-parameter.
  *
+ * 1.8.0: `(public_key, content, charset, signature)` - the key leads and the
+ * signature stays after the data.
+ *
+ * @param public_key Public key (HEX or Base64)
  * @param content Original string (C string)
  * @param charset Character set (can be NULL)
  * @param signature Signature (HEX or Base64)
- * @param public_key Public key (HEX or Base64)
  * @return 1 on success, 0 on failure, negative on error
  */
 CROSSMOOL_API int crossmool_sm2_verify(
+    const char* public_key,
     const char* content,
     const char* charset,
-    const char* signature,
-    const char* public_key
+    const char* signature
 );
 
 /**
@@ -241,18 +248,20 @@ CROSSMOOL_API int crossmool_sm2_verify(
  * Whether the signature is valid comes back through `signature_valid`:
  * 1 = valid, 0 = invalid.
  *
+ * 1.8.0: `(public_key, content, charset, signature, signature_valid)`.
+ *
+ * @param public_key Public key (HEX or Base64)
  * @param content Original string (C string)
  * @param charset Character set (can be NULL)
  * @param signature Signature (HEX or Base64)
- * @param public_key Public key (HEX or Base64)
  * @param signature_valid Output: 1 = valid, 0 = invalid. Must not be NULL.
  * @return 0 when verification ran (check *signature_valid), negative on error
  */
 CROSSMOOL_API int crossmool_sm2_verify_ex(
+    const char* public_key,
     const char* content,
     const char* charset,
     const char* signature,
-    const char* public_key,
     int* signature_valid
 );
 
@@ -260,9 +269,9 @@ CROSSMOOL_API int crossmool_sm2_verify_ex(
  * SM2 signing (byte array input, returns byte array)
  */
 CROSSMOOL_API int crossmool_sm2_sign_bytes(
+    const char* private_key,
     const unsigned char* content,
     size_t content_len,
-    const char* private_key,
     unsigned char** signature,
     size_t* signature_len
 );
@@ -271,10 +280,10 @@ CROSSMOOL_API int crossmool_sm2_sign_bytes(
  * SM2 signing (byte array input, returns HEX string)
  */
 CROSSMOOL_API int crossmool_sm2_sign_to_hex(
+    const char* private_key,
     const unsigned char* content,
     size_t content_len,
     const char* charset,
-    const char* private_key,
     char** signature_hex
 );
 
@@ -282,10 +291,10 @@ CROSSMOOL_API int crossmool_sm2_sign_to_hex(
  * SM2 signing (byte array input, returns Base64 string)
  */
 CROSSMOOL_API int crossmool_sm2_sign_to_base64(
+    const char* private_key,
     const unsigned char* content,
     size_t content_len,
     const char* charset,
-    const char* private_key,
     char** signature_base64
 );
 
@@ -293,10 +302,10 @@ CROSSMOOL_API int crossmool_sm2_sign_to_base64(
  * SM2 verification (byte array input)
  */
 CROSSMOOL_API int crossmool_sm2_verify_bytes(
+    const char* public_key,
     const unsigned char* content,
     size_t content_len,
-    const char* signature,
-    const char* public_key
+    const char* signature
 );
 
 /* ====================================================
@@ -305,37 +314,39 @@ CROSSMOOL_API int crossmool_sm2_verify_bytes(
 
 /**
  * Encrypt and sign (string input, output HEX)
- * @param content Plaintext string
- * @param charset Character set (can be NULL)
+ * 1.8.0: both keys lead (encryption key -> signing key), then the data.
  * @param enc_public_key Encryption public key
  * @param sign_private_key Signing private key
+ * @param content Plaintext string
+ * @param charset Character set (can be NULL)
  * @param result Output ciphertext-signature pair pointer (auto-allocated)
  * @return 0 on success, negative error code on failure
  * @note Caller must call crossmool_sm2_cipher_sig_pair_free() to release memory
  */
 CROSSMOOL_API int crossmool_sm2_encrypt_sign(
-    const char* content,
-    const char* charset,
     const char* enc_public_key,
     const char* sign_private_key,
+    const char* content,
+    const char* charset,
     crossmool_sm2_cipher_sig_pair_t** result
 );
 
 /**
  * Verify and decrypt (string output)
- * @param ciphertext Ciphertext (HEX or Base64)
- * @param signature Signature (HEX or Base64)
+ * 1.8.0: both keys lead (verification key -> decryption key), then cipher, then sig.
  * @param sign_public_key Verification public key
  * @param dec_private_key Decryption private key
+ * @param ciphertext Ciphertext (HEX or Base64)
+ * @param signature Signature (HEX or Base64)
  * @param charset Character set (can be NULL)
  * @param plaintext Output plaintext string
  * @return 0 on success, negative error code on failure
  */
 CROSSMOOL_API int crossmool_sm2_verify_decrypt(
-    const char* ciphertext,
-    const char* signature,
     const char* sign_public_key,
     const char* dec_private_key,
+    const char* ciphertext,
+    const char* signature,
     const char* charset,
     char** plaintext
 );
@@ -345,11 +356,11 @@ CROSSMOOL_API int crossmool_sm2_verify_decrypt(
  * @param to_base64 0=HEX, 1=Base64
  */
 CROSSMOOL_API int crossmool_sm2_encrypt_sign_ex(
+    const char* enc_public_key,
+    const char* sign_private_key,
     const unsigned char* content,
     size_t content_len,
     const char* charset,
-    const char* enc_public_key,
-    const char* sign_private_key,
     int to_base64,
     crossmool_sm2_cipher_sig_pair_t* result
 );

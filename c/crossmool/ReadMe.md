@@ -10,7 +10,28 @@ C 语言实现的国密算法（SM2、SM3、SM4）工具库，基于 GmSSL 开�
 - **完全互通**: 与 Java、C++、Python、JavaScript、Go、Rust 等版本保持完全互通
 - **多种编码格式**: 支持 byte[]、HEX、Base64 三种编码格式
 - **字符集支持**: 默认 UTF-8，支持其他常用字符集
-- **跨平台**: 支持 C20 标准及以上版本，兼容 GCC、Clang/LLVM、MSVC
+- **跨平台**: 代码为 C99/C20 兼容写法；**已验证工具链为 MSVC（VS 2019+/VS 2022/VS 2026）**，GCC/Clang 需自行编译 GmSSL 后使用，尚未在发布流程中验证
+
+## 1.8.0 参数顺序变更
+
+1.8.0 把 8 种语言的全部公开函数统一成同一套参数顺序：**密钥最前，数据其次，IV / 签名 / AAD 居中，编码与出参垫底**；C 额外遵守「显式 `len` 紧跟其数据、`out` / `out_len` 永远最后」。函数名、返回值、错误码与线格式一律不变。
+
+| 旧调用（1.7.x） | 新调用（1.8.0） |
+|---|---|
+| `crossmool_sm2_encrypt(content, charset, public_key, &out)` | `crossmool_sm2_encrypt(public_key, content, charset, &out)` |
+| `crossmool_sm2_decrypt(ciphertext, private_key, charset, &out)` | `crossmool_sm2_decrypt(private_key, ciphertext, charset, &out)` |
+| `crossmool_sm2_sign(content, charset, private_key, &out)` | `crossmool_sm2_sign(private_key, content, charset, &out)` |
+| `crossmool_sm2_verify(content, charset, signature, public_key)` | `crossmool_sm2_verify(public_key, content, charset, signature)` |
+| `crossmool_sm2_verify_ex(content, charset, signature, public_key, &valid)` | `crossmool_sm2_verify_ex(public_key, content, charset, signature, &valid)` |
+| `crossmool_sm3_hmac(data, data_len, key, key_len, mac)` | `crossmool_sm3_hmac(key, key_len, data, data_len, mac)` |
+| `crossmool_sm3_hmac_str(data, data_charset, key, key_charset, &out)` | `crossmool_sm3_hmac_str(key, key_charset, data, data_charset, &out)` |
+| `crossmool_sm4_encrypt_gcm_hex_iv(key, iv, plaintext, len, &out)` | `crossmool_sm4_encrypt_gcm_hex_iv(key, plaintext, len, iv, &out)` |
+| `crossmool_sm2_encrypt_sign(content, charset, enc_pub, sign_priv, &pair)` | `crossmool_sm2_encrypt_sign(enc_pub, sign_priv, content, charset, &pair)` |
+| `crossmool_sm2_verify_decrypt(cipher, sig, sign_pub, dec_priv, charset, &out)` | `crossmool_sm2_verify_decrypt(sign_pub, dec_priv, cipher, sig, charset, &out)` |
+
+> ⚠️ **同类型相邻参数换序，编译器不会报错**（`const char*` / `const unsigned char*` 互相替换只会得到更深的警告或干脆静默通过），必须逐个核对调用点，不要依赖编译报错。
+>
+> 跨语言完整迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见 [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md)。
 
 ## 构建要求
 
@@ -53,8 +74,60 @@ ctest -C Release
 ### 3. 安装
 
 ```bash
-# 安装到系统
-cmake --install . --config Release
+# 安装到指定前缀（推荐，避免污染系统目录）
+cmake --install . --config Release --prefix D:/sdk/crossmool-c
+```
+
+安装后的目录结构：
+
+```
+D:/sdk/crossmool-c/
+├── include/            crossmool.h 等 6 个头文件
+├── lib/crossmool.lib
+├── bin/crossmool.dll   ← 与 gmssl.dll 放在同一目录
+├── bin/gmssl.dll
+├── lib/cmake/crossmool/crossmool-config.cmake
+└── gmssl_install/      随包安装的 GmSSL（头文件 + lib + dll）
+```
+
+`gmssl_install/` 与 `bin/gmssl.dll` 由安装规则自动带上（`-DCROSSMOOL_INSTALL_GMSSL=OFF` 可关闭，用于 GmSSL 已经系统级安装、不希望重复分发的场景）。
+
+### 4. 在自己的项目里使用（下游消费者）
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(myapp C)
+
+find_package(crossmool CONFIG REQUIRED)
+
+add_executable(myapp main.c)
+target_link_libraries(myapp PRIVATE crossmool::crossmool)
+
+# Windows：把 crossmool.dll 和 gmssl.dll 一起复制到 exe 旁边，一键完成
+crossmool_copy_runtime(myapp)
+```
+
+`crossmool_copy_runtime()` 由 `crossmool-config.cmake` 提供，非 Windows 上是空操作，不会有任何额外输出。
+
+配置并构建（**不需要**再传 `GMSSL_ROOT`，安装前缀里的 `gmssl_install/` 已能被自动找到）：
+
+```bash
+cmake -S . -B build -DCMAKE_PREFIX_PATH=D:/sdk/crossmool-c
+cmake --build build --config Release
+```
+
+GmSSL 解析顺序：已存在的 `gmssl::gmssl` 目标 → `-DGMSSL_ROOT=...` → 环境变量 `GMSSL_ROOT` → `<prefix>/gmssl_install` → `<prefix>/../gmssl_install` → `<prefix>`。全都失败时 `find_package` 直接给出可操作的报错，而不是一堆未定义符号。
+
+> ⚠️ **只把 release 目录里的 dll 复制到 exe 旁边是不够的**：`crossmool.dll` 依赖 `gmssl.dll`。缺失时程序启动即 `0xC0000135`（STATUS_DLL_NOT_FOUND），不会打印任何错误——这就是为什么上面用 `crossmool_copy_runtime()` 而不是手写一条 `copy_if_different`。
+
+### 5. 内存规则（必读）
+
+库返回的所有 `char*`（密钥、密文、签名、摘要、明文）都由**库内部分配**，必须用 **`crossmool_free()`** 释放，**不要用 `free()`**。在 Windows 上 DLL 与 EXE 可能使用不同的 CRT 堆，跨堆 `free()` 会直接崩（`0xC0000374` / 堆破坏）。
+
+```c
+char* ciphertext_hex = NULL;
+crossmool_sm2_encrypt(pub_hex, "hello", NULL, &ciphertext_hex);   /* 1.8.0: 公钥在前 */
+crossmool_free(ciphertext_hex);      /* 不要写 free(ciphertext_hex) */
 ```
 
 ## 使用示例
@@ -66,32 +139,35 @@ cmake --install . --config Release
 #include "crossmool.h"
 
 int main(void) {
-    // 生成密钥对
-    crossmool_sm2_keypair_t* keypair = NULL;
-    crossmool_sm2_generate_keypair(&keypair);
-    crossmool_sm2_keypair_to_hex(keypair);
-    
-    printf("Private Key: %s\n", keypair->private_key_hex);
-    printf("Public Key: %s\n", keypair->public_key_hex);
-    
-    // 加密
+    /* 生成密钥对：调用一次就同时填好 private_key / public_key 与 _hex 视图 */
+    crossmool_sm2_keypair_t keypair;
+    memset(&keypair, 0, sizeof(keypair));
+    if (crossmool_sm2_generate_keypair_hex(&keypair) != CROSSMOOL_SUCCESS) {
+        return 1;
+    }
+    printf("Private Key: %s\n", keypair.private_key_hex);   /* 64 hex */
+    printf("Public Key : %s\n", keypair.public_key_hex);    /* 130 hex */
+
     const char* message = "Hello, SM2!";
+
+    /* 加密（密文顺序 C1C3C2）：1.8.0 起参数顺序为 (公钥, 明文, 字符集, 输出) */
     char* ciphertext_hex = NULL;
-    crossmool_sm2_encrypt(message, NULL, keypair->public_key_hex, &ciphertext_hex);
-    
+    if (crossmool_sm2_encrypt(keypair.public_key_hex, message, NULL, &ciphertext_hex) != CROSSMOOL_SUCCESS) {
+        return 1;
+    }
     printf("Ciphertext: %s\n", ciphertext_hex);
-    
-    // 解密
+
+    /* 解密：(私钥, 密文, 字符集, 输出) */
     char* decrypted = NULL;
-    crossmool_sm2_decrypt(ciphertext_hex, keypair->private_key_hex, NULL, &decrypted);
-    
+    if (crossmool_sm2_decrypt(keypair.private_key_hex, ciphertext_hex, NULL, &decrypted) != CROSSMOOL_SUCCESS) {
+        return 1;
+    }
     printf("Decrypted: %s\n", decrypted);
-    
-    // 清理
-    free(ciphertext_hex);
-    free(decrypted);
-    crossmool_sm2_keypair_free(keypair);
-    
+
+    /* 释放：一律用 crossmool_free()，不要用 free() */
+    crossmool_free(ciphertext_hex);
+    crossmool_free(decrypted);
+    crossmool_sm2_keypair_cleanup(&keypair);   /* 可重复调用 */
     return 0;
 }
 ```
@@ -99,17 +175,25 @@ int main(void) {
 ### SM2 签名验签
 
 ```c
-// 签名
+/* 签名（签名是 DER 编码的 HEX）：(私钥, 原文, 字符集, 输出) */
 char* signature_hex = NULL;
-crossmool_sm2_sign(message, NULL, keypair->private_key_hex, &signature_hex);
+crossmool_sm2_sign(keypair.private_key_hex, message, NULL, &signature_hex);
 
-// 验签
-int result = crossmool_sm2_verify(message, NULL, signature_hex, keypair->public_key_hex);
-if (result == 1) {
+/* 验签：1.8.0 参数顺序是 (公钥, 原文, 字符集, 签名) —— 密钥永远在前，签名在数据之后！
+ * 推荐用 verify_ex，它把"执行失败"和"签名不成立"分开：
+ *   返回值 0 = 执行成功，结论在 valid 里（1 有效 / 0 无效）
+ *   返回值 < 0 = 参数或密钥非法，此时 valid 一定被置 0 */
+int valid = 0;
+int rc = crossmool_sm2_verify_ex(keypair.public_key_hex, message, NULL, signature_hex, &valid);
+if (rc != CROSSMOOL_SUCCESS) {
+    printf("verify failed to run: %d\n", rc);
+} else if (valid) {
     printf("Signature valid!\n");
 }
 
-free(signature_hex);
+/* 兼容旧代码：crossmool_sm2_verify() 仍然返回 1/0，
+ * 但要注意它的 0 同时表示"签名无效"和"参数错误"，不要写成 if (rc) 判断错误 */
+crossmool_free(signature_hex);
 ```
 
 ### SM3 杂凑
@@ -117,72 +201,193 @@ free(signature_hex);
 ```c
 const char* data = "Hello, SM3!";
 char* digest_hex = NULL;
-
 crossmool_sm3_digest_str(data, NULL, &digest_hex);
-printf("SM3 Digest: %s\n", digest_hex);
-
-free(digest_hex);
+printf("SM3 Digest: %s\n", digest_hex);   /* 64 hex */
+crossmool_free(digest_hex);
 ```
 
 ### SM3 HMAC
 
 ```c
-const char* key = "secret_key";
-const char* data = "Hello, HMAC-SM3!";
-char* hmac_hex = NULL;
+/* 一次性生成可用作 HMAC 密钥的随机字符串（32 字节 → 64 hex） */
+char* key_hex = NULL;
+crossmool_sm3_generate_hmac_key_hex(32, &key_hex);
 
-crossmool_sm3_hmac_str(key, NULL, data, NULL, &hmac_hex);
+/* 计算 HMAC-SM3：1.8.0 参数顺序是 (密钥, 密钥字符集, 数据, 数据字符集, 输出) */
+char* hmac_hex = NULL;
+crossmool_sm3_hmac_str(key_hex, NULL, "Hello, HMAC-SM3!", NULL, &hmac_hex);
 printf("HMAC: %s\n", hmac_hex);
 
-// 验证
-int result = crossmool_sm3_hmac_verify(key, NULL, data, NULL, hmac_hex);
+/* 验证：返回 1 一致 / 0 不一致；参数顺序同上（密钥在前） */
+int same = crossmool_sm3_hmac_verify(key_hex, NULL, "Hello, HMAC-SM3!", NULL, hmac_hex);
 
-free(hmac_hex);
+crossmool_free(hmac_hex);
+crossmool_free(key_hex);
 ```
 
-### SM4 加密解密
+### SM4 加密解密（GCM）
 
 ```c
-// 生成密钥
+/* 生成密钥：HEX 字符串形式，可直接传给需要字符串的地方 */
 char* key_hex = NULL;
 crossmool_sm4_generate_key_hex(&key_hex);
 
+/* 字节形式密钥（GCM 接口要的是 16 字节） */
 unsigned char key[16];
 crossmool_sm4_parse_hex_key(key_hex, key);
 
-// 加密 (GCM 模式，返回 Hex: IV[12] + Ciphertext + Tag[16])
+/* 加密：Hex(IV[12] || Ciphertext || Tag[16]) */
 const char* plaintext = "Hello, SM4!";
 char* ciphertext_hex = NULL;
 crossmool_sm4_encrypt_gcm_str_hex(key, plaintext, &ciphertext_hex);
 
-// 解密
+/* 解密：认证失败返回负错误码（不会返回部分明文） */
 char* decrypted = NULL;
-crossmool_sm4_decrypt_gcm_hex_str(key, ciphertext_hex, &decrypted);
+int rc = crossmool_sm4_decrypt_gcm_hex_str(key, ciphertext_hex, &decrypted);
+if (rc == CROSSMOOL_SUCCESS) {
+    printf("Decrypted: %s\n", decrypted);   /* 输出是 NUL 结尾字符串 */
+}
 
-printf("Decrypted: %.*s\n", (int)decrypted_len, decrypted);
+crossmool_free(key_hex);
+crossmool_free(ciphertext_hex);
+crossmool_free(decrypted);
+```
 
-free(key_hex);
-free(ciphertext_hex);
-free(decrypted);
+#### SM4-GCM 可选 AAD（`aad` 末位，空 = 无 AAD）
+
+`aad`（附加认证数据）在 8 种语言里都是**末位可选参数**：不传 / `NULL` / 长度 0 = 无 AAD，
+输出与不带 AAD 的旧接口**逐字节相同**；线格式不变，仍是 `Hex(IV[12] || 密文 || Tag[16])`，
+AAD 只进 Tag、不进密文，所以**不能随密文传给对端，必须由业务协议另行约定**（例如报文头里的
+`orderId`）。AAD 不一致时**必须认证失败**（返回 `CROSSMOOL_ERR_ENCRYPT_DECRYPT`），不会静默
+当成空 AAD，也不会解出错误明文。CBC / ECB **不支持** AAD。
+
+| 函数 | 用途 |
+|------|------|
+| `crossmool_sm4_encrypt_gcm_hex_aad` | 随机 IV + Hex 输出，业务报文默认选这条 |
+| `crossmool_sm4_encrypt_gcm_hex_iv_aad` | 固定 IV + Hex 输出，只用于复现向量 |
+| `crossmool_sm4_encrypt_gcm_base64_aad` | 随机 IV + Base64 输出 |
+| `crossmool_sm4_encrypt_gcm_base64_iv_aad` | 固定 IV + Base64 输出 |
+| `crossmool_sm4_decrypt_gcm_hex_aad` | 解 Hex 记录；AAD 不一致返回 `CROSSMOOL_ERR_ENCRYPT_DECRYPT` |
+| `crossmool_sm4_decrypt_gcm_base64_aad` | 解 Base64 记录；语义同上 |
+| `crossmool_sm4_encrypt_gcm_str_hex_aad` | UTF-8 字符串明文 → Hex 记录（长度由 `strlen` 决定） |
+| `crossmool_sm4_encrypt_gcm_str_base64_aad` | UTF-8 字符串明文 → Base64 记录 |
+| `crossmool_sm4_decrypt_gcm_hex_str_aad` | 解 Hex 记录 → NUL 结尾 UTF-8 明文字符串 |
+| `crossmool_sm4_decrypt_gcm_base64_str_aad` | 解 Base64 记录 → NUL 结尾 UTF-8 明文字符串 |
+
+字符串便捷层遵守同一套「一对函数」约定：**每个 `_aad` 版本是真正实现，不带 `_aad` 的同名
+函数只是委托它并传 `aad = NULL, aad_len = 0`**，因此不关心 AAD 的业务代码照旧用短名字即可，
+两条路径在任何语言里都能互相解（空 AAD ≡ 无 AAD）。
+
+```c
+const unsigned char aad[] = "orderId=20261228";
+char* sealed = NULL;
+crossmool_sm4_encrypt_gcm_hex_aad(key, (const unsigned char*)plaintext, strlen(plaintext),
+                                  aad, sizeof(aad) - 1, &sealed);
+
+unsigned char* opened = NULL;
+size_t opened_len = 0;
+int rc2 = crossmool_sm4_decrypt_gcm_hex_aad(key, sealed, aad, sizeof(aad) - 1,
+                                           &opened, &opened_len);
+if (rc2 == CROSSMOOL_ERR_ENCRYPT_DECRYPT) { /* AAD 或密文被改过，未产出明文 */ }
+
+crossmool_free(sealed);
+crossmool_free(opened);
+```
+
+`aad` 传 `NULL` 时 `aad_len` 必须为 `0`，否则返回 `CROSSMOOL_ERR_INVALID_PARAM`。完整契约见
+`userdoc/public_function_specification.md` §2.5，背景与门禁见 `userdoc/1.7.0-release-notes.md` §4.1。
+
+### SM4-CBC / SM4-ECB（⚠️ DEPRECATED，仅用于兼容老系统）
+
+**新项目禁止使用这两个模式，一律用上面的 GCM。** 它们存在的唯一理由：对接十年前把
+`SM4/CBC/PKCS5Padding` 或 `SM4/ECB/PKCS5Padding` 固化进报文的老系统，改造代价不在你这边。
+
+为什么标死弃用：两者都**没有完整性保护**（密文可被篡改且无法发现）；ECB 还会泄漏明文结构
+（相同明文块 → 相同密文块）；CBC 存在填充预言与块重排风险。本库做了 PKCS#7 填充校验，
+那只是把伤害降到最低，**不构成认证加密**。
+
+C 语言里弃用不只是文档：调用点会直接收到编译器告警（`C4996` / `-Wdeprecated-declarations`）。
+
+```c
+/* 契约（与另外 7 种语言逐字节一致）：key 为 32 个 hex 字符，PKCS#7 填充，
+ * CBC 输出 Hex(IV[16] || 密文)，ECB 输出 Hex(密文)；只有 Hex 一条编码路径 */
+const char* key_hex = "0123456789abcdeffedcba9876543210";
+
+/* CBC：随机 IV（推荐用法），输出自带 IV 前缀，解密侧无需额外传参 */
+char* cbc_hex = NULL;
+crossmool_sm4_encrypt_cbc_hex(key_hex, (const unsigned char*)"legacy payload", 14, &cbc_hex);
+
+/* 需要自己拿 IV（例如日志对账、与别的系统对齐）时用 CBC 专用助手；
+ * 不能用 crossmool_sm4_generate_iv()——那是 GCM 的 12 字节 IV，CBC 会拒绝 */
+unsigned char cbc_iv[CROSSMOOL_SM4_CBC_IV_SIZE];
+crossmool_sm4_generate_cbc_iv(cbc_iv);   /* 16 byte CSPRNG */
+
+unsigned char* plain = NULL;
+size_t plain_len = 0;
+if (crossmool_sm4_decrypt_cbc_hex(key_hex, cbc_hex, &plain, &plain_len) == CROSSMOOL_SUCCESS) {
+    /* plain_len 是去填充后的真实长度；填充非法时返回错误且不产出数据 */
+}
+
+/* 需要复现固定向量时才能指定 IV；业务代码不要用固定 IV
+ * 1.8.0 起 IV 跟在数据（含长度）之后：(key_hex, 明文, 明文长度, 加密 IV, 输出) */
+char* cbc_fixed = NULL;
+crossmool_sm4_encrypt_cbc_hex_iv(key_hex, (const unsigned char*)"legacy payload", 14,
+                                 "000102030405060708090a0b0c0d0e0f", &cbc_fixed);
+
+/* ECB：无 IV，确定性输出 */
+char* ecb_hex = NULL;
+crossmool_sm4_encrypt_ecb_hex(key_hex, (const unsigned char*)"legacy payload", 14, &ecb_hex);
+
+crossmool_free(cbc_hex);
+crossmool_free(cbc_fixed);
+crossmool_free(ecb_hex);
+crossmool_free(plain);
+```
+
+完整线格式、填充规则与各语言函数名见 `userdoc/sm4-cbc-ecb-spec.md`；固定向量见
+`testcase/sm4-modes/vectors.json`。
+
+### 加密并签名（一次调用，跨语言标准姿势）
+
+```c
+/* 签名对象是"输出的密文文本"，不是明文 —— 与其它 7 种语言完全一致
+ * 1.8.0 参数顺序：(加密公钥, 签名私钥, 明文, 字符集, 输出对) */
+crossmool_sm2_cipher_sig_pair_t* pair = NULL;
+crossmool_sm2_encrypt_sign(enc_pub_hex, sign_priv_hex, "order=42", NULL, &pair);
+/* pair->ciphertext / pair->signature 都是库分配的，_hex 视图与之相同 */
+
+/* 六参数顺序：(签名公钥, 解密私钥, 密文, 签名, 字符集, 输出) */
+char* plain = NULL;
+crossmool_sm2_verify_decrypt(sign_pub_hex, dec_priv_hex,
+                             pair->ciphertext, pair->signature, NULL, &plain);
+
+crossmool_free(plain);
+crossmool_sm2_cipher_sig_pair_free(pair);   /* 这是指针版，可以安全调用 */
 ```
 
 ## API 文档
 
 ### SM2 API
 
-- `crossmool_sm2_generate_keypair()`: 生成密钥对
+- `crossmool_sm2_generate_keypair()`: 生成密钥对（指针版，`*_keypair_free()` 释放结构体本身）
+- `crossmool_sm2_generate_keypair_hex()` / `_base64()`: 生成密钥对到**调用方持有**的结构体，`*_keypair_cleanup()` 释放字段
+- `crossmool_sm2_keypair_to_hex()` / `_to_base64()`: 生成/转换 `_hex` / `_base64` 视图
 - `crossmool_sm2_encrypt()`: 加密
 - `crossmool_sm2_decrypt()`: 解密
 - `crossmool_sm2_sign()`: 签名
-- `crossmool_sm2_verify()`: 验签
-- `crossmool_sm2_encrypt_sign()`: 加密并签名
+- `crossmool_sm2_verify()`: 验签，返回 **1 有效 / 0 无效或参数错误**（旧接口，语义含糊）
+- `crossmool_sm2_verify_ex()`: 验签，`0=执行成功（结论在 valid）` / `<0=执行失败`（**推荐**）
+- `crossmool_sm2_encrypt_sign()`: 加密并签名（返回 `cipher_sig_pair_t*`）
 - `crossmool_sm2_verify_decrypt()`: 验签并解密
+- `crossmool_sm2_cipher_sig_pair_free()`: 释放指针版 pair（**不可**用于栈上 pair）
 
 ### SM3 API
 
 - `crossmool_sm3_digest()`: 杂凑计算
 - `crossmool_sm3_hmac()`: HMAC 计算
-- `crossmool_sm3_hmac_verify()`: HMAC 验证
+- `crossmool_sm3_hmac_verify()`: HMAC 验证（1 一致 / 0 不一致）
+- `crossmool_sm3_generate_hmac_key()`: 生成原始字节密钥
+- `crossmool_sm3_generate_hmac_key_hex()`: 生成可直接使用的 HEX 密钥串（1.5.1 新增）
 
 ### SM4 API
 
@@ -191,13 +396,20 @@ free(decrypted);
 - `crossmool_sm4_encrypt_gcm_base64()` / `crossmool_sm4_encrypt_gcm_str_base64()`: GCM 模式加密（Base64）
 - `crossmool_sm4_decrypt_gcm_hex()` / `crossmool_sm4_decrypt_gcm_hex_str()`: GCM 模式解密（Hex）
 - `crossmool_sm4_decrypt_gcm_base64()` / `crossmool_sm4_decrypt_gcm_base64_str()`: GCM 模式解密（Base64）
+- `crossmool_sm4_encrypt_gcm_hex_aad()` / `crossmool_sm4_encrypt_gcm_hex_iv_aad()` / `crossmool_sm4_encrypt_gcm_base64_aad()` / `crossmool_sm4_encrypt_gcm_base64_iv_aad()`: GCM 模式加密（带 AAD，`aad` 末位、`NULL`+`aad_len=0` 即无 AAD）
+- `crossmool_sm4_decrypt_gcm_hex_aad()` / `crossmool_sm4_decrypt_gcm_base64_aad()`: GCM 模式解密（带 AAD，AAD 不一致返回 `CROSSMOOL_ERR_ENCRYPT_DECRYPT`）
+- `crossmool_sm4_encrypt_gcm_str_hex_aad()` / `crossmool_sm4_encrypt_gcm_str_base64_aad()`: 字符串便捷层的 AAD 版（无 `_aad` 的同名函数委托它们并传 `NULL`/`0`）
+- `crossmool_sm4_decrypt_gcm_hex_str_aad()` / `crossmool_sm4_decrypt_gcm_base64_str_aad()`: 字符串便捷层的 AAD 版解密（同一约定）
 
 ### 工具 API
 
+- `crossmool_free()`: **释放库分配的所有内存**（等价于库内部 allocator，替代 `free()`）
 - `crossmool_hex_encode/decode()`: HEX 编解码
 - `crossmool_base64_encode/decode()`: Base64 编解码
+- `crossmool_strdup()`: 可移植的 `strdup`（`_strdup` 只在 MSVC 存在）
 - `crossmool_string_to_bytes()`: 字符串转字节
 - `crossmool_bytes_to_string()`: 字节转字符串
+- `crossmool_secure_zero()`: 恒定不被优化掉的缓冲区擦除
 
 ## 项目结构
 
@@ -244,11 +456,30 @@ c/crossmool/
 - SM3 杂凑算法
 - 编码格式（HEX/Base64）
 
+## 1.8.0 变更（破坏性：仅参数顺序）
+
+1. **参数顺序统一为「密钥 → 数据 → IV / 签名 / AAD → 编码 / 出参」**：`crossmool_sm2_encrypt*` / `decrypt*` / `sign*` / `verify*` / `encrypt_sign*` / `verify_decrypt`、`crossmool_sm3_hmac*`、`crossmool_sm4_encrypt_gcm_*_iv*` / `encrypt_cbc_hex_iv` 全部改为密钥在前、IV 在数据之后；C 的显式 `len` 紧跟其数据，`out` / `out_len` 永远最后。逐条对照见上文「1.8.0 参数顺序变更」。
+2. **函数名、错误码、线格式、内存规则一律不变**：仍然只用 `crossmool_free()` 释放库分配的指针，`CROSSMOOL_ERR_*` 错误码语义不变。
+3. **CBC / ECB 仍是 deprecated**：本版只对齐参数顺序，不改变弃用状态。
+
+## 1.5.1 变更（易用性与正确性修正）
+
+1. **`crossmool_free()` 新增**：库返回的所有指针改用库内 allocator 释放。此前 ReadMe 教用户 `free()`，在 DLL 与 EXE 使用不同 CRT 堆时会导致堆破坏。
+2. **`crossmool_sm2_verify_ex()` 新增**：把"验签执行失败（参数/密钥非法）"与"签名不成立"分开，消除旧接口 `0` 的歧义（旧接口保留，返回值不变）。
+3. **`crossmool_sm2_keypair_cleanup()` 新增**：调用方持有的 `crossmool_sm2_keypair_t` 有了官方清理入口，可重复调用；此前只能用 `*_keypair_free()`，误用在栈结构体上会破坏堆。
+4. **`crossmool_sm3_generate_hmac_key_hex()` 新增**：一次调用得到可直接使用的 HEX HMAC 密钥（此前必须自己再 `crossmool_hex_encode`）。
+5. **`*_generate_keypair_hex()` / `*_generate_keypair()` 现在真的填充 `_hex` 字段**：此前函数名写着 hex，但 `keypair->public_key_hex` 仍是 `NULL`，用户被迫猜"数据其实在 `public_key` 里"。两个字段都会填（各自独立分配），旧代码不受影响。
+6. **`crossmool_strdup()` 新增**：`_strdup()` 只在 MSVC 存在，库内已替换，MinGW/GCC/Clang 不再编译失败。
+7. **`crossmool-config.cmake` 重写**：安装包可以被下游 `find_package(crossmool CONFIG REQUIRED)` 直接使用；GmSSL 依赖按"已有目标 → `GMSSL_ROOT` → 环境变量 → 安装前缀内 `gmssl_install` → 同级 `../gmssl_install`"顺序解析，全部失败时给出可操作的错误信息；新增 `crossmool_copy_runtime(<target>)` 一键部署两个运行期 DLL。
+8. **安装即自洽**：安装规则把构建时用的 GmSSL 整棵树复制到 `<prefix>/gmssl_install`，并把 `gmssl.dll` 放到 `<prefix>/bin`，下游不再需要传任何 `GMSSL_ROOT`。可用 `-DCROSSMOOL_INSTALL_GMSSL=OFF` 关闭。
+9. **ReadMe 重写**：所有示例由 `free()` 改为 `crossmool_free()`；修正 SM4 示例中不存在的 `decrypted_len`；补齐消费者视角的 `find_package` 与 DLL 部署说明。
+9. **测试从 177 增至 193**：新增 `verify_ex`、`generate_hmac_key_hex`、`keypair_cleanup`、`_hex` 视图填充的用例。
+
 ## 1.5.0 变更
 
 1. **空明文加密被拒绝**：`crossmool_sm2_encrypt*` / `crossmool_sm2_encrypt_sign*` 对空明文返回 `CROSSMOOL_ERR_INVALID_PARAM`，且**不产生任何输出缓冲**（1.4.2 会返回空/畸形密文）。解密与 `sign("")`（空消息签名）语义不变，GB/T 32918.2 允许空消息签名。
 2. **敏感缓冲零化**：新增 `crossmool_secure_zero()`（Win32 用 `SecureZeroMemory`，其他平台 `volatile` 逐字节写，避免被优化器消除），库内 SM2 私钥/随机数/KDF 缓冲、SM3 HMAC 上下文与解码后的 key、SM4 扩展密钥与解密明文全部擦除。
-3. **新增固定 IV 加密入口**：`crossmool_sm4_encrypt_gcm_hex_iv(key, iv, plaintext, len, &out)`，用于产生可复现向量（跨语言对拍）。随机 IV 仍是默认路径。
+3. **新增固定 IV 加密入口**：`crossmool_sm4_encrypt_gcm_hex_iv(key, plaintext, len, iv, &out)`（1.8.0 起 IV 在数据之后），用于产生可复现向量（跨语言对拍）。随机 IV 仍是默认路径。
 
 ### ⚠️ 已知陷阱：`crossmool_sm2_cipher_sig_pair_free()`
 
@@ -282,7 +513,7 @@ GPLv3 License
 
 ## 标准发布包结构
 
-crossmool-1.5.0-x64/
+crossmool-1.8.0-x64/
 ├── include/
 │   ├── crossmool.h
 │   ├── crossmool_error.h

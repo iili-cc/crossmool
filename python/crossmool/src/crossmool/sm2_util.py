@@ -12,6 +12,14 @@ from crossmool.encoding import (
     utf8_to_bytes,
 )
 from crossmool.der import DerReader
+from crossmool._gmssl_compat import require_private_api
+
+# gmssl 私有 API 的存在性在导入期一次性检查（见 crossmool/_gmssl_compat.py）。
+# 这些名字不受 gmssl 版本约束保护，缺失时应当立刻得到点名到具体 API 的错误。
+_KG = require_private_api(sm2.CryptSM2, '_kg', 'gmssl.sm2.CryptSM2')
+_SM3_Z = require_private_api(sm2.CryptSM2, '_sm3_z', 'gmssl.sm2.CryptSM2')
+_SIGN = require_private_api(sm2.CryptSM2, 'sign', 'gmssl.sm2.CryptSM2')
+_SM3_KDF = require_private_api(sm3, 'sm3_kdf', 'gmssl.sm3')
 
 # SM2 signature/verification user ID (kept identical to Java BouncyCastle)
 USER_ID = b"1234567812345678"
@@ -37,6 +45,11 @@ _CURVE_N = int(_CURVE['n'], 16)
 # fresh CSPRNG nonce; the retry probability is negligible, so this bound is
 # only a safety net against a broken RNG.
 _MAX_NONCE_ATTEMPTS = 64
+
+# 对外唯一的解密失败文案（与 JavaScript 完全一致）。区分 "C1 不可用 / KDF 全零 /
+# C3 不匹配" 等于把解密状态泄露给调用方（可用于 oracle 式探测），因此细节只保留在
+# 异常链的 __cause__ 里，供日志与调试使用，不进入 message。
+DECRYPT_FAILED_MESSAGE = 'SM2 decrypt failed: invalid ciphertext or wrong key'
 
 
 def _scalar_hex(value: int) -> str:
@@ -74,7 +87,13 @@ def _point_bytes_on_curve(point_bytes: bytes) -> bool:
 
 
 def _check_private_scalar(private_hex: str, upper: int) -> int:
-    """Validate 1 <= d <= upper for an SM2 private scalar and return it."""
+    """Validate 1 <= d <= upper for an SM2 private scalar and return it.
+
+    ``upper`` is n - 2 on purpose (GB/T 32918.1): SM2 signing needs the inverse of
+    (1 + d) mod n, and d = n - 1 makes (1 + d) congruent to 0 mod n, so such a key can
+    never sign. Rejecting it here gives a clear ValueError instead of a failure deep
+    inside the signature computation.
+    """
     d = int(private_hex, 16)
     if not 1 <= d <= upper:
         raise ValueError('Invalid SM2 private key: scalar out of range [1, %d]' % upper)
@@ -83,9 +102,9 @@ def _check_private_scalar(private_hex: str, upper: int) -> int:
 
 def _derive_public_key_hex(private_hex: str) -> str:
     """Compute the public point d*G and return it as 04||X||Y hex (130 chars)."""
-    d = _check_private_scalar(private_hex, _CURVE_N - 1)
+    d = _check_private_scalar(private_hex, _CURVE_N - 2)
     temp = sm2.CryptSM2(private_key=private_hex, public_key='')
-    point = temp._kg(d, _CURVE['g'])
+    point = _KG(temp, d, _CURVE['g'])
     if point is None or len(point) != 128:
         raise ValueError('Failed to derive the SM2 public key')
     return '04' + point
@@ -95,7 +114,7 @@ def _kdf(xy_hex: str, out_len: int) -> bytes:
     """SM2 KDF (SM3 based), returning out_len bytes of keystream."""
     if out_len <= 0:
         return b''
-    return bytes.fromhex(sm3.sm3_kdf(xy_hex.encode('utf8'), out_len))
+    return bytes.fromhex(_SM3_KDF(xy_hex.encode('utf8'), out_len))
 
 
 def _sm3_hex(data: bytes) -> bytes:
@@ -139,6 +158,31 @@ def _split_ciphertext(cipher_bytes: bytes):
     # (~2^-128); the canonical 0x04-prefixed form wins that tie.
     chosen = candidates[0] if candidates[0][0] == '04' else candidates[-1]
     return chosen[1], chosen[2], chosen[3]
+
+
+def _decrypt_ciphertext(cipher_bytes: bytes, priv_hex: str, pub_hex: str) -> bytes:
+    """SM2 解密主流程（C1C3C2）。
+
+    这里的失败原因只在内部使用：C1 不可用 / KDF 全零 / C3 不匹配会被
+    :meth:`SM2Util.decrypt_from_hex` 统一成一句对外文案，原因保留在异常链里。
+    """
+    c1_hex, c3, c2 = _split_ciphertext(cipher_bytes)
+
+    crypt = _new_crypt(private_key=priv_hex, public_key_hex=pub_hex, mode=1)
+    xy = _KG(crypt, int(priv_hex, 16), c1_hex)
+    if xy is None or len(xy) != 128:
+        raise ValueError('Invalid SM2 ciphertext: C1 is not a usable point')
+    x2, y2 = xy[:64], xy[64:]
+
+    t = _kdf(xy, len(c2))
+    if not t or not any(t):
+        raise ValueError('SM2 decryption failed: KDF output is all zero')
+    plaintext = bytes(a ^ b for a, b in zip(c2, t))
+
+    expected_c3 = _sm3_hex(bytes.fromhex(x2) + plaintext + bytes.fromhex(y2))
+    if not compare_digest(expected_c3, c3):
+        raise ValueError('SM2 decryption failed: C3 verification failed')
+    return plaintext
 
 
 def _decompress_pub_hex(compressed_hex: str) -> str:
@@ -215,21 +259,30 @@ def sm2_public_key_to_raw_hex(key_input) -> str:
     # X.509 SPKI DER format (starts with 0x30)
     if len(b) > 2 and b[0] == 0x30:
         try:
-            spki = DerReader(b).read_sequence()
-            # Read algorithm identifier (SEQUENCE)
+            reader = DerReader(b)
+            spki = reader.read_sequence()
+            if not reader.eof():
+                raise ValueError('trailing bytes after SubjectPublicKeyInfo')
+            # AlgorithmIdentifier must be id-ecPublicKey with the sm2p256v1 curve.
+            # 只读掉两个 OID 不校验值，会让 P-256 / secp256k1 的公钥一路走到
+            # "点不在 SM2 曲线上"甚至算出错误结果；这里必须逐项比对。
             alg = spki.read_sequence()
-            try:
-                _ = alg.read_oid()  # EC OID
-            except Exception:
-                pass
-            try:
-                _ = alg.read_oid()  # Curve OID
-            except Exception:
-                pass
+            alg_oid = alg.read_oid()
+            # 先校验算法 OID 再读曲线 OID：RSA 之类的 KeyInfo 只有一个 OID，
+            # 顺序反了会把"不是 EC 公钥"报成 DER 解析错误。
+            if alg_oid != OID_EC_PUBLIC_KEY:
+                raise ValueError('unexpected public key algorithm OID: %s' % alg_oid)
+            curve_oid = alg.read_oid()
+            if curve_oid != OID_SM2_CURVE:
+                raise ValueError('unexpected curve OID: %s' % curve_oid)
+            if not alg.eof():
+                raise ValueError('trailing bytes in AlgorithmIdentifier')
             # Read public key BIT STRING
             unused_bits, data = spki.read_bit_string()
             if unused_bits != 0:
                 raise ValueError('Unsupported BIT STRING with unused bits')
+            if not spki.eof():
+                raise ValueError('trailing bytes after subjectPublicKey')
             raw = bytes_to_hex(data)
             return _ensure_uncompressed_pubhex(raw)
         except Exception as e:
@@ -445,7 +498,7 @@ class SM2Util:
         }
 
     @staticmethod
-    def encrypt_to_hex(content: bytes, public_key) -> str:
+    def encrypt_to_hex(public_key, content: bytes) -> str:
         """
         Encrypt SM2 plaintext (C1C3C2 format, compatible with Java/Go).
 
@@ -463,8 +516,8 @@ class SM2Util:
         crypt = _new_crypt(private_key='', public_key_hex=pub_hex, mode=1)
         for _ in range(_MAX_NONCE_ATTEMPTS):
             k = int(_random_scalar_hex(1, _CURVE_N - 1), 16)
-            c1 = crypt._kg(k, _CURVE['g'])
-            xy = crypt._kg(k, crypt.public_key)
+            c1 = _KG(crypt, k, _CURVE['g'])
+            xy = _KG(crypt, k, crypt.public_key)
             if c1 is None or xy is None:
                 continue
             x2, y2 = xy[:64], xy[64:]
@@ -478,22 +531,22 @@ class SM2Util:
         raise ValueError('SM2 encryption failed: no usable nonce generated')
 
     @staticmethod
-    def encrypt_to_bytes(content: bytes, public_key) -> bytes:
+    def encrypt_to_bytes(public_key, content: bytes) -> bytes:
         """Encrypt SM2 plaintext and return the C1C3C2 ciphertext bytes."""
-        return bytes.fromhex(SM2Util.encrypt_to_hex(content, public_key))
+        return bytes.fromhex(SM2Util.encrypt_to_hex(public_key, content))
 
     @staticmethod
-    def decrypt_from_bytes(cipher_bytes: bytes, private_key) -> bytes:
+    def decrypt_from_bytes(private_key, cipher_bytes: bytes) -> bytes:
         """Decrypt C1C3C2 ciphertext bytes and return the plaintext bytes."""
-        return SM2Util.decrypt_from_hex(cipher_bytes.hex(), private_key)
+        return SM2Util.decrypt_from_hex(private_key, cipher_bytes.hex())
 
     @staticmethod
-    def encrypt_to_base64(content: bytes, public_key) -> str:
-        hex_out = SM2Util.encrypt_to_hex(content, public_key)
+    def encrypt_to_base64(public_key, content: bytes) -> str:
+        hex_out = SM2Util.encrypt_to_hex(public_key, content)
         return bytes_to_base64(bytes.fromhex(hex_out))
 
     @staticmethod
-    def decrypt_from_hex(cipher_hex: str, private_key, public_key=None) -> bytes:
+    def decrypt_from_hex(private_key, cipher_hex: str, public_key=None) -> bytes:
         """
         Decrypt SM2 ciphertext (C1C3C2 format, compatible with Java/Go/Python).
 
@@ -507,6 +560,7 @@ class SM2Util:
         ValueError instead of returning garbage plaintext.
         """
         priv_hex = sm2_private_key_to_raw_hex(private_key)
+        # 私钥格式/范围错误属于调用方参数错误，必须原样抛出，不能被解密失败文案掩盖。
         _check_private_scalar(priv_hex, _CURVE_N - 1)
 
         # get or derive the public key
@@ -515,35 +569,20 @@ class SM2Util:
         else:
             pub_hex = _derive_public_key_hex(priv_hex)
 
-        cipher_bytes = hex_to_bytes(cipher_hex)
-        c1_hex, c3, c2 = _split_ciphertext(cipher_bytes)
-
-        crypt = _new_crypt(private_key=priv_hex, public_key_hex=pub_hex, mode=1)
-        xy = crypt._kg(int(priv_hex, 16), c1_hex)
-        if xy is None or len(xy) != 128:
-            raise ValueError('Invalid SM2 ciphertext: C1 is not a usable point')
-        x2, y2 = xy[:64], xy[64:]
-
-        t = _kdf(xy, len(c2))
-        if not t or not any(t):
-            raise ValueError('SM2 decryption failed: KDF output is all zero')
-        plaintext = bytes(a ^ b for a, b in zip(c2, t))
-
-        expected_c3 = _sm3_hex(bytes.fromhex(x2) + plaintext + bytes.fromhex(y2))
-        if not compare_digest(expected_c3, c3):
-            raise ValueError(
-                'SM2 decryption failed: C3 verification failed '
-                '(ciphertext tampered or wrong private key)'
-            )
-        return plaintext
+        try:
+            return _decrypt_ciphertext(hex_to_bytes(cipher_hex), priv_hex, pub_hex)
+        except ValueError as exc:
+            # 单一失败文案 + 保留原始原因：调用方无法从 message 区分失败类型，
+            # 但 __cause__ 里仍有 "C1 不可用 / KDF 全零 / C3 不匹配" 的具体信息。
+            raise ValueError(DECRYPT_FAILED_MESSAGE) from exc
 
     @staticmethod
-    def decrypt_from_base64(cipher_b64: str, private_key) -> bytes:
+    def decrypt_from_base64(private_key, cipher_b64: str) -> bytes:
         cipher_bytes = base64_to_bytes(cipher_b64)
-        return SM2Util.decrypt_from_hex(bytes_to_hex(cipher_bytes), private_key)
+        return SM2Util.decrypt_from_hex(private_key, bytes_to_hex(cipher_bytes))
 
     @staticmethod
-    def sign_to_der(content: bytes, private_key) -> bytes:
+    def sign_to_der(private_key, content: bytes) -> bytes:
         """
         Sign SM2 plaintext and return a DER-encoded signature.
         Java: SM2Signer uses USER_ID="1234567812345678".
@@ -561,12 +600,12 @@ class SM2Util:
 
         crypt = _new_crypt(private_key=priv_hex, public_key_hex=pub_hex)
         # e = SM3(Z || M)
-        e = bytes.fromhex(crypt._sm3_z(content))
+        e = bytes.fromhex(_SM3_Z(crypt, content))
 
         sig_raw = None
         for _ in range(_MAX_NONCE_ATTEMPTS):
             k_hex = _random_scalar_hex(1, _CURVE_N - 1)
-            sig_raw = crypt.sign(e, k_hex)
+            sig_raw = _SIGN(crypt, e, k_hex)
             if sig_raw is not None:
                 break
         if sig_raw is None:
@@ -579,15 +618,15 @@ class SM2Util:
         return raw_rs_to_der(r, s)
 
     @staticmethod
-    def sign_to_hex(content: bytes, private_key) -> str:
-        return SM2Util.sign_to_der(content, private_key).hex()
+    def sign_to_hex(private_key, content: bytes) -> str:
+        return SM2Util.sign_to_der(private_key, content).hex()
 
     @staticmethod
-    def sign_to_base64(content: bytes, private_key) -> str:
-        return bytes_to_base64(SM2Util.sign_to_der(content, private_key))
+    def sign_to_base64(private_key, content: bytes) -> str:
+        return bytes_to_base64(SM2Util.sign_to_der(private_key, content))
 
     @staticmethod
-    def verify(content: bytes, public_key, signature) -> bool:
+    def verify(public_key, content: bytes, signature) -> bool:
         """
         Verify an SM2 signature.
         Java: SM2Signer uses USER_ID="1234567812345678".
@@ -632,45 +671,45 @@ class SM2Util:
 
     # convenience wrappers similar to Java API
     @staticmethod
-    def encrypt(content: str, public_key, to_base64: bool = False) -> str:
+    def encrypt(public_key, content: str, to_base64: bool = False) -> str:
         b = utf8_to_bytes(content)
-        return SM2Util.encrypt_to_base64(b, public_key) if to_base64 else SM2Util.encrypt_to_hex(b, public_key)
+        return SM2Util.encrypt_to_base64(public_key, b) if to_base64 else SM2Util.encrypt_to_hex(public_key, b)
 
     @staticmethod
-    def decrypt(cipher_text: str, private_key) -> str:
+    def decrypt(private_key, cipher_text: str) -> str:
         s = cipher_text.strip()
         if is_hex_string(s):
-            dec = SM2Util.decrypt_from_hex(s, private_key)
+            dec = SM2Util.decrypt_from_hex(private_key, s)
         else:
-            dec = SM2Util.decrypt_from_base64(s, private_key)
+            dec = SM2Util.decrypt_from_base64(private_key, s)
         return dec.decode('utf-8')
 
     @staticmethod
-    def sign(content: str, private_key, to_base64: bool = False) -> str:
+    def sign(private_key, content: str, to_base64: bool = False) -> str:
         b = utf8_to_bytes(content)
         if to_base64:
-            return SM2Util.sign_to_base64(b, private_key)
-        return SM2Util.sign_to_hex(b, private_key)
+            return SM2Util.sign_to_base64(private_key, b)
+        return SM2Util.sign_to_hex(private_key, b)
 
     @staticmethod
-    def verify_str(content: str, public_key, signature: str) -> bool:
-        return SM2Util.verify(utf8_to_bytes(content), public_key, signature)
+    def verify_str(public_key, content: str, signature: str) -> bool:
+        return SM2Util.verify(public_key, utf8_to_bytes(content), signature)
 
     # ────────────────── Encrypt+Sign / Verify+Decrypt ──────────────────
 
     @staticmethod
-    def encrypt_sign(content: str, enc_public_key, sign_private_key, to_base64: bool = False) -> dict:
+    def encrypt_sign(enc_public_key, sign_private_key, content: str, to_base64: bool = False) -> dict:
         """Encrypt and sign UTF-8 content. Returns {'ciphertext': ..., 'signature': ...}."""
-        ct = SM2Util.encrypt(content, enc_public_key, to_base64=to_base64)
-        sig = SM2Util.sign(ct, sign_private_key, to_base64=to_base64)
+        ct = SM2Util.encrypt(enc_public_key, content, to_base64=to_base64)
+        sig = SM2Util.sign(sign_private_key, ct, to_base64=to_base64)
         return {'ciphertext': ct, 'signature': sig}
 
     @staticmethod
-    def verify_decrypt(ciphertext: str, signature: str, sign_public_key, dec_private_key) -> str:
+    def verify_decrypt(sign_public_key, dec_private_key, ciphertext: str, signature: str) -> str:
         """Verify signature then decrypt. Returns UTF-8 plaintext."""
-        if not SM2Util.verify_str(ciphertext, sign_public_key, signature):
+        if not SM2Util.verify_str(sign_public_key, ciphertext, signature):
             raise ValueError('SM2 signature verification failed')
-        return SM2Util.decrypt(ciphertext, dec_private_key)
+        return SM2Util.decrypt(dec_private_key, ciphertext)
 
     # ────────────────── PEM Export / Import ──────────────────
 

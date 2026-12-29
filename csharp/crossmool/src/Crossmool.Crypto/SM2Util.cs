@@ -27,8 +27,10 @@ namespace Crossmool.Crypto
         private static readonly byte[] UserId = Encoding.UTF8.GetBytes("1234567812345678");
 
         /// <summary>
-        /// Valid private scalars are 1 &lt;= d &lt;= n-2 (n-1 and n are rejected, as
-        /// they produce degenerate/unusable keys).
+        /// Largest private scalar accepted on import: 1 &lt;= d &lt;= n-2. The bound is not
+        /// cosmetic — SM2 signing needs the inverse of (1 + d) mod n, and d = n-1 makes
+        /// (1 + d) ≡ 0 mod n, so a key with d = n-1 can never sign. It is refused here with a
+        /// typed error instead of surfacing later as "BigInteger not invertible" from the signer.
         /// </summary>
         private static readonly BigInteger MaxPrivateScalar;
 
@@ -72,6 +74,17 @@ namespace Crossmool.Crypto
             }
 
             // Raw SEC1 point: 65-byte uncompressed (0x04 || X || Y) or 33-byte compressed.
+            // A bare 64-byte X || Y record (no 0x04 prefix) is also accepted: it is the format
+            // other crossmool languages emit for a "raw" public key, and rejecting it here would
+            // turn a pure encoding difference into an interop failure.
+            if (keyBytes.Length == 64)
+            {
+                var prefixed = new byte[65];
+                prefixed[0] = 0x04;
+                Buffer.BlockCopy(keyBytes, 0, prefixed, 1, 64);
+                keyBytes = prefixed;
+            }
+
             try
             {
                 var pubPoint = Sm2Domain.Curve.DecodePoint(keyBytes);
@@ -161,7 +174,7 @@ namespace Crossmool.Crypto
 
         #region Encrypt
 
-        public static byte[] encrypt(byte[] originalTextBytes, byte[] publicKeyBytes)
+        public static byte[] encrypt(byte[] publicKeyBytes, byte[] originalTextBytes)
         {
             if (originalTextBytes == null) throw new ArgumentNullException(nameof(originalTextBytes));
             if (publicKeyBytes == null) throw new ArgumentNullException(nameof(publicKeyBytes));
@@ -176,31 +189,31 @@ namespace Crossmool.Crypto
             return engine.ProcessBlock(originalTextBytes, 0, originalTextBytes.Length);
         }
 
-        public static string encrypt(string originalText, string publicKeyString, bool toBase64 = false)
+        public static string encrypt(string publicKeyString, string originalText, bool toBase64 = false)
         {
             if (string.IsNullOrEmpty(originalText))
                 throw new ArgumentException("plaintext must not be empty", nameof(originalText));
             var input = EncodingUtils.Utf8GetBytes(originalText);
             var pubBytes = EncodingUtils.ParseBase64OrHex(publicKeyString);
-            var output = encrypt(input, pubBytes);
+            var output = encrypt(pubBytes, input);
             return toBase64 ? EncodingUtils.ToBase64(output) : EncodingUtils.ToHex(output);
         }
 
-        public static string encryptToHex(string originalText, string publicKeyString)
+        public static string encryptToHex(string publicKeyString, string originalText)
         {
-            return encrypt(originalText, publicKeyString, false);
+            return encrypt(publicKeyString, originalText, false);
         }
 
-        public static string encryptToBase64(string originalText, string publicKeyString)
+        public static string encryptToBase64(string publicKeyString, string originalText)
         {
-            return encrypt(originalText, publicKeyString, true);
+            return encrypt(publicKeyString, originalText, true);
         }
 
         #endregion
 
         #region Decrypt
 
-        public static byte[] decrypt(byte[] encryptedTextBytes, byte[] privateKeyBytes)
+        public static byte[] decrypt(byte[] privateKeyBytes, byte[] encryptedTextBytes)
         {
             if (encryptedTextBytes == null) throw new ArgumentNullException(nameof(encryptedTextBytes));
             if (privateKeyBytes == null) throw new ArgumentNullException(nameof(privateKeyBytes));
@@ -208,38 +221,56 @@ namespace Crossmool.Crypto
             var privKey = ParsePrivateKey(privateKeyBytes);
             var engine = new SM2Engine(SM2Engine.Mode.C1C3C2);
             engine.Init(false, privKey);
-            return engine.ProcessBlock(encryptedTextBytes, 0, encryptedTextBytes.Length);
+
+            // The engine signals every tamper/integrity failure (bad point, C3 mismatch, wrong
+            // length) with BouncyCastle's InvalidCipherTextException. That type must not reach
+            // the caller: it exposes our dependency and callers cannot catch it without taking
+            // a BouncyCastle reference. Same rule as SM4 CBC/ECB padding and GCM tag failures.
+            try
+            {
+                return engine.ProcessBlock(encryptedTextBytes, 0, encryptedTextBytes.Length);
+            }
+            catch (InvalidCipherTextException ex)
+            {
+                throw new SM2AuthenticationException(
+                    "SM2 decrypt failed: invalid ciphertext or wrong key", ex);
+            }
+            catch (CryptoException ex)
+            {
+                throw new SM2AuthenticationException(
+                    "SM2 decrypt failed: invalid ciphertext or wrong key", ex);
+            }
         }
 
-        public static string decrypt(string encryptedText, string privateKeyString)
+        public static string decrypt(string privateKeyString, string encryptedText)
         {
-            return decrypt(encryptedText, privateKeyString, TextFormat.Auto);
+            return decrypt(privateKeyString, encryptedText, TextFormat.Auto);
         }
 
         /// <summary>
         /// Decrypt an SM2 C1C3C2 ciphertext held in a text record.
         /// </summary>
-        /// <param name="encryptedText">Ciphertext text: Hex or Base64.</param>
         /// <param name="privateKeyString">Private key as Hex or Base64.</param>
+        /// <param name="encryptedText">Ciphertext text: Hex or Base64.</param>
         /// <param name="ciphertextFormat">
         /// Encoding of <paramref name="encryptedText"/>. <see cref="TextFormat.Auto"/> detects it
         /// from the record structure (see <see cref="TextFormat"/> for the exact rules); an
         /// explicit <see cref="TextFormat.Hex"/> / <see cref="TextFormat.Base64"/> never falls
         /// back to the other encoding and fails with <see cref="FormatException"/> on a mismatch.
         /// </param>
-        public static string decrypt(string encryptedText, string privateKeyString, TextFormat ciphertextFormat)
+        public static string decrypt(string privateKeyString, string encryptedText, TextFormat ciphertextFormat)
         {
             var cipherBytes = EncodingUtils.DecodeCiphertext(encryptedText, ciphertextFormat, IsWellFormedCiphertext);
             var privBytes = EncodingUtils.ParseBase64OrHex(privateKeyString);
-            var plain = decrypt(cipherBytes, privBytes);
+            var plain = decrypt(privBytes, cipherBytes);
             return EncodingUtils.Utf8GetString(plain);
         }
 
-        public static string decryptFromHex(string encryptedTextHex, string privateKeyString)
+        public static string decryptFromHex(string privateKeyString, string encryptedTextHex)
         {
             var cipherBytes = EncodingUtils.DecodeCiphertext(encryptedTextHex, TextFormat.Hex);
             var privBytes = EncodingUtils.ParseBase64OrHex(privateKeyString);
-            var plain = decrypt(cipherBytes, privBytes);
+            var plain = decrypt(privBytes, cipherBytes);
             return EncodingUtils.Utf8GetString(plain);
         }
 
@@ -247,7 +278,7 @@ namespace Crossmool.Crypto
 
         #region Sign
 
-        public static byte[] sign(byte[] messageBytes, byte[] privateKeyBytes)
+        public static byte[] sign(byte[] privateKeyBytes, byte[] messageBytes)
         {
             if (messageBytes == null) throw new ArgumentNullException(nameof(messageBytes));
             if (privateKeyBytes == null) throw new ArgumentNullException(nameof(privateKeyBytes));
@@ -260,29 +291,29 @@ namespace Crossmool.Crypto
             return signer.GenerateSignature();
         }
 
-        public static string sign(string message, string privateKeyString, bool toBase64 = false)
+        public static string sign(string privateKeyString, string message, bool toBase64 = false)
         {
             var messageBytes = EncodingUtils.Utf8GetBytes(message ?? string.Empty);
             var privBytes = EncodingUtils.ParseBase64OrHex(privateKeyString);
-            var signature = sign(messageBytes, privBytes);
+            var signature = sign(privBytes, messageBytes);
             return toBase64 ? EncodingUtils.ToBase64(signature) : EncodingUtils.ToHex(signature);
         }
 
-        public static string signToHex(string message, string privateKeyString)
+        public static string signToHex(string privateKeyString, string message)
         {
-            return sign(message, privateKeyString, false);
+            return sign(privateKeyString, message, false);
         }
 
-        public static string signToBase64(string message, string privateKeyString)
+        public static string signToBase64(string privateKeyString, string message)
         {
-            return sign(message, privateKeyString, true);
+            return sign(privateKeyString, message, true);
         }
 
         #endregion
 
         #region Verify
 
-        public static bool verify(byte[] messageBytes, byte[] signatureBytes, byte[] publicKeyBytes)
+        public static bool verify(byte[] publicKeyBytes, byte[] messageBytes, byte[] signatureBytes)
         {
             if (messageBytes == null) throw new ArgumentNullException(nameof(messageBytes));
             if (signatureBytes == null) throw new ArgumentNullException(nameof(signatureBytes));
@@ -327,33 +358,33 @@ namespace Crossmool.Crypto
             return false;
         }
 
-        public static bool verify(string message, string signatureString, string publicKeyString)
+        public static bool verify(string publicKeyString, string message, string signatureString)
         {
             var messageBytes = EncodingUtils.Utf8GetBytes(message ?? string.Empty);
             var signatureBytes = EncodingUtils.ParseBase64OrHex(signatureString);
             var pubBytes = EncodingUtils.ParseBase64OrHex(publicKeyString);
-            return verify(messageBytes, signatureBytes, pubBytes);
+            return verify(pubBytes, messageBytes, signatureBytes);
         }
 
         #endregion
 
         #region EncryptSign
 
-        public static (byte[] ciphertext, byte[] signature) encryptSign(byte[] messageBytes, byte[] publicKeyBytes, byte[] privateKeyBytes)
+        public static (byte[] ciphertext, byte[] signature) encryptSign(byte[] publicKeyBytes, byte[] privateKeyBytes, byte[] messageBytes)
         {
             if (messageBytes == null) throw new ArgumentNullException(nameof(messageBytes));
             if (messageBytes.Length == 0)
                 throw new ArgumentException("plaintext must not be empty", nameof(messageBytes));
 
-            var ciphertext = encrypt(messageBytes, publicKeyBytes);
+            var ciphertext = encrypt(publicKeyBytes, messageBytes);
             // Interop contract: the signature covers the ciphertext TEXT record that the
             // caller receives, not the raw ciphertext bytes. This overload has no encoding
             // parameter, so it signs the default (lower-case Hex) text form.
-            var signature = sign(EncodingUtils.Utf8GetBytes(EncodingUtils.ToHex(ciphertext)), privateKeyBytes);
+            var signature = sign(privateKeyBytes, EncodingUtils.Utf8GetBytes(EncodingUtils.ToHex(ciphertext)));
             return (ciphertext, signature);
         }
 
-        public static (string ciphertext, string signature) encryptSign(string message, string publicKeyString, string privateKeyString, bool toBase64 = false)
+        public static (string ciphertext, string signature) encryptSign(string publicKeyString, string privateKeyString, string message, bool toBase64 = false)
         {
             if (string.IsNullOrEmpty(message))
                 throw new ArgumentException("plaintext must not be empty", nameof(message));
@@ -362,11 +393,11 @@ namespace Crossmool.Crypto
             var pubBytes = EncodingUtils.ParseBase64OrHex(publicKeyString);
             var privBytes = EncodingUtils.ParseBase64OrHex(privateKeyString);
 
-            var cipherBytes = encrypt(messageBytes, pubBytes);
+            var cipherBytes = encrypt(pubBytes, messageBytes);
             // Sign the exact text record that is returned below (Hex or Base64), so the
             // emitted ciphertext and the signed domain can never drift apart.
             var cipherText = toBase64 ? EncodingUtils.ToBase64(cipherBytes) : EncodingUtils.ToHex(cipherBytes);
-            var sigBytes = sign(EncodingUtils.Utf8GetBytes(cipherText), privBytes);
+            var sigBytes = sign(privBytes, EncodingUtils.Utf8GetBytes(cipherText));
 
             return (
                 cipherText,
@@ -378,19 +409,19 @@ namespace Crossmool.Crypto
 
         #region VerifyDecrypt
 
-        public static string verifyDecrypt(string ciphertextString, string signatureString, string signPublicKeyString, string decPrivateKeyString)
+        public static string verifyDecrypt(string signPublicKeyString, string decPrivateKeyString, string ciphertextString, string signatureString)
         {
-            return verifyDecrypt(ciphertextString, signatureString, signPublicKeyString, decPrivateKeyString, TextFormat.Auto);
+            return verifyDecrypt(signPublicKeyString, decPrivateKeyString, ciphertextString, signatureString, TextFormat.Auto);
         }
 
         /// <summary>
         /// Verify that <paramref name="signatureString"/> authenticates the ciphertext TEXT record,
         /// then decrypt it.
         /// </summary>
-        /// <param name="ciphertextString">Ciphertext text: Hex or Base64.</param>
-        /// <param name="signatureString">SM2 signature (DER Hex/Base64) over the ciphertext text.</param>
         /// <param name="signPublicKeyString">Signer public key.</param>
         /// <param name="decPrivateKeyString">Recipient private key.</param>
+        /// <param name="ciphertextString">Ciphertext text: Hex or Base64.</param>
+        /// <param name="signatureString">SM2 signature (DER Hex/Base64) over the ciphertext text.</param>
         /// <param name="ciphertextFormat">
         /// Encoding of <paramref name="ciphertextString"/>.
         /// <see cref="TextFormat.Auto"/> keeps the 1.4.2 result for every well formed record but
@@ -402,8 +433,8 @@ namespace Crossmool.Crypto
         /// <see cref="FormatException"/> (wrong text) or <see cref="SM2AuthenticationException"/>
         /// (text decodes but does not authenticate) rather than returning a wrong plaintext.
         /// </param>
-        public static string verifyDecrypt(string ciphertextString, string signatureString, string signPublicKeyString,
-            string decPrivateKeyString, TextFormat ciphertextFormat)
+        public static string verifyDecrypt(string signPublicKeyString, string decPrivateKeyString, string ciphertextString,
+            string signatureString, TextFormat ciphertextFormat)
         {
             if (ciphertextString == null) throw new ArgumentNullException(nameof(ciphertextString));
 
@@ -422,7 +453,7 @@ namespace Crossmool.Crypto
 
             var signedText = resolvedFormat == TextFormat.Hex ? EncodingUtils.ToHex(cipherBytes) : text;
 
-            bool verified = verify(signedText, signatureString, signPublicKeyString);
+            bool verified = verify(signPublicKeyString, signedText, signatureString);
             if (!verified)
             {
                 // Never echo ciphertext bodies (or key material) in exception messages.
@@ -430,7 +461,7 @@ namespace Crossmool.Crypto
                     $"SM2 verify failed: signature does not match the ciphertext (ciphertext length={cipherBytes.Length} bytes)");
             }
 
-            return EncodingUtils.Utf8GetString(decrypt(cipherBytes, EncodingUtils.ParseBase64OrHex(decPrivateKeyString)));
+            return EncodingUtils.Utf8GetString(decrypt(EncodingUtils.ParseBase64OrHex(decPrivateKeyString), cipherBytes));
         }
 
         /// <summary>

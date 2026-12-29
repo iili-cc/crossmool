@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(crossmool-c VERSION 1.5.0 LANGUAGES C)
+project(crossmool-c VERSION 1.8.0 LANGUAGES C)
 # 设置 C 语言标准为 C17
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -155,6 +155,27 @@ configure_file(
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/crossmool.pc
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig
 )
+
+# Bundle the GmSSL install this build linked against into <prefix>/gmssl_install,
+# so that a downstream `find_package(crossmool CONFIG REQUIRED)` resolves its
+# dependency without any extra -D flag. crossmool-config.cmake looks there
+# first, then falls back to GMSSL_ROOT / the environment.
+# Turn it off (-DCROSSMOOL_INSTALL_GMSSL=OFF) when GmSSL is already installed
+# system-wide and should not be shipped twice.
+option(CROSSMOOL_INSTALL_GMSSL "Install the GmSSL dependency tree into <prefix>/gmssl_install" ON)
+if(CROSSMOOL_INSTALL_GMSSL AND EXISTS "${GMSSL_ROOT}/include/gmssl/sm2.h")
+    install(DIRECTORY "${GMSSL_ROOT}/"
+        DESTINATION gmssl_install
+        USE_SOURCE_PERMISSIONS
+        PATTERN "*.pdb" EXCLUDE
+    )
+    message(STATUS "GmSSL will be installed to <prefix>/gmssl_install")
+    # Also drop gmssl.dll next to crossmool.dll: a consumer only has to copy one
+    # directory to satisfy the loader.
+    if(EXISTS "${GMSSL_DLL}")
+        install(FILES "${GMSSL_DLL}" DESTINATION ${CMAKE_INSTALL_BINDIR})
+    endif()
+endif()
 # 测试
 if(BUILD_TESTS)
     enable_testing()

@@ -34,10 +34,10 @@ class SM2DecryptContractTest {
     void wrongPrivateKeyThrowsTypedDecryptException() {
         SerialKeyPair encryptionKeyPair = SM2Util.generateKeyPairHex();
         SerialKeyPair otherKeyPair = SM2Util.generateKeyPairHex();
-        String cipherText = SM2Util.encrypt(MSG, encryptionKeyPair.getPublicKey());
+        String cipherText = SM2Util.encrypt(encryptionKeyPair.getPublicKey(), MSG);
 
         Throwable error = assertThrows(SM2DecryptException.class,
-                () -> SM2Util.decrypt(cipherText, otherKeyPair.getPrivateKey()),
+                () -> SM2Util.decrypt(otherKeyPair.getPrivateKey(), cipherText),
                 "decrypting with a non-matching private key must fail the C3 check");
         assertFalse(error instanceof IllegalArgumentException,
                 "integrity failure must be distinguishable from an invalid-parameter exception");
@@ -48,24 +48,24 @@ class SM2DecryptContractTest {
     @Test
     void tamperedC3ThrowsTypedDecryptException() {
         SerialKeyPair keyPair = SM2Util.generateKeyPairHex();
-        byte[] cipherBytes = HexUtil.decodeHexStr(SM2Util.encrypt(MSG, keyPair.getPublicKey()));
+        byte[] cipherBytes = HexUtil.decodeHexStr(SM2Util.encrypt(keyPair.getPublicKey(), MSG));
         assertTrue(cipherBytes.length > C1_LENGTH + C3_LENGTH, "precondition: C1||C3||C2 layout");
 
         byte[] tampered = cipherBytes.clone();
         tampered[C1_LENGTH] ^= 0x01; // first byte of C3
         assertThrows(SM2DecryptException.class,
-                () -> SM2Util.decryptToBytes(tampered, HexUtil.decodeHexStr(keyPair.getPrivateKey())));
+                () -> SM2Util.decryptToBytes(HexUtil.decodeHexStr(keyPair.getPrivateKey()), tampered));
     }
 
     @Test
     void tamperedC2ThrowsTypedDecryptException() {
         SerialKeyPair keyPair = SM2Util.generateKeyPairHex();
-        byte[] cipherBytes = HexUtil.decodeHexStr(SM2Util.encrypt(MSG, keyPair.getPublicKey()));
+        byte[] cipherBytes = HexUtil.decodeHexStr(SM2Util.encrypt(keyPair.getPublicKey(), MSG));
 
         byte[] tampered = cipherBytes.clone();
         tampered[tampered.length - 1] ^= 0x01; // last byte of C2
         assertThrows(SM2DecryptException.class,
-                () -> SM2Util.decryptToBytes(tampered, HexUtil.decodeHexStr(keyPair.getPrivateKey())));
+                () -> SM2Util.decryptToBytes(HexUtil.decodeHexStr(keyPair.getPrivateKey()), tampered));
     }
 
     @Test
@@ -73,29 +73,29 @@ class SM2DecryptContractTest {
         SerialKeyPair keyPair = SM2Util.generateKeyPairHex();
 
         Throwable nullContent = assertThrows(IllegalArgumentException.class,
-                () -> SM2Util.decrypt((String) null, keyPair.getPrivateKey()));
+                () -> SM2Util.decrypt(keyPair.getPrivateKey(), (String) null));
         assertFalse(nullContent instanceof SM2DecryptException);
 
         Throwable nullPrivateKey = assertThrows(IllegalArgumentException.class,
-                () -> SM2Util.decrypt(SM2Util.encrypt(MSG, keyPair.getPublicKey()), (String) null));
+                () -> SM2Util.decrypt((String) null, SM2Util.encrypt(keyPair.getPublicKey(), MSG)));
         assertFalse(nullPrivateKey instanceof SM2DecryptException);
 
-        assertThrows(IllegalArgumentException.class, () -> SM2Util.decryptToBytes(null, new byte[32]));
-        assertThrows(IllegalArgumentException.class, () -> SM2Util.decryptToBytes(new byte[0], null));
+        assertThrows(IllegalArgumentException.class, () -> SM2Util.decryptToBytes(new byte[32], null));
+        assertThrows(IllegalArgumentException.class, () -> SM2Util.decryptToBytes(null, new byte[0]));
     }
 
     @Test
     void genuineCiphertextStillDecryptsAfterTypedExceptionChange() {
         SerialKeyPair keyPair = SM2Util.generateKeyPairHex();
-        String cipherText = SM2Util.encrypt(MSG, keyPair.getPublicKey());
-        assertTrue(MSG.equals(SM2Util.decrypt(cipherText, keyPair.getPrivateKey())));
+        String cipherText = SM2Util.encrypt(keyPair.getPublicKey(), MSG);
+        assertTrue(MSG.equals(SM2Util.decrypt(keyPair.getPrivateKey(), cipherText)));
 
         // Base64 round trip as well, including the "auto-detect" decode path.
-        String cipherBase64 = SM2Util.encryptToBase64(MSG, keyPair.getPublicKey());
-        assertTrue(MSG.equals(SM2Util.decrypt(cipherBase64, keyPair.getPrivateKey())));
+        String cipherBase64 = SM2Util.encryptToBase64(keyPair.getPublicKey(), MSG);
+        assertTrue(MSG.equals(SM2Util.decrypt(keyPair.getPrivateKey(), cipherBase64)));
         assertEquals(MSG, new String(
-                SM2Util.decryptToBytes(Base64Util.decodeBase64Str(cipherBase64),
-                        HexUtil.decodeHexStr(keyPair.getPrivateKey())),
+                SM2Util.decryptToBytes(HexUtil.decodeHexStr(keyPair.getPrivateKey()),
+                        Base64Util.decodeBase64Str(cipherBase64)),
                 StandardCharsets.UTF_8));
     }
 

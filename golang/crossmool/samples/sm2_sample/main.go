@@ -56,7 +56,7 @@ func main() {
 	// ==================== 2. 加密并签名 → 验签并解密 ====================
 	fmt.Println(">>> 2. 加密并签名 → 验签并解密（先加密再签名，先验签再解密）")
 
-	pair, err := crossmool.EncryptSignDefault(originalContent, pubKey1, priKey2)
+	pair, err := crossmool.EncryptSignDefault(pubKey1, priKey2, originalContent)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
@@ -66,7 +66,7 @@ func main() {
 	fmt.Printf("  Signature  ::: %s\n", pair.Signature)
 	fmt.Println()
 
-	verifyDecrypt, err := crossmool.VerifyDecrypt(pair.Ciphertext, pair.Signature, pubKey2, priKey1)
+	verifyDecrypt, err := crossmool.VerifyDecrypt(pubKey2, priKey1, pair.Ciphertext, pair.Signature)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
@@ -79,14 +79,14 @@ func main() {
 	// ==================== 3. 仅加密/解密 ====================
 	fmt.Println(">>> 3. 公钥加密 → 私钥解密")
 
-	encryptedContent, err := crossmool.EncryptDefault(originalContent, pubKey1)
+	encryptedContent, err := crossmool.EncryptDefault(pubKey1, originalContent)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
 	}
 	fmt.Printf("  EncryptedContent ::: %.150s...\n", encryptedContent)
 
-	decryptedContent, err := crossmool.Decrypt(encryptedContent, priKey1)
+	decryptedContent, err := crossmool.Decrypt(priKey1, encryptedContent)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
@@ -98,14 +98,14 @@ func main() {
 	// ==================== 4. 签名/验签 ====================
 	fmt.Println(">>> 4. 私钥签名 → 公钥验签")
 
-	contentSignature, err := crossmool.SignDefault(originalContent, priKey2)
+	contentSignature, err := crossmool.SignDefault(priKey2, originalContent)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
 	}
 	fmt.Printf("  ContentSignature ::: %s\n", contentSignature)
 
-	verify, err := crossmool.Verify(originalContent, pubKey2, contentSignature)
+	verify, err := crossmool.Verify(pubKey2, originalContent, contentSignature)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
@@ -116,14 +116,14 @@ func main() {
 	// ==================== 5. Base64 格式示例 ====================
 	fmt.Println(">>> 5. Base64 格式输出（可选）")
 
-	encryptedB64, err := crossmool.Encrypt(originalContent, pubKey1, true)
+	encryptedB64, err := crossmool.Encrypt(pubKey1, originalContent, true)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
 	}
 	fmt.Printf("  Encrypted (Base64) ::: %.100s...\n", encryptedB64)
 
-	signatureB64, err := crossmool.Sign(originalContent, priKey2, true)
+	signatureB64, err := crossmool.Sign(priKey2, originalContent, true)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return

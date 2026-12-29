@@ -52,12 +52,12 @@ fn main() {
 
     // encrypt_sign 的签名对象是"密文的小写十六进制文本"，签名为 DER 编码，
     // 与 Java/Python/Go/C#/JS 等实现保持一致。
-    let (ct_hex, sig_hex) = sm2::encrypt_sign(original.as_bytes(), &pub1, &pri2).unwrap();
+    let (ct_hex, sig_hex) = sm2::encrypt_sign(&pub1, &pri2, original.as_bytes()).unwrap();
     println!("  CipherText ::: {}...", &ct_hex[..150.min(ct_hex.len())]);
     println!("  Signature  ::: {}", sig_hex);
     println!();
 
-    let dec_result = sm2::verify_decrypt(&ct_hex, &sig_hex, &pub2, &pri1).unwrap();
+    let dec_result = sm2::verify_decrypt(&pub2, &pri1, &ct_hex, &sig_hex).unwrap();
     println!("  VerifyDecrypt ::: {}", dec_result);
     println!("  WhetherVerifyDecryptEqualsOriginalContent ::: {}", original == dec_result);
     println!();
@@ -77,11 +77,11 @@ fn main() {
     // === 4. 签名/验签 ===
     println!(">>> 4. 私钥签名 → 公钥验签");
 
-    let sig = sm2::sign_with_private_pem(original.as_bytes(), &pri2).unwrap();
+    let sig = sm2::sign_with_private_pem(&pri2, original.as_bytes()).unwrap();
     let sig_hex2 = encoding::to_hex(&sig);
     println!("  ContentSignature ::: {}", sig_hex2);
 
-    let verify_ok = sm2::verify_with_public_pem(original.as_bytes(), &sig, &pub2).unwrap();
+    let verify_ok = sm2::verify_with_public_pem(&pub2, original.as_bytes(), &sig).unwrap();
     println!("  WhetherVerifyEqualsOriginalContent ::: {}", verify_ok);
     println!();
 
@@ -91,7 +91,7 @@ fn main() {
     let enc_b64 = sm2::encrypt_with_public_pem_base64(&pub1, original.as_bytes()).unwrap();
     println!("  Encrypted (Base64) ::: {}...", &enc_b64[..100.min(enc_b64.len())]);
 
-    let sig_b = sm2::sign_with_private_pem(original.as_bytes(), &pri2).unwrap();
+    let sig_b = sm2::sign_with_private_pem(&pri2, original.as_bytes()).unwrap();
     println!("  Signature  (Base64) ::: {}", encoding::to_base64(&sig_b));
     println!();
 

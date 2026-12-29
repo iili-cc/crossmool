@@ -12,11 +12,11 @@ fn main() {
     println!("Private PEM:\n{}", private_pem);
 
     let msg = b"hello crossmool example";
-    let sig = sign_with_private_pem(msg, &private_pem).expect("sign");
+    let sig = sign_with_private_pem(&private_pem, msg).expect("sign");
     println!("Signature (hex): {}", hex::encode(&sig));
     println!("Signature (base64): {}", general_purpose::STANDARD.encode(&sig));
 
-    let ok = verify_with_public_pem(msg, &sig, &public_pem).expect("verify");
+    let ok = verify_with_public_pem(&public_pem, msg, &sig).expect("verify");
     println!("Signature verify: {}", ok);
 
     let plain = b"example plaintext for sm2 pke";

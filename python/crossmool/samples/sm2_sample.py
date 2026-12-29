@@ -48,39 +48,39 @@ def main():
     print()
 
     print(">>> 2. 加密并签名 → 验签并解密（先加密再签名，先验签再解密）")
-    pair = SM2Util.encrypt_sign(original_content, pub1, pri2)
+    pair = SM2Util.encrypt_sign(pub1, pri2, original_content)
     ct, sig = pair["ciphertext"], pair["signature"]
     print(f"  CipherText ::: {ct[:150]}...")
     print(f"  Signature  ::: {sig}")
     print()
 
-    verify_decrypt = SM2Util.verify_decrypt(ct, sig, pub2, pri1)
+    verify_decrypt = SM2Util.verify_decrypt(pub2, pri1, ct, sig)
     print(f"  VerifyDecrypt ::: {verify_decrypt}")
     print(f"  WhetherVerifyDecryptEqualsOriginalContent ::: {original_content == verify_decrypt}")
     print()
 
     print(">>> 3. 公钥加密 → 私钥解密")
-    encrypted = SM2Util.encrypt(original_content, pub1)
+    encrypted = SM2Util.encrypt(pub1, original_content)
     print(f"  EncryptedContent ::: {encrypted[:150]}...")
 
-    decrypted = SM2Util.decrypt(encrypted, pri1)
+    decrypted = SM2Util.decrypt(pri1, encrypted)
     print(f"  DecryptedContent ::: {decrypted}")
     print(f"  WhetherDecryptEqualsOriginalContent ::: {original_content == decrypted}")
     print()
 
     print(">>> 4. 私钥签名 → 公钥验签")
-    sig_hex = SM2Util.sign(original_content, pri2)
+    sig_hex = SM2Util.sign(pri2, original_content)
     print(f"  ContentSignature ::: {sig_hex}")
 
-    verify_ok = SM2Util.verify_str(original_content, pub2, sig_hex)
+    verify_ok = SM2Util.verify_str(pub2, original_content, sig_hex)
     print(f"  WhetherVerifyEqualsOriginalContent ::: {verify_ok}")
     print()
 
     print(">>> 5. Base64 格式输出（可选）")
-    encrypted_b64 = SM2Util.encrypt(original_content, pub1, to_base64=True)
+    encrypted_b64 = SM2Util.encrypt(pub1, original_content, to_base64=True)
     print(f"  Encrypted (Base64) ::: {encrypted_b64[:100]}...")
 
-    sig_b64 = SM2Util.sign(original_content, pri2, to_base64=True)
+    sig_b64 = SM2Util.sign(pri2, original_content, to_base64=True)
     print(f"  Signature  (Base64) ::: {sig_b64}")
     print()
 

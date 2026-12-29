@@ -25,8 +25,8 @@ fn generate_keypair_hex_is_canonical_raw_and_closed_loop() {
     let pub_raw = from_hex(&pub_hex).unwrap();
     let priv_raw = from_hex(&priv_hex).unwrap();
     let msg = MSG.as_bytes();
-    let sig = sign_bytes(msg, &priv_raw).expect("sign with raw private key");
-    assert!(verify_bytes(msg, &sig, &pub_raw).expect("verify with raw public key"));
+    let sig = sign_bytes(&priv_raw, msg).expect("sign with raw private key");
+    assert!(verify_bytes(&pub_raw, msg, &sig).expect("verify with raw public key"));
 }
 
 #[test]
@@ -37,13 +37,13 @@ fn dual_format_raw_and_der_sign_verify() {
     let der_pub_der = pem_to_der(&der.public_key_pem);
     let der_priv_der = pem_to_der(&der.private_key_pem);
 
-    let sig_der = sign_bytes(msg, &der_priv_der).expect("sign with DER private key");
-    assert!(verify_bytes(msg, &sig_der, &der_pub_der).expect("verify with DER public key"));
+    let sig_der = sign_bytes(&der_priv_der, msg).expect("sign with DER private key");
+    assert!(verify_bytes(&der_pub_der, msg, &sig_der).expect("verify with DER public key"));
 
     // DER private -> DER public via PEM-derived raw must fail (different pair)
     let (raw_pub_hex, _) = generate_keypair_hex().unwrap();
     let raw_pub = from_hex(&raw_pub_hex).unwrap();
-    assert!(!verify_bytes(msg, &sig_der, &raw_pub).unwrap_or(false));
+    assert!(!verify_bytes(&raw_pub, msg, &sig_der).unwrap_or(false));
 }
 
 #[test]
@@ -51,6 +51,6 @@ fn authoritative_raw_interop_vector_sign_verify() {
     let priv_raw = from_hex(SIGN_PRIV).unwrap();
     let pub_raw = from_hex(SIGN_PUB).unwrap();
     let msg = MSG.as_bytes();
-    let sig = sign_bytes(msg, &priv_raw).expect("sign with authoritative raw private key");
-    assert!(verify_bytes(msg, &sig, &pub_raw).expect("verify with authoritative raw public key"));
+    let sig = sign_bytes(&priv_raw, msg).expect("sign with authoritative raw private key");
+    assert!(verify_bytes(&pub_raw, msg, &sig).expect("verify with authoritative raw public key"));
 }

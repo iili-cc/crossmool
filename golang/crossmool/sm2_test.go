@@ -18,12 +18,12 @@ func TestSM2_EncryptDecrypt_SignVerify(t *testing.T) {
 	msg := []byte("hello sm2")
 
 	// Encrypt / Decrypt
-	ct, err := EncryptBytes(msg, pubDER)
+	ct, err := EncryptBytes(pubDER, msg)
 	if err != nil {
 		t.Fatalf("EncryptBytes failed: %v", err)
 	}
 
-	pt, err := DecryptBytes(ct, privDER)
+	pt, err := DecryptBytes(privDER, ct)
 	if err != nil {
 		t.Fatalf("DecryptBytes failed: %v", err)
 	}
@@ -32,11 +32,11 @@ func TestSM2_EncryptDecrypt_SignVerify(t *testing.T) {
 	}
 
 	// Sign / Verify
-	sig, err := SignBytes(msg, privDER)
+	sig, err := SignBytes(privDER, msg)
 	if err != nil {
 		t.Fatalf("SignBytes failed: %v", err)
 	}
-	ok, err := VerifyBytes(msg, sig, pubDER)
+	ok, err := VerifyBytes(pubDER, msg, sig)
 	if err != nil {
 		t.Fatalf("VerifyBytes failed: %v", err)
 	}
@@ -54,13 +54,13 @@ func TestSM2_StringHex_EncryptDecrypt_SignVerify(t *testing.T) {
 	msg := "hello sm2 string hex"
 
 	// Encrypt -> Hex output
-	ctHex, err := EncryptDefault(msg, pubHex)
+	ctHex, err := EncryptDefault(pubHex, msg)
 	if err != nil {
 		t.Fatalf("EncryptDefault failed: %v", err)
 	}
 
 	// Decrypt
-	pt, err := Decrypt(ctHex, privHex)
+	pt, err := Decrypt(privHex, ctHex)
 	if err != nil {
 		t.Fatalf("Decrypt failed: %v", err)
 	}
@@ -69,13 +69,13 @@ func TestSM2_StringHex_EncryptDecrypt_SignVerify(t *testing.T) {
 	}
 
 	// EncryptSign (Hex)
-	pair, err := EncryptSignDefault(msg, pubHex, privHex)
+	pair, err := EncryptSignDefault(pubHex, privHex, msg)
 	if err != nil {
 		t.Fatalf("EncryptSignDefault failed: %v", err)
 	}
 
 	// Verify signature over ciphertext
-	ok, err := Verify(pair.Ciphertext, pubHex, pair.Signature)
+	ok, err := Verify(pubHex, pair.Ciphertext, pair.Signature)
 	if err != nil {
 		t.Fatalf("Verify failed: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestSM2_StringHex_EncryptDecrypt_SignVerify(t *testing.T) {
 	}
 
 	// VerifyDecrypt
-	dec, err := VerifyDecrypt(pair.Ciphertext, pair.Signature, pubHex, privHex)
+	dec, err := VerifyDecrypt(pubHex, privHex, pair.Ciphertext, pair.Signature)
 	if err != nil {
 		t.Fatalf("VerifyDecrypt failed: %v", err)
 	}
@@ -102,13 +102,13 @@ func TestSM2_StringBase64_EncryptDecrypt_SignVerify(t *testing.T) {
 	msg := "hello sm2 string base64"
 
 	// Encrypt -> Base64 output
-	ctB64, err := Encrypt(msg, pubB64, true)
+	ctB64, err := Encrypt(pubB64, msg, true)
 	if err != nil {
 		t.Fatalf("Encrypt (base64) failed: %v", err)
 	}
 
 	// Decrypt
-	pt, err := Decrypt(ctB64, privB64)
+	pt, err := Decrypt(privB64, ctB64)
 	if err != nil {
 		t.Fatalf("Decrypt (base64) failed: %v", err)
 	}
@@ -117,13 +117,13 @@ func TestSM2_StringBase64_EncryptDecrypt_SignVerify(t *testing.T) {
 	}
 
 	// EncryptSign (Base64)
-	pair, err := EncryptSign(msg, pubB64, privB64, true)
+	pair, err := EncryptSign(pubB64, privB64, msg, true)
 	if err != nil {
 		t.Fatalf("EncryptSign (base64) failed: %v", err)
 	}
 
 	// Verify signature over ciphertext
-	ok, err := Verify(pair.Ciphertext, pubB64, pair.Signature)
+	ok, err := Verify(pubB64, pair.Ciphertext, pair.Signature)
 	if err != nil {
 		t.Fatalf("Verify failed: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestSM2_StringBase64_EncryptDecrypt_SignVerify(t *testing.T) {
 	}
 
 	// VerifyDecrypt
-	dec, err := VerifyDecrypt(pair.Ciphertext, pair.Signature, pubB64, privB64)
+	dec, err := VerifyDecrypt(pubB64, privB64, pair.Ciphertext, pair.Signature)
 	if err != nil {
 		t.Fatalf("VerifyDecrypt failed: %v", err)
 	}
@@ -146,8 +146,10 @@ func TestSM2_StringBase64_EncryptDecrypt_SignVerify(t *testing.T) {
 // ========================
 
 // TestSM2_PrivateScalarBoundRejectsNMinusOne is the regression guard for the
-// GB/T 32918.1 range: a raw private scalar must satisfy 1 <= d <= n-2, so
-// d == n-1 (previously accepted by the [1, n-1] check) must be rejected.
+// GB/T 32918.1 range: a raw private scalar must satisfy 1 <= d <= n-2.
+// d == n-1 is not a cosmetic exclusion: SM2 signing needs the inverse of
+// (1 + d) mod n, and d = n-1 gives (1 + d) ≡ 0 mod n, so such a key cannot
+// sign at all. It is refused at import with a typed error.
 func TestSM2_PrivateScalarBoundRejectsNMinusOne(t *testing.T) {
 	n := sm2.P256().Params().N
 
@@ -197,7 +199,7 @@ func TestSM2_EmptyPlaintextTypedError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKeyPairRaw failed: %v", err)
 	}
-	if _, err := EncryptBytes([]byte{}, pubRaw); !errors.Is(err, ErrEmptyPlaintext) {
+	if _, err := EncryptBytes(pubRaw, []byte{}); !errors.Is(err, ErrEmptyPlaintext) {
 		t.Fatalf("EncryptBytes(empty) must return ErrEmptyPlaintext, got %v", err)
 	}
 
@@ -205,20 +207,20 @@ func TestSM2_EmptyPlaintextTypedError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKeyPairHex failed: %v", err)
 	}
-	if _, err := Encrypt("", pubHex, false); !errors.Is(err, ErrEmptyPlaintext) {
+	if _, err := Encrypt(pubHex, "", false); !errors.Is(err, ErrEmptyPlaintext) {
 		t.Fatalf("Encrypt(\"\") must return ErrEmptyPlaintext, got %v", err)
 	}
 	// A nil ciphertext must not decrypt into an empty plaintext with a nil error.
-	if _, err := Decrypt("", privHex); err == nil {
+	if _, err := Decrypt(privHex, ""); err == nil {
 		t.Fatal("Decrypt(\"\") must not succeed")
 	}
 
 	// Non-empty round-trip keeps working.
-	ct, err := Encrypt("x", pubHex, false)
+	ct, err := Encrypt(pubHex, "x", false)
 	if err != nil {
 		t.Fatalf("Encrypt failed: %v", err)
 	}
-	if pt, err := Decrypt(ct, privHex); err != nil || pt != "x" {
+	if pt, err := Decrypt(privHex, ct); err != nil || pt != "x" {
 		t.Fatalf("round-trip failed: pt=%q err=%v", pt, err)
 	}
 }
@@ -232,7 +234,7 @@ func TestSM2_C3TamperRejectedWithTypedError(t *testing.T) {
 		t.Fatalf("GenerateKeyPairRaw failed: %v", err)
 	}
 	msg := []byte("c3 tamper target")
-	ct, err := EncryptBytes(msg, pubRaw)
+	ct, err := EncryptBytes(pubRaw, msg)
 	if err != nil {
 		t.Fatalf("EncryptBytes failed: %v", err)
 	}
@@ -244,7 +246,7 @@ func TestSM2_C3TamperRejectedWithTypedError(t *testing.T) {
 	copy(tampered, ct)
 	tampered[65] ^= 0x01 // first byte of C3
 
-	if _, err := DecryptBytes(tampered, privRaw); !errors.Is(err, ErrDecrypt) {
+	if _, err := DecryptBytes(privRaw, tampered); !errors.Is(err, ErrDecrypt) {
 		t.Fatalf("C3 tamper must return ErrDecrypt, got %v", err)
 	}
 }
@@ -259,11 +261,11 @@ func TestSM2_WrongKeyRejectedWithTypedError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKeyPairRaw failed: %v", err)
 	}
-	ct, err := EncryptBytes([]byte("wrong key target"), pubRaw)
+	ct, err := EncryptBytes(pubRaw, []byte("wrong key target"))
 	if err != nil {
 		t.Fatalf("EncryptBytes failed: %v", err)
 	}
-	if _, err := DecryptBytes(ct, wrongPriv); !errors.Is(err, ErrDecrypt) {
+	if _, err := DecryptBytes(wrongPriv, ct); !errors.Is(err, ErrDecrypt) {
 		t.Fatalf("wrong key must return ErrDecrypt, got %v", err)
 	}
 	// The string API must propagate the same sentinel.
@@ -275,11 +277,11 @@ func TestSM2_WrongKeyRejectedWithTypedError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKeyPairHex failed: %v", err)
 	}
-	ctHex, err := Encrypt("wrong key target", pubHex, false)
+	ctHex, err := Encrypt(pubHex, "wrong key target", false)
 	if err != nil {
 		t.Fatalf("Encrypt failed: %v", err)
 	}
-	if _, err := Decrypt(ctHex, wrongHex); !errors.Is(err, ErrDecrypt) {
+	if _, err := Decrypt(wrongHex, ctHex); !errors.Is(err, ErrDecrypt) {
 		t.Fatalf("Decrypt with wrong key must return ErrDecrypt, got %v", err)
 	}
 }

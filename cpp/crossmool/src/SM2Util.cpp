@@ -7,6 +7,7 @@
 #include <vector>
 #include <cstring>
 #include <cstdio>
+#include <cctype>
 #include <stdexcept>
 
 // Conditional compilation based on GmSSL availability
@@ -20,49 +21,16 @@
 #include <gmssl/sm2.h>
 #include <gmssl/error.h>
 #else
-// Stub implementation placeholder
-#include <random>
-#include <algorithm>
+/* 没有 GmSSL 就不存在任何可用的 SM2 实现。历史版本在这里保留了一套
+ * XOR 伪实现（私钥→"公钥"异或推导、签名=哈希异或私钥、验签=重算比对），
+ * 它能编译、能自洽跑通测试，但**没有任何密码学意义**：任何人拿到公钥即可
+ * 伪造签名/解密密文。现在改成编译期硬失败，杜绝"能编过就当能用"。
+ * 注：CMake 也会在缺少 GmSSL 时 FATAL_ERROR，这里再兜一层，防止有人绕过
+ * CMake 直接编译本文件。 */
+#error "crossmool C++ SM2 requires a real SM2 implementation (GmSSL, USE_GMSSL=1); the no-GmSSL XOR stub implementation was removed"
 #endif
 
 const std::string SM2Util::USER_ID = "1234567812345678";
-
-#ifndef USE_GMSSL
-
-// Stub implementation for when GmSSL is not available
-class SM2Context {
-public:
-    std::vector<unsigned char> privateKey;
-    std::vector<unsigned char> publicKey;
-
-    SM2Context() {
-        // Generate dummy keys for testing purposes with predictable relationship
-        privateKey.resize(32);
-        publicKey.resize(65); // Uncompressed point
-
-        std::random_device rd;
-        // NOTE: this branch is unreachable: CMake refuses to configure without
-        // GmSSL, so USE_GMSSL is always defined. The name was fixed anyway so a
-        // future no-GmSSL build does not hit a bogus token.
-        std::mt19937 gen(rd());
-        std::uniform_int_distribution<> dis(0, 255);
-
-        for (auto& byte : privateKey) {
-            byte = static_cast<unsigned char>(dis(gen));
-        }
-
-        // Create public key from private key to maintain relationship in stub implementation
-        publicKey[0] = 0x04; // Uncompressed point indicator
-        for (int i = 1; i < 65 && (i-1) < 32; ++i) {
-            publicKey[i] = privateKey[i-1] ^ (i & 0xFF);
-        }
-        for (int i = 33; i < 65; ++i) {
-            publicKey[i] = publicKey[i-32] ^ 0xAA;
-        }
-    }
-};
-
-#endif /* !USE_GMSSL */
 
 /* ============================================================
  * 内部辅助：解码公钥字节数组 → SM2_POINT
@@ -109,113 +77,6 @@ static int decodePublicKeyToPoint(const uint8_t* keyBytes, size_t keyLen, SM2_PO
         return 0;
     }
     return 0;
-}
-
-/* ============================================================
- * 内部辅助：将 Java/BouncyCastle 的 RAW C1C3C2 格式密文转换为 GmSSL 的 DER SEQUENCE 格式
- *
- * Java SM2Engine(C1C3C2) 输出格式: 04 || x[32] || y[32] || C3[32] || C2[N]
- * GmSSL sm2_decrypt 期望格式:
- *   SM2Cipher ::= SEQUENCE {
- *       XCoordinate  INTEGER,
- *       YCoordinate  INTEGER,
- *       HASH         OCTET STRING SIZE(32),
- *       CipherText   OCTET STRING }
- *
- * 返回值由调用方负责 free（使用 std::vector 自带管理）。
- * 移植自 C 项目 sm2.c sm2_raw_c1c3c2_to_der()。
- * ============================================================ */
-static std::vector<uint8_t> sm2_raw_c1c3c2_to_der(const uint8_t* raw, size_t raw_len)
-{
-    if (raw_len < 1 + 32 + 32 + 32 + 1 || raw[0] != 0x04) {
-        throw std::runtime_error("Invalid RAW C1C3C2 ciphertext format");
-    }
-
-    const uint8_t* x  = raw + 1;
-    const uint8_t* y  = raw + 1 + 32;
-    const uint8_t* c3 = raw + 1 + 64;
-    const uint8_t* c2 = raw + 1 + 96;
-    size_t c2_len = raw_len - (1 + 32 + 32 + 32);
-
-    /* --- 编码 INTEGER x --- */
-    size_t xi = 0;
-    while (xi < 31 && x[xi] == 0x00) xi++;
-    const uint8_t* xv = x + xi;
-    size_t xv_len = 32 - xi;
-    int x_pad = (xv[0] & 0x80) ? 1 : 0;
-    size_t int_x_len = 2 + x_pad + xv_len;
-
-    /* --- 编码 INTEGER y --- */
-    size_t yi = 0;
-    while (yi < 31 && y[yi] == 0x00) yi++;
-    const uint8_t* yv = y + yi;
-    size_t yv_len = 32 - yi;
-    int y_pad = (yv[0] & 0x80) ? 1 : 0;
-    size_t int_y_len = 2 + y_pad + yv_len;
-
-    /* --- 编码 OCTET STRING c3 (固定 32 字节) --- */
-    size_t oct_c3_len = 2 + 32;
-
-    /* --- 编码 OCTET STRING c2 --- */
-    size_t oct_c2_hdr = 2;
-    if (c2_len >= 128) oct_c2_hdr = 3;
-    if (c2_len >= 256) oct_c2_hdr = 4;
-    size_t oct_c2_len = oct_c2_hdr + c2_len;
-
-    /* --- 计算 SEQUENCE 内部长度 --- */
-    size_t inner_len = int_x_len + int_y_len + oct_c3_len + oct_c2_len;
-
-    /* --- 计算 SEQUENCE 头部长度 --- */
-    size_t seq_hdr = 2;
-    if (inner_len >= 128) seq_hdr = 3;
-    if (inner_len >= 256) seq_hdr = 4;
-
-    size_t total = seq_hdr + inner_len;
-    std::vector<uint8_t> out(total);
-    uint8_t* p = out.data();
-
-    /* SEQUENCE header */
-    *p++ = 0x30;
-    if (inner_len < 128) {
-        *p++ = (uint8_t)inner_len;
-    } else if (inner_len < 256) {
-        *p++ = 0x81; *p++ = (uint8_t)inner_len;
-    } else {
-        *p++ = 0x82;
-        *p++ = (uint8_t)(inner_len >> 8);
-        *p++ = (uint8_t)(inner_len & 0xff);
-    }
-
-    /* INTEGER x */
-    *p++ = 0x02;
-    *p++ = (uint8_t)(x_pad + xv_len);
-    if (x_pad) *p++ = 0x00;
-    memcpy(p, xv, xv_len); p += xv_len;
-
-    /* INTEGER y */
-    *p++ = 0x02;
-    *p++ = (uint8_t)(y_pad + yv_len);
-    if (y_pad) *p++ = 0x00;
-    memcpy(p, yv, yv_len); p += yv_len;
-
-    /* OCTET STRING c3 (32 bytes) */
-    *p++ = 0x04; *p++ = 32;
-    memcpy(p, c3, 32); p += 32;
-
-    /* OCTET STRING c2 */
-    *p++ = 0x04;
-    if (c2_len < 128) {
-        *p++ = (uint8_t)c2_len;
-    } else if (c2_len < 256) {
-        *p++ = 0x81; *p++ = (uint8_t)c2_len;
-    } else {
-        *p++ = 0x82;
-        *p++ = (uint8_t)(c2_len >> 8);
-        *p++ = (uint8_t)(c2_len & 0xff);
-    }
-    memcpy(p, c2, c2_len);
-
-    return out;
 }
 
 /* ============================================================
@@ -309,6 +170,174 @@ static std::vector<uint8_t> sm2_der_to_raw_c1c3c2(const uint8_t* der, size_t der
  * 必须包含 [0] EXPLICIT parameters。对于缺少此字段的密钥，需要直接
  * 调用 sm2_private_key_from_der 并手动补充公钥。
  * ============================================================ */
+/* ============================================================
+ * SM2 加解密核心（自研，直接产出跨语言契约格式 04||C1x||C1y||C3||C2）
+ *
+ * 不用 GmSSL 的 sm2_encrypt/sm2_decrypt：SM2_CIPHERTEXT 的
+ * ciphertext_size 是 uint8_t，且 SM2_MAX_PLAINTEXT_SIZE = 255，
+ * 两侧都拒绝 >255 字节报文，而其余 6 个语言实现没有该上限，
+ * 导致跨语言互通在 255 字节处直接断裂（C 侧同步改用同一套算法）。
+ * ============================================================ */
+#define SM2_CPP_C3_OFFSET (1 + 32 + 32)
+#define SM2_CPP_C2_OFFSET (SM2_CPP_C3_OFFSET + 32)
+#define SM2_CPP_KDF_RETRY 16
+
+/* SM2 曲线阶 n：私钥范围 1 <= d <= n-1 */
+static const uint8_t SM2_CPP_ORDER_N[32] = {
+    0xFF, 0xFF, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0x72, 0x03, 0xDF, 0x6B, 0x21, 0xC6, 0x05, 0x2B,
+    0x53, 0xBB, 0xF4, 0x09, 0x39, 0xD5, 0x41, 0x23
+};
+
+// 私钥标量合法范围 1 <= d <= n-2（GB/T 32918.1）。
+// 上界不是形式主义：SM2 签名要用 (1+d)^-1 mod n，d = n-1 时 1+d ≡ 0 (mod n) 没有逆元，
+// 该密钥根本签不了名，必须在入口拒绝。
+static bool sm2_cpp_scalar_is_valid(const uint8_t d[32]) {
+    static const uint8_t SM2_CPP_ORDER_N_MINUS_1[32] = {
+        0xFF, 0xFF, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0x72, 0x03, 0xDF, 0x6B, 0x21, 0xC6, 0x05, 0x2B,
+        0x53, 0xBB, 0xF4, 0x09, 0x39, 0xD5, 0x41, 0x22
+    };
+    bool allZero = true;
+    for (int i = 0; i < 32; ++i) {
+        if (d[i] != 0) { allZero = false; break; }
+    }
+    return !allZero && memcmp(d, SM2_CPP_ORDER_N_MINUS_1, 32) < 0;
+}
+
+static bool sm2_cpp_ct_equal(const uint8_t* a, const uint8_t* b, size_t len) {
+    uint8_t diff = 0;
+    for (size_t i = 0; i < len; ++i) diff |= (uint8_t)(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+/* GM/T 0003.4 KDF(Z, klen)；输出全零按规范视为失败 */
+static bool sm2_cpp_kdf(const uint8_t z[64], uint8_t* out, size_t outLen) {
+    SM3_KDF_CTX ctx;
+    sm3_kdf_init(&ctx, outLen);
+    sm3_kdf_update(&ctx, z, 64);
+    sm3_kdf_finish(&ctx, out);
+    crossmool::ScopedZero ctxGuard(&ctx, sizeof(ctx));
+    for (size_t i = 0; i < outLen; ++i) {
+        if (out[i] != 0) return true;
+    }
+    return false;
+}
+
+static std::vector<uint8_t> sm2_cpp_encrypt_raw(const SM2_POINT& pub,
+                                               const uint8_t* msg, size_t msgLen) {
+    SM2_BN k;
+    uint8_t kBytes[32];
+    SM2_POINT c1, s;
+    uint8_t z[64];
+    std::vector<uint8_t> t(msgLen);
+    std::vector<uint8_t> out;
+    SM3_CTX sctx;
+    bool ok = false;
+
+    memset(&c1, 0, sizeof(c1));
+    memset(&s, 0, sizeof(s));
+    memset(k, 0, sizeof(k));
+    crossmool::ScopedZero kGuard(k, sizeof(k));
+    crossmool::ScopedZero sGuard(&s, sizeof(s));
+    crossmool::ScopedZero c1Guard(&c1, sizeof(c1));
+
+    for (int attempt = 0; attempt < SM2_CPP_KDF_RETRY; ++attempt) {
+        if (sm2_fn_rand(k) < 0) break;
+        if (sm2_bn_is_zero(k)) continue;
+        sm2_bn_to_bytes(k, kBytes);
+
+        if (sm2_point_mul_generator(&c1, kBytes) < 0) break;
+        if (sm2_point_mul(&s, kBytes, &pub) < 0) break;
+        if (sm2_point_is_at_infinity(&s)) continue;
+
+        memcpy(z, s.x, 32);
+        memcpy(z + 32, s.y, 32);
+        if (!sm2_cpp_kdf(z, t.data(), msgLen)) continue;
+
+        ok = true;
+        break;
+    }
+    crossmool::ScopedZero kBytesGuard(kBytes, sizeof(kBytes));
+    if (!ok) {
+        throw std::runtime_error("SM2 encryption failed");
+    }
+
+    out.resize(SM2_CPP_C2_OFFSET + msgLen);
+    out[0] = 0x04;
+    memcpy(out.data() + 1, c1.x, 32);
+    memcpy(out.data() + 33, c1.y, 32);
+    for (size_t i = 0; i < msgLen; ++i) {
+        out[SM2_CPP_C2_OFFSET + i] = (uint8_t)(msg[i] ^ t[i]);
+    }
+
+    /* C3 = SM3(x2 || M || y2) */
+    sm3_init(&sctx);
+    sm3_update(&sctx, s.x, 32);
+    sm3_update(&sctx, msg, msgLen);
+    sm3_update(&sctx, s.y, 32);
+    sm3_finish(&sctx, out.data() + SM2_CPP_C3_OFFSET);
+    crossmool::ScopedZero ctxGuard(&sctx, sizeof(sctx));
+
+    return out;
+}
+
+static std::vector<uint8_t> sm2_cpp_decrypt_raw(const uint8_t priv[32],
+                                               const uint8_t* ct, size_t ctLen) {
+    if (ct == nullptr || ctLen <= SM2_CPP_C2_OFFSET || ct[0] != 0x04) {
+        throw std::runtime_error("SM2 decrypt failed: invalid ciphertext or wrong key");
+    }
+
+    SM2_POINT c1, s;
+    uint8_t z[64];
+    uint8_t c3[32];
+    SM3_CTX sctx;
+
+    memset(&c1, 0, sizeof(c1));
+    memset(&s, 0, sizeof(s));
+    crossmool::ScopedZero c1Guard(&c1, sizeof(c1));
+    crossmool::ScopedZero sGuard(&s, sizeof(s));
+
+    memcpy(c1.x, ct + 1, 32);
+    memcpy(c1.y, ct + 33, 32);
+    if (sm2_point_is_at_infinity(&c1) || sm2_point_is_on_curve(&c1) != 1) {
+        throw std::runtime_error("SM2 decrypt failed: invalid ciphertext or wrong key");
+    }
+    if (sm2_point_mul(&s, priv, &c1) < 0 || sm2_point_is_at_infinity(&s)) {
+        throw std::runtime_error("SM2 decrypt failed: invalid ciphertext or wrong key");
+    }
+
+    size_t msgLen = ctLen - SM2_CPP_C2_OFFSET;
+    std::vector<uint8_t> t(msgLen);
+    std::vector<uint8_t> msg(msgLen);
+    memcpy(z, s.x, 32);
+    memcpy(z + 32, s.y, 32);
+    if (!sm2_cpp_kdf(z, t.data(), msgLen)) {
+        throw std::runtime_error("SM2 decrypt failed: invalid ciphertext or wrong key");
+    }
+    for (size_t i = 0; i < msgLen; ++i) {
+        msg[i] = (uint8_t)(ct[SM2_CPP_C2_OFFSET + i] ^ t[i]);
+    }
+
+    /* 先验 C3 再输出明文 */
+    sm3_init(&sctx);
+    sm3_update(&sctx, s.x, 32);
+    sm3_update(&sctx, msg.data(), msgLen);
+    sm3_update(&sctx, s.y, 32);
+    sm3_finish(&sctx, c3);
+    crossmool::ScopedZero ctxGuard(&sctx, sizeof(sctx));
+
+    if (!sm2_cpp_ct_equal(c3, ct + SM2_CPP_C3_OFFSET, 32)) {
+        throw std::runtime_error("SM2 decrypt failed: invalid ciphertext or wrong key");
+    }
+    return msg;
+}
+
+/* ============================================================
+ * 内部辅助：将 GmSSL 的 DER SEQUENCE 格式私钥/密文解析
+ * ============================================================ */
 static int decodePrivateKeyToKey(const uint8_t* keyBytes, size_t keyLen, SM2_KEY* key)
 {
     memset(key, 0, sizeof(SM2_KEY));
@@ -355,14 +384,32 @@ static int decodePrivateKeyToKey(const uint8_t* keyBytes, size_t keyLen, SM2_KEY
             if (remaining < 2 || pp[0] != 0x30) return 0;
             pp++; remaining--;
             size_t seq_len;
+            if (remaining < 1) return 0;
             if (pp[0] < 0x80) { seq_len = pp[0]; pp++; remaining--; }
-            else if (pp[0] == 0x81) { seq_len = pp[1]; pp += 2; remaining -= 2; }
-            else if (pp[0] == 0x82) { seq_len = (size_t(pp[1]) << 8) | pp[2]; pp += 3; remaining -= 3; }
+            else if (pp[0] == 0x81) {
+                if (remaining < 2) {
+                    throw std::invalid_argument("Malformed ECPrivateKey DER: truncated length field");
+                }
+                seq_len = pp[1]; pp += 2; remaining -= 2;
+            }
+            else if (pp[0] == 0x82) {
+                if (remaining < 3) {
+                    throw std::invalid_argument("Malformed ECPrivateKey DER: truncated length field");
+                }
+                seq_len = (size_t(pp[1]) << 8) | pp[2]; pp += 3; remaining -= 3;
+            }
             else return 0;
 
             /* 跳过 version INTEGER */
             if (remaining < 3 || pp[0] != 0x02) return 0;
             size_t ver_len = pp[1];
+            /* 关键边界校验：ver_len 直接来自输入（最大 255），2 + ver_len 可能
+             * 大于 remaining。旧代码 `remaining -= 2 + ver_len` 会让 size_t
+             * 无符号下溢成接近 SIZE_MAX 的值，其后的 pp[0]/pp[1] 读取越界
+             * （ver_len = 0xFF 即可触发）。非法输入一律抛 invalid_argument。 */
+            if (remaining < 2 + ver_len) {
+                throw std::invalid_argument("Malformed ECPrivateKey DER: version field length exceeds input");
+            }
             pp += 2 + ver_len; remaining -= 2 + ver_len;
 
             /* 提取 privateKey OCTET STRING */
@@ -406,12 +453,7 @@ SM2Util::KeyPair SM2Util::generateKeyPairBase64() {
     pair.privateKey = Base64Util::encodeBase64Str(std::vector<unsigned char>(key.private_key, key.private_key + 32));
     return pair;
 #else
-    // Stub implementation
-    SM2Context ctx;
-    KeyPair pair;
-    pair.publicKey = Base64Util::encodeBase64Str(ctx.publicKey);
-    pair.privateKey = Base64Util::encodeBase64Str(ctx.privateKey);
-    return pair;
+#error "crossmool C++ SM2 requires a real SM2 implementation; no-GmSSL stub removed"
 #endif
 }
 
@@ -436,12 +478,7 @@ SM2Util::KeyPair SM2Util::generateKeyPairHex() {
     pair.privateKey = HexUtil::encodeHexStr(std::vector<unsigned char>(key.private_key, key.private_key + 32));
     return pair;
 #else
-    // Stub implementation
-    SM2Context ctx;
-    KeyPair pair;
-    pair.publicKey = HexUtil::encodeHexStr(ctx.publicKey);
-    pair.privateKey = HexUtil::encodeHexStr(ctx.privateKey);
-    return pair;
+#error "crossmool C++ SM2 requires a real SM2 implementation; no-GmSSL stub removed"
 #endif
 }
 
@@ -489,57 +526,7 @@ SM2Util::KeyPair SM2Util::generateKeyPairRaw() {
     pair.privateKey = HexUtil::encodeHexStr(priv_der);
     return pair;
 #else
-    // Stub implementation: hand-craft DER-encoded key pair
-    SM2Context ctx;
-    // Public key: X.509 SubjectPublicKeyInfo DER
-    //   30 59    SEQUENCE (89 bytes)
-    //     30 13    SEQUENCE (19 bytes) — AlgorithmIdentifier
-    //       06 07 2A811CCF5501822D   OID 1.2.156.10197.1.301 (SM2)
-    //       06 08 2A811CCF5501822D   OID 1.2.156.10197.1.301 (curve param)
-    //     03 42 00 BIT STRING (66 bytes) — 04||x||y uncompressed point
-    std::vector<unsigned char> pub_der;
-    pub_der.push_back(0x30); pub_der.push_back(0x59);
-    pub_der.push_back(0x30); pub_der.push_back(0x13);
-    pub_der.push_back(0x06); pub_der.push_back(0x07);
-    pub_der.push_back(0x2A); pub_der.push_back(0x81); pub_der.push_back(0x1C);
-    pub_der.push_back(0xCF); pub_der.push_back(0x55); pub_der.push_back(0x01);
-    pub_der.push_back(0x82); pub_der.push_back(0x2D);
-    pub_der.push_back(0x06); pub_der.push_back(0x08);
-    pub_der.push_back(0x2A); pub_der.push_back(0x81); pub_der.push_back(0x1C);
-    pub_der.push_back(0xCF); pub_der.push_back(0x55); pub_der.push_back(0x01);
-    pub_der.push_back(0x82); pub_der.push_back(0x2D);
-    pub_der.push_back(0x03); pub_der.push_back(0x42); pub_der.push_back(0x00);
-    pub_der.insert(pub_der.end(), ctx.publicKey.begin(), ctx.publicKey.end());
-
-    // Private key: PKCS#8 PrivateKeyInfo DER
-    std::vector<unsigned char> priv_der;
-    priv_der.push_back(0x30); priv_der.push_back(0x54);
-    priv_der.push_back(0x02); priv_der.push_back(0x01); priv_der.push_back(0x00); // version
-    // AlgorithmIdentifier
-    priv_der.push_back(0x30); priv_der.push_back(0x13);
-    priv_der.push_back(0x06); priv_der.push_back(0x07);
-    priv_der.push_back(0x2A); priv_der.push_back(0x81); priv_der.push_back(0x1C);
-    priv_der.push_back(0xCF); priv_der.push_back(0x55); priv_der.push_back(0x01);
-    priv_der.push_back(0x82); priv_der.push_back(0x2D);
-    priv_der.push_back(0x06); priv_der.push_back(0x08);
-    priv_der.push_back(0x2A); priv_der.push_back(0x81); priv_der.push_back(0x1C);
-    priv_der.push_back(0xCF); priv_der.push_back(0x55); priv_der.push_back(0x01);
-    priv_der.push_back(0x82); priv_der.push_back(0x2D);
-    // OCTET STRING wrapping ECPrivateKey SEQUENCE
-    priv_der.push_back(0x04); priv_der.push_back(0x3A);
-    priv_der.push_back(0x30); priv_der.push_back(0x38);
-    priv_der.push_back(0x02); priv_der.push_back(0x01); priv_der.push_back(0x01); // version 1
-    priv_der.push_back(0x04); priv_der.push_back(0x20); // private key OCTET STRING (32 bytes)
-    priv_der.insert(priv_der.end(), ctx.privateKey.begin(), ctx.privateKey.end());
-    // [1] EXPLICIT BIT STRING for public key (context-specific tag 1)
-    priv_der.push_back(0xA1); priv_der.push_back(0x11);
-    priv_der.push_back(0x03); priv_der.push_back(0x0F); priv_der.push_back(0x00);
-    priv_der.insert(priv_der.end(), ctx.publicKey.begin(), ctx.publicKey.begin() + 15);
-
-    KeyPair pair;
-    pair.publicKey = HexUtil::encodeHexStr(pub_der);
-    pair.privateKey = HexUtil::encodeHexStr(priv_der);
-    return pair;
+#error "crossmool C++ SM2 requires a real SM2 implementation; no-GmSSL stub removed"
 #endif
 }
 
@@ -547,7 +534,7 @@ SM2Util::KeyPair SM2Util::generateKeyPairRaw() {
  * 加密
  * ============================================================ */
 
-std::vector<unsigned char> SM2Util::encryptToBytes(const std::vector<unsigned char>& content, const std::vector<unsigned char>& publicKey) {
+std::vector<unsigned char> SM2Util::encryptToBytes(const std::vector<unsigned char>& publicKey, const std::vector<unsigned char>& content) {
     // 1.5.0 cross-language contract: encrypting an empty plaintext is rejected
     // everywhere (C, C++, Java, ...) instead of producing a C1C3C2 blob whose
     // C2 part is empty and that some peers interpret as an error.
@@ -555,66 +542,46 @@ std::vector<unsigned char> SM2Util::encryptToBytes(const std::vector<unsigned ch
         throw std::invalid_argument("plaintext must not be empty");
     }
 #ifdef USE_GMSSL
-    SM2_KEY key;
     SM2_POINT point;
 
     if (!decodePublicKeyToPoint(publicKey.data(), publicKey.size(), &point)) {
         throw std::runtime_error("Failed to parse public key from bytes");
     }
-
-    // Set only the public key part
-    memset(&key, 0, sizeof(key));
-    if (sm2_key_set_public_key(&key, &point) != 1) {
-        throw std::runtime_error("Failed to set public key");
+    if (sm2_point_is_at_infinity(&point) || sm2_point_is_on_curve(&point) != 1) {
+        throw std::runtime_error("Failed to parse public key from bytes");
     }
 
-    // Allocate output buffer (ciphertext is larger than plaintext)
-    std::vector<uint8_t> ciphertext(content.size() + 1024);
-    size_t ciphertext_len = ciphertext.size();
-
-    if (sm2_encrypt(&key, content.data(), content.size(), ciphertext.data(), &ciphertext_len) != 1) {
-        throw std::runtime_error("SM2 encryption failed");
-    }
-
-    // sm2_encrypt() produces a DER SEQUENCE; convert it to the canonical raw
-    // C1C3C2 wire format shared by all crossmool languages before returning.
-    std::vector<uint8_t> raw = sm2_der_to_raw_c1c3c2(ciphertext.data(), ciphertext_len);
-    return raw;
+    // 自研实现（GM/T 0003.4），不受 GmSSL 255 字节明文上限约束
+    return sm2_cpp_encrypt_raw(point, content.data(), content.size());
 #else
-    // Stub implementation
-    std::vector<unsigned char> result;
-    result.insert(result.end(), content.begin(), content.end());
-    for (size_t i = 0; i < result.size(); ++i) {
-        result[i] ^= (i % 256);
-    }
-    return result;
+#error "crossmool C++ SM2 requires a real SM2 implementation; no-GmSSL stub removed"
 #endif
 }
 
-std::vector<unsigned char> SM2Util::encryptToBytes(const std::string& content, const std::string& publicKey, const std::string& charset) {
+std::vector<unsigned char> SM2Util::encryptToBytes(const std::string& publicKey, const std::string& content, const std::string& charset) {
     if (content.empty()) {
         throw std::invalid_argument("plaintext must not be empty");
     }
     auto contentBytes = StringUtil::stringToBytes(content, charset);
     auto publicKeyBytes = HexUtil::isHexString(publicKey) ? HexUtil::decodeHexStr(publicKey) : Base64Util::decodeBase64Str(publicKey);
-    return encryptToBytes(contentBytes, publicKeyBytes);
+    return encryptToBytes(publicKeyBytes, contentBytes);
 }
 
-std::string SM2Util::encryptToHex(const std::string& content, const std::string& publicKey) {
-    auto encrypted = encryptToBytes(content, publicKey);
+std::string SM2Util::encryptToHex(const std::string& publicKey, const std::string& content) {
+    auto encrypted = encryptToBytes(publicKey, content);
     return HexUtil::encodeHexStr(encrypted);
 }
 
-std::string SM2Util::encryptToBase64(const std::string& content, const std::string& publicKey) {
-    auto encrypted = encryptToBytes(content, publicKey);
+std::string SM2Util::encryptToBase64(const std::string& publicKey, const std::string& content) {
+    auto encrypted = encryptToBytes(publicKey, content);
     return Base64Util::encodeBase64Str(encrypted);
 }
 
-std::string SM2Util::encrypt(const std::string& content, const std::string& publicKey, bool toBase64) {
+std::string SM2Util::encrypt(const std::string& publicKey, const std::string& content, bool toBase64) {
     if (toBase64) {
-        return encryptToBase64(content, publicKey);
+        return encryptToBase64(publicKey, content);
     } else {
-        return encryptToHex(content, publicKey);
+        return encryptToHex(publicKey, content);
     }
 }
 
@@ -623,47 +590,37 @@ std::string SM2Util::encrypt(const std::string& content, const std::string& publ
  * 支持 GmSSL DER SEQUENCE 格式 (30开头) 和 Java RAW C1C3C2 格式 (04开头)
  * ============================================================ */
 
-std::vector<unsigned char> SM2Util::decryptToBytes(const std::vector<unsigned char>& content, const std::vector<unsigned char>& privateKey) {
+std::vector<unsigned char> SM2Util::decryptToBytes(const std::vector<unsigned char>& privateKey, const std::vector<unsigned char>& content) {
 #ifdef USE_GMSSL
     SM2_KEY key;
     crossmool::ScopedZero keyGuard(&key, sizeof(key));
     if (!decodePrivateKeyToKey(privateKey.data(), privateKey.size(), &key)) {
         throw std::runtime_error("Failed to parse private key from bytes");
     }
+    if (!sm2_cpp_scalar_is_valid(key.private_key)) {
+        throw std::runtime_error("Failed to parse private key from bytes");
+    }
 
-    // 检测密文格式: 0x04 = Java RAW C1C3C2, 0x30 = GmSSL DER SEQUENCE
+    // 检测密文格式: 0x30 = 历史 GmSSL DER SEQUENCE（转 RAW 后兼容读入），
+    // 其余按契约 RAW C1C3C2 处理。
     const uint8_t* ct_data = content.data();
     size_t ct_len = content.size();
 
-    // For Java RAW C1C3C2 format (0x04 prefix), convert to DER first
-    std::vector<uint8_t> der_ct;
-    if (ct_len > 0 && ct_data[0] == 0x04) {
-        der_ct = sm2_raw_c1c3c2_to_der(ct_data, ct_len);
-        ct_data = der_ct.data();
-        ct_len = der_ct.size();
-    }
-    // else: already DER SEQUENCE or other format, use directly
-
-    std::vector<uint8_t> plaintext(ct_len);
-    size_t plaintext_len = plaintext.size();
-
-    if (sm2_decrypt(&key, ct_data, ct_len, plaintext.data(), &plaintext_len) != 1) {
-        throw std::runtime_error("SM2 decryption failed");
+    std::vector<uint8_t> raw_ct;
+    if (ct_len > 0 && ct_data[0] == 0x30) {
+        raw_ct = sm2_der_to_raw_c1c3c2(ct_data, ct_len);
+        ct_data = raw_ct.data();
+        ct_len = raw_ct.size();
     }
 
-    plaintext.resize(plaintext_len);
-    return plaintext;
+    // 自研实现（GM/T 0003.4），先验 C3 再输出明文
+    return sm2_cpp_decrypt_raw(key.private_key, ct_data, ct_len);
 #else
-    // Stub implementation
-    std::vector<unsigned char> result = content;
-    for (size_t i = 0; i < result.size(); ++i) {
-        result[i] ^= (i % 256);
-    }
-    return result;
+#error "crossmool C++ SM2 requires a real SM2 implementation; no-GmSSL stub removed"
 #endif
 }
 
-std::vector<unsigned char> SM2Util::decryptToBytes(const std::string& content, const std::string& privateKey) {
+std::vector<unsigned char> SM2Util::decryptToBytes(const std::string& privateKey, const std::string& content) {
     // Determine if content is hex or base64
     bool isHex = HexUtil::isHexString(content);
     auto contentBytes = isHex ?
@@ -680,33 +637,38 @@ std::vector<unsigned char> SM2Util::decryptToBytes(const std::string& content, c
     } else if (isPrivKeyBase64) {
         privateKeyBytes = Base64Util::decodeBase64Str(privateKey);
     } else {
-        privateKeyBytes = StringUtil::stringToBytes(privateKey);
+        throw std::invalid_argument("invalid SM2 private key encoding: expected Hex or Base64");
     }
 
     crossmool::ScopedZero privateKeyGuard(privateKeyBytes.data(), privateKeyBytes.size());
-    return decryptToBytes(contentBytes, privateKeyBytes);
+    return decryptToBytes(privateKeyBytes, contentBytes);
 }
 
-std::string SM2Util::decryptToCharset(const std::string& content, const std::string& privateKey, const std::string& charset) {
-    auto decryptedBytes = decryptToBytes(content, privateKey);
+std::string SM2Util::decryptToCharset(const std::string& privateKey, const std::string& content, const std::string& charset) {
+    auto decryptedBytes = decryptToBytes(privateKey, content);
     return StringUtil::bytesToString(decryptedBytes, charset);
 }
 
-std::string SM2Util::decrypt(const std::string& content, const std::string& privateKey) {
-    return decryptToCharset(content, privateKey, "UTF-8");
+std::string SM2Util::decrypt(const std::string& privateKey, const std::string& content) {
+    return decryptToCharset(privateKey, content, "UTF-8");
 }
 
 /* ============================================================
  * 签名 (使用 SM2_SIGN_CTX 上下文 API，与 Java SM3-with-ID 一致)
  * ============================================================ */
 
-std::vector<unsigned char> SM2Util::sign(const std::vector<unsigned char>& content, const std::vector<unsigned char>& privateKey) {
+std::vector<unsigned char> SM2Util::sign(const std::vector<unsigned char>& privateKey, const std::vector<unsigned char>& content) {
 #ifdef USE_GMSSL
     SM2_KEY key;
     // Wipes the parsed private key on every exit path, including throws below.
     crossmool::ScopedZero keyGuard(&key, sizeof(key));
     if (!decodePrivateKeyToKey(privateKey.data(), privateKey.size(), &key)) {
         throw std::runtime_error("Failed to parse private key from bytes");
+    }
+    // 签名前先卡标量范围：d = 0 或 d >= n-1 的密钥签不了名（d = n-1 时 1+d 无逆元），
+    // 不能喂给底层签名计算。
+    if (!sm2_cpp_scalar_is_valid(key.private_key)) {
+        throw std::runtime_error("Invalid SM2 private scalar: must satisfy 1 <= d <= n-2");
     }
 
     SM2_SIGN_CTX ctx;
@@ -728,18 +690,11 @@ std::vector<unsigned char> SM2Util::sign(const std::vector<unsigned char>& conte
 
     return std::vector<unsigned char>(sig_buf, sig_buf + sig_len);
 #else
-    // Stub implementation
-    std::vector<unsigned char> signature(64);
-    for (size_t i = 0; i < signature.size(); ++i) {
-        unsigned char contentByte = (i < content.size()) ? content[i] : 0;
-        unsigned char keyByte = (i % privateKey.size() < privateKey.size()) ? privateKey[i % privateKey.size()] : 0;
-        signature[i] = contentByte ^ keyByte ^ (static_cast<unsigned char>(i & 0xFF));
-    }
-    return signature;
+#error "crossmool C++ SM2 requires a real SM2 implementation; no-GmSSL stub removed"
 #endif
 }
 
-std::vector<unsigned char> SM2Util::sign(const std::string& content, const std::string& privateKey, const std::string& charset) {
+std::vector<unsigned char> SM2Util::sign(const std::string& privateKey, const std::string& content, const std::string& charset) {
     auto contentBytes = StringUtil::stringToBytes(content, charset);
     // Determine if privateKey is hex or base64 encoded and decode accordingly
     bool isHex = HexUtil::isHexString(privateKey);
@@ -751,14 +706,14 @@ std::vector<unsigned char> SM2Util::sign(const std::string& content, const std::
     } else if (isBase64) {
         privateKeyBytes = Base64Util::decodeBase64Str(privateKey);
     } else {
-        privateKeyBytes = StringUtil::stringToBytes(privateKey);
+        throw std::invalid_argument("invalid SM2 private key encoding: expected Hex or Base64");
     }
 
     crossmool::ScopedZero privateKeyGuard(privateKeyBytes.data(), privateKeyBytes.size());
-    return sign(contentBytes, privateKeyBytes);
+    return sign(privateKeyBytes, contentBytes);
 }
 
-std::string SM2Util::signToHex(const std::string& content, const std::string& privateKey) {
+std::string SM2Util::signToHex(const std::string& privateKey, const std::string& content) {
     auto contentBytes = StringUtil::stringToBytes(content, "UTF-8");
     // Decode privateKey from hex or base64
     bool isHex = HexUtil::isHexString(privateKey);
@@ -769,14 +724,14 @@ std::string SM2Util::signToHex(const std::string& content, const std::string& pr
     } else if (isBase64) {
         privateKeyBytes = Base64Util::decodeBase64Str(privateKey);
     } else {
-        privateKeyBytes = StringUtil::stringToBytes(privateKey);
+        throw std::invalid_argument("invalid SM2 private key encoding: expected Hex or Base64");
     }
     crossmool::ScopedZero privateKeyGuard(privateKeyBytes.data(), privateKeyBytes.size());
-    auto signature = sign(contentBytes, privateKeyBytes);
+    auto signature = sign(privateKeyBytes, contentBytes);
     return HexUtil::encodeHexStr(signature);
 }
 
-std::string SM2Util::signToBase64(const std::string& content, const std::string& privateKey) {
+std::string SM2Util::signToBase64(const std::string& privateKey, const std::string& content) {
     auto contentBytes = StringUtil::stringToBytes(content, "UTF-8");
     // Decode privateKey from hex or base64
     bool isHex = HexUtil::isHexString(privateKey);
@@ -787,18 +742,18 @@ std::string SM2Util::signToBase64(const std::string& content, const std::string&
     } else if (isBase64) {
         privateKeyBytes = Base64Util::decodeBase64Str(privateKey);
     } else {
-        privateKeyBytes = StringUtil::stringToBytes(privateKey);
+        throw std::invalid_argument("invalid SM2 private key encoding: expected Hex or Base64");
     }
     crossmool::ScopedZero privateKeyGuard(privateKeyBytes.data(), privateKeyBytes.size());
-    auto signature = sign(contentBytes, privateKeyBytes);
+    auto signature = sign(privateKeyBytes, contentBytes);
     return Base64Util::encodeBase64Str(signature);
 }
 
-std::string SM2Util::sign(const std::string& content, const std::string& privateKey, bool toBase64) {
+std::string SM2Util::sign(const std::string& privateKey, const std::string& content, bool toBase64) {
     if (toBase64) {
-        return signToBase64(content, privateKey);
+        return signToBase64(privateKey, content);
     } else {
-        return signToHex(content, privateKey);
+        return signToHex(privateKey, content);
     }
 }
 
@@ -806,7 +761,7 @@ std::string SM2Util::sign(const std::string& content, const std::string& private
  * 验签 (使用 SM2_SIGN_CTX 上下文 API)
  * ============================================================ */
 
-bool SM2Util::verify(const std::vector<unsigned char>& content, const std::vector<unsigned char>& signature, const std::vector<unsigned char>& publicKey) {
+bool SM2Util::verify(const std::vector<unsigned char>& publicKey, const std::vector<unsigned char>& content, const std::vector<unsigned char>& signature) {
 #ifdef USE_GMSSL
     SM2_KEY key;
     SM2_POINT point;
@@ -833,37 +788,11 @@ bool SM2Util::verify(const std::vector<unsigned char>& content, const std::vecto
     int ret = sm2_verify_finish(&ctx, signature.data(), signature.size());
     return (ret == 1);
 #else
-    // Stub implementation
-    if (signature.size() != 64) return false;
-
-    std::vector<unsigned char> reconstructedPrivateKey(32);
-    for (int i = 0; i < 32 && (i+1) < static_cast<int>(publicKey.size()); ++i) {
-        reconstructedPrivateKey[i] = publicKey[i + 1] ^ ((i + 1) & 0xFF);
-    }
-
-    std::vector<unsigned char> expectedSignature(64);
-    for (size_t i = 0; i < expectedSignature.size(); ++i) {
-        if (i < content.size() && i < reconstructedPrivateKey.size()) {
-            expectedSignature[i] = content[i] ^ reconstructedPrivateKey[i] ^ (static_cast<unsigned char>(i & 0xFF));
-        } else if (i < content.size()) {
-            expectedSignature[i] = content[i] ^ (static_cast<unsigned char>((i * 17) & 0xFF));
-        } else if (i < reconstructedPrivateKey.size()) {
-            expectedSignature[i] = reconstructedPrivateKey[i] ^ (static_cast<unsigned char>((i * 23) & 0xFF));
-        } else {
-            expectedSignature[i] = (static_cast<unsigned char>((i * 37) & 0xFF));
-        }
-    }
-
-    for (size_t i = 0; i < signature.size(); ++i) {
-        if (signature[i] != expectedSignature[i]) {
-            return false;
-        }
-    }
-    return true;
+#error "crossmool C++ SM2 requires a real SM2 implementation; no-GmSSL stub removed"
 #endif
 }
 
-bool SM2Util::verify(const std::string& content, const std::string& publicKey, const std::string& signature, const std::string& charset) {
+bool SM2Util::verify(const std::string& publicKey, const std::string& content, const std::string& signature, const std::string& charset) {
     auto contentBytes = StringUtil::stringToBytes(content, charset);
 
     // Determine if publicKey is hex or base64 encoded and decode accordingly
@@ -876,7 +805,7 @@ bool SM2Util::verify(const std::string& content, const std::string& publicKey, c
     } else if (isPublicKeyBase64) {
         publicKeyBytes = Base64Util::decodeBase64Str(publicKey);
     } else {
-        publicKeyBytes = StringUtil::stringToBytes(publicKey);
+        throw std::invalid_argument("invalid SM2 public key encoding: expected Hex or Base64");
     }
 
     // Determine if signature is hex or base64 encoded and decode accordingly
@@ -889,31 +818,31 @@ bool SM2Util::verify(const std::string& content, const std::string& publicKey, c
     } else if (isSignatureBase64) {
         signatureBytes = Base64Util::decodeBase64Str(signature);
     } else {
-        signatureBytes = StringUtil::stringToBytes(signature);
+        throw std::invalid_argument("invalid SM2 signature encoding: expected Hex or Base64");
     }
 
-    return verify(contentBytes, signatureBytes, publicKeyBytes);
+    return verify(publicKeyBytes, contentBytes, signatureBytes);
 }
 
 /* ============================================================
  * 组合操作：加密+签名 / 验签+解密
  * ============================================================ */
 
-SM2Util::CiphertextSignaturePair SM2Util::encryptSign(const std::string& content, const std::string& encPublicKey, const std::string& signPrivateKey, bool toBase64) {
+SM2Util::CiphertextSignaturePair SM2Util::encryptSign(const std::string& encPublicKey, const std::string& signPrivateKey, const std::string& content, bool toBase64) {
     // 1.5.0 cross-language contract: the combined operation inherits the
     // empty-plaintext rejection of encrypt().
     if (content.empty()) {
         throw std::invalid_argument("plaintext must not be empty");
     }
-    std::string encrypted = encrypt(content, encPublicKey, toBase64);
-    std::string signature = sign(encrypted, signPrivateKey, toBase64);
+    std::string encrypted = encrypt(encPublicKey, content, toBase64);
+    std::string signature = sign(signPrivateKey, encrypted, toBase64);
     return {encrypted, signature};
 }
 
-std::string SM2Util::verifyDecrypt(const std::string& content, const std::string& signature, const std::string& signPublicKey, const std::string& decPrivateKey) {
-    bool isValid = verify(content, signPublicKey, signature);
+std::string SM2Util::verifyDecrypt(const std::string& signPublicKey, const std::string& decPrivateKey, const std::string& content, const std::string& signature) {
+    bool isValid = verify(signPublicKey, content, signature);
     if (isValid) {
-        return decrypt(content, decPrivateKey);
+        return decrypt(decPrivateKey, content);
     } else {
         throw std::runtime_error("SM2 verification failed");
     }
@@ -941,9 +870,21 @@ static std::vector<unsigned char> fromPem(const std::string& pem, const std::str
     if (start == std::string::npos || finish == std::string::npos) {
         throw std::runtime_error("Invalid PEM: missing " + type + " boundaries");
     }
-    std::string b64 = pem.substr(start + begin.size(), finish - (start + begin.size()));
-    // Remove whitespace
-    b64.erase(std::remove_if(b64.begin(), b64.end(), ::isspace), b64.end());
+    size_t body_begin = start + begin.size();
+    /* END 必须位于 BEGIN 之后：否则 finish - body_begin 无符号下溢，
+     * substr() 抛 std::out_of_range（调用方看到的是"vector::_M_range_check"
+     * 之类的意外异常，而不是可读的非法 PEM 错误）。 */
+    if (finish < body_begin) {
+        throw std::invalid_argument("Invalid PEM: END boundary precedes BEGIN boundary");
+    }
+    std::string b64 = pem.substr(body_begin, finish - body_begin);
+    /* ::isspace(char) 对负值（>= 0x80 的字节）是未定义行为，必须先转
+     * unsigned char 再交给 <cctype>。 */
+    b64.erase(std::remove_if(b64.begin(), b64.end(),
+                             [](char c) {
+                                 return std::isspace(static_cast<unsigned char>(c)) != 0;
+                             }),
+              b64.end());
     return Base64Util::decodeBase64Str(b64);
 }
 

@@ -33,8 +33,8 @@ class SM2UtilTest {
         String publicKey = SM2Constant.CIPHER_PUBLIC_KEY_BASE64;
         String privateKey = SM2Constant.CIPHER_PRIVATE_KEY_BASE64;
 
-        String base64 = SM2Util.encryptToBase64("Hello, 张三丰!", publicKey);
-        String decrypted = SM2Util.decrypt(base64, privateKey);
+        String base64 = SM2Util.encryptToBase64(publicKey, "Hello, 张三丰!");
+        String decrypted = SM2Util.decrypt(privateKey, base64);
         assertEquals("Hello, 张三丰!", decrypted, "Decrypted content should match the original");
     }
 
@@ -49,8 +49,8 @@ class SM2UtilTest {
     @Test
     void testEncryptSignToBase64() {
         String content = "Hello, 张三丰!";
-        CiphertextSignaturePair pair = SM2Util.encryptSign(content, SM2Constant.CIPHER_PUBLIC_KEY_BASE64, SM2Constant.SIGN_PRIVATE_KEY_BASE64);
-        String verifyDecrypt = SM2Util.verifyDecrypt(pair, SM2Constant.SIGN_PUBLIC_KEY_BASE64, SM2Constant.CIPHER_PRIVATE_KEY_BASE64);
+        CiphertextSignaturePair pair = SM2Util.encryptSign(SM2Constant.CIPHER_PUBLIC_KEY_BASE64, SM2Constant.SIGN_PRIVATE_KEY_BASE64, content);
+        String verifyDecrypt = SM2Util.verifyDecrypt(SM2Constant.SIGN_PUBLIC_KEY_BASE64, SM2Constant.CIPHER_PRIVATE_KEY_BASE64, pair);
         assertEquals(content, verifyDecrypt, "Decrypted content should match the original");
     }
 
@@ -67,11 +67,11 @@ class SM2UtilTest {
         byte[] publicKeyBytes = HexUtil.decodeHexStr(publicKey);
         byte[] userIdBytes = customUserId.getBytes(StandardCharsets.UTF_8);
 
-        byte[] signature = SM2Util.sign(contentBytes, privateKeyBytes, userIdBytes);
+        byte[] signature = SM2Util.sign(privateKeyBytes, contentBytes, userIdBytes);
         // Verification with the same userId should pass
-        assertTrue(SM2Util.verify(contentBytes, publicKeyBytes, signature, userIdBytes));
+        assertTrue(SM2Util.verify(publicKeyBytes, contentBytes, signature, userIdBytes));
         // Verification with the default userId should fail (userId mismatch)
-        assertFalse(SM2Util.verify(contentBytes, publicKeyBytes, signature));
+        assertFalse(SM2Util.verify(publicKeyBytes, contentBytes, signature));
     }
 
 }

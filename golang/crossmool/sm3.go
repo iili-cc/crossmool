@@ -39,39 +39,30 @@ func DigestToStr(input string, toBase64 bool) string {
 }
 
 // HMAC-SM3 using standard HMAC with SM3 as hash
-func HMAC(data, key []byte) []byte {
+func HMAC(key, data []byte) []byte {
 	var mac hash.Hash = hmac.New(func() hash.Hash { return sm3.New() }, key)
 	mac.Write(data)
 	return mac.Sum(nil)
 }
 
 // HMACToStr computes HMAC-SM3 with string key and data inputs.
-// key must be Hex or Base64 encoded; data can be Hex, Base64, or UTF-8 string.
+//
+// 1.7.0 cross-language contract (identical in all 8 languages):
+//   - data is taken as UTF-8 verbatim, with no Hex/Base64 sniffing, and the
+//     empty string is a legal message (RFC 2104 allows it);
+//   - key must be Hex or strict Base64; it never falls back to UTF-8.
+//
 // Returns Hex by default, or Base64 when toBase64 is true.
-func HMACToStr(data string, key string, toBase64 bool) (string, error) {
-	if key == "" || data == "" {
-		return "", errors.New("HMAC-SM3: key and data cannot be empty")
+func HMACToStr(key string, data string, toBase64 bool) (string, error) {
+	if key == "" {
+		return "", errors.New("HMAC-SM3: key cannot be empty")
 	}
 	keyBytes, err := ConvertStringToBytes(key)
 	if err != nil {
 		return "", err
 	}
-	// data: try hex/base64 first, fallback to UTF-8
-	var dataBytes []byte
-	if IsHexString(data) {
-		dataBytes, err = DecodeHexString(data)
-		if err != nil {
-			return "", err
-		}
-	} else if IsBase64String(data) {
-		dataBytes, err = DecodeBase64String(data)
-		if err != nil {
-			return "", err
-		}
-	} else {
-		dataBytes = []byte(data)
-	}
-	hmacBytes := HMAC(dataBytes, keyBytes)
+	dataBytes := []byte(data)
+	hmacBytes := HMAC(keyBytes, dataBytes)
 	if toBase64 {
 		return EncodeBase64(hmacBytes), nil
 	}
@@ -123,8 +114,8 @@ func GenerateHmacKeyToStr(length int, toBase64 bool) (string, error) {
 // (false, nil); an error is returned only for genuine failures (invalid key or
 // data input, undecodable received value), so callers can tell "not
 // authentic" apart from "could not evaluate".
-func HMACVerify(data string, key string, receivedHmac string) (bool, error) {
-	expected, err := HMACToStr(data, key, false)
+func HMACVerify(key string, data string, receivedHmac string) (bool, error) {
+	expected, err := HMACToStr(key, data, false)
 	if err != nil {
 		return false, fmt.Errorf("hmac verify: %w", err)
 	}

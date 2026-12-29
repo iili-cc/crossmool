@@ -25,20 +25,20 @@ public class SM4Sample {
 		System.out.println("SM4 Base64 Key:::" + base64Key);
 
 		/************** Hex key encryption and decryption (default Hex output) ***********/
-		String encryptedHex = SM4Util.encrypt(originalContent, hexKey);
+		String encryptedHex = SM4Util.encrypt(hexKey, originalContent);
 		System.out.println("Encrypted (Hex):::" + encryptedHex);
 
-		String decryptedHex = SM4Util.decrypt(encryptedHex, hexKey);
+		String decryptedHex = SM4Util.decrypt(hexKey, encryptedHex);
 		System.out.println("Decrypted (Hex):::" + decryptedHex);
 
 		boolean equalsHex = originalContent.equals(decryptedHex);
 		System.out.println("WhetherDecryptEqualsOriginalContent (Hex):::" + equalsHex);
 
 		/************** Base64 key encryption and decryption (Base64 output) ***********/
-		String encryptedBase64 = SM4Util.encrypt(originalContent, base64Key, true);
+		String encryptedBase64 = SM4Util.encrypt(base64Key, originalContent, true);
 		System.out.println("Encrypted (Base64):::" + encryptedBase64);
 
-		String decryptedBase64 = SM4Util.decrypt(encryptedBase64, base64Key);
+		String decryptedBase64 = SM4Util.decrypt(base64Key, encryptedBase64);
 		System.out.println("Decrypted (Base64):::" + decryptedBase64);
 
 		boolean equalsBase64 = originalContent.equals(decryptedBase64);
@@ -47,7 +47,7 @@ public class SM4Sample {
 		/************** GCM tamper verification ***********/
 		String tampered = encryptedHex.substring(0, encryptedHex.length() - 2) + "XX";
 		try {
-			String hacked = SM4Util.decrypt(tampered, hexKey);
+			String hacked = SM4Util.decrypt(hexKey, tampered);
 			System.out.println("Tampered decrypted:::" + hacked);
 		} catch (Exception e) {
 			System.out.println("GCM detected tampering, decryption failed:::" + e.getMessage());

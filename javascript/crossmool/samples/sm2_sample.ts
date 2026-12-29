@@ -47,12 +47,12 @@ function main() {
   // ==================== 2. 加密并签名 → 验签并解密 ====================
   console.log('>>> 2. 加密并签名 → 验签并解密（先加密再签名，先验签再解密）');
 
-  const pair = SM2Util.encryptSign(originalContent, pubKey1, priKey2);
+  const pair = SM2Util.encryptSign(pubKey1, priKey2, originalContent);
   console.log(`  CipherText ::: ${pair.ciphertext.substring(0, 150)}...`);
   console.log(`  Signature  ::: ${pair.signature}`);
   console.log();
 
-  const verifyDecrypt = SM2Util.verifyDecrypt(pair.ciphertext, pair.signature, pubKey2, priKey1);
+  const verifyDecrypt = SM2Util.verifyDecrypt(pubKey2, priKey1, pair.ciphertext, pair.signature);
   console.log(`  VerifyDecrypt ::: ${verifyDecrypt}`);
   console.log(`  WhetherVerifyDecryptEqualsOriginalContent ::: ${originalContent === verifyDecrypt}`);
   console.log();
@@ -60,10 +60,10 @@ function main() {
   // ==================== 3. 仅加密/解密 ====================
   console.log('>>> 3. 公钥加密 → 私钥解密');
 
-  const encryptedContent = SM2Util.encryptToHex(originalContent, pubKey1);
+  const encryptedContent = SM2Util.encryptToHex(pubKey1, originalContent);
   console.log(`  EncryptedContent ::: ${encryptedContent.substring(0, 150)}...`);
 
-  const decryptedContent = SM2Util.decrypt(encryptedContent, priKey1);
+  const decryptedContent = SM2Util.decrypt(priKey1, encryptedContent);
   console.log(`  DecryptedContent ::: ${decryptedContent}`);
   console.log(`  WhetherDecryptEqualsOriginalContent ::: ${originalContent === decryptedContent}`);
   console.log();
@@ -71,20 +71,20 @@ function main() {
   // ==================== 4. 签名/验签 ====================
   console.log('>>> 4. 私钥签名 → 公钥验签');
 
-  const contentSignature = SM2Util.signToHex(originalContent, priKey2);
+  const contentSignature = SM2Util.signToHex(priKey2, originalContent);
   console.log(`  ContentSignature ::: ${contentSignature}`);
 
-  const verify = SM2Util.verify(originalContent, pubKey2, contentSignature);
+  const verify = SM2Util.verify(pubKey2, originalContent, contentSignature);
   console.log(`  WhetherVerifyEqualsOriginalContent ::: ${verify}`);
   console.log();
 
   // ==================== 5. Base64 格式示例 ====================
   console.log('>>> 5. Base64 格式输出（可选）');
 
-  const encryptedB64 = SM2Util.encryptToBase64(originalContent, pubKey1);
+  const encryptedB64 = SM2Util.encryptToBase64(pubKey1, originalContent);
   console.log(`  Encrypted (Base64) ::: ${encryptedB64.substring(0, 100)}...`);
 
-  const signatureB64 = SM2Util.signToBase64(originalContent, priKey2);
+  const signatureB64 = SM2Util.signToBase64(priKey2, originalContent);
   console.log(`  Signature  (Base64) ::: ${signatureB64}`);
   console.log();
 

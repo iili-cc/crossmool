@@ -71,6 +71,10 @@ __pycache__/
 # Generic build output directories (any level)
 build/
 dist/
+# Exception: javascript/crossmool/dist is a shipped artifact, not build noise.
+# It is committed on purpose (git-install / probe runs use it without a build step);
+# remove this negation only together with a CI that builds dist before publish.
+!javascript/crossmool/dist/
 
 # Java temp exports / stray files
 java/crossmool/classpath.txt

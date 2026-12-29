@@ -47,12 +47,12 @@ public static class SM2Sample
         // ==================== 2. 加密并签名 / 验签并解密 ====================
         Console.WriteLine(">>> 2. 加密并签名 → 验签并解密（先加密再签名，先验签再解密）");
 
-        var (ciphertext, signature) = SM2Util.encryptSign(originalContent, pubKey1, priKey2);
+        var (ciphertext, signature) = SM2Util.encryptSign(pubKey1, priKey2, originalContent);
         Console.WriteLine($"  CipherText ::: {ciphertext}");
         Console.WriteLine($"  Signature  ::: {signature}");
         Console.WriteLine();
 
-        string verifyDecrypt = SM2Util.verifyDecrypt(ciphertext, signature, pubKey2, priKey1);
+        string verifyDecrypt = SM2Util.verifyDecrypt(pubKey2, priKey1, ciphertext, signature);
         Console.WriteLine($"  VerifyDecrypt ::: {verifyDecrypt}");
         Console.WriteLine($"  WhetherVerifyDecryptEqualsOriginalContent ::: {originalContent == verifyDecrypt}");
         Console.WriteLine();
@@ -60,10 +60,10 @@ public static class SM2Sample
         // ==================== 3. 仅加密/解密 ====================
         Console.WriteLine(">>> 3. 公钥加密 → 私钥解密");
 
-        string encryptedContent = SM2Util.encryptToHex(originalContent, pubKey1);
+        string encryptedContent = SM2Util.encryptToHex(pubKey1, originalContent);
         Console.WriteLine($"  EncryptedContent ::: {encryptedContent}");
 
-        string decryptedContent = SM2Util.decrypt(encryptedContent, priKey1);
+        string decryptedContent = SM2Util.decrypt(priKey1, encryptedContent);
         Console.WriteLine($"  DecryptedContent ::: {decryptedContent}");
         Console.WriteLine($"  WhetherDecryptEqualsOriginalContent ::: {originalContent == decryptedContent}");
         Console.WriteLine();
@@ -71,20 +71,20 @@ public static class SM2Sample
         // ==================== 4. 签名/验签 ====================
         Console.WriteLine(">>> 4. 私钥签名 → 公钥验签");
 
-        string contentSignature = SM2Util.signToHex(originalContent, priKey2);
+        string contentSignature = SM2Util.signToHex(priKey2, originalContent);
         Console.WriteLine($"  ContentSignature ::: {contentSignature}");
 
-        bool verify = SM2Util.verify(originalContent, contentSignature, pubKey2);
+        bool verify = SM2Util.verify(pubKey2, originalContent, contentSignature);
         Console.WriteLine($"  WhetherVerifyEqualsOriginalContent ::: {verify}");
         Console.WriteLine();
 
         // ==================== 5. Base64 输出示例 ====================
         Console.WriteLine(">>> 5. Base64 格式输出（可选）");
 
-        string encryptedB64 = SM2Util.encryptToBase64(originalContent, pubKey1);
+        string encryptedB64 = SM2Util.encryptToBase64(pubKey1, originalContent);
         Console.WriteLine($"  Encrypted (Base64) ::: {encryptedB64}");
 
-        string signatureB64 = SM2Util.signToBase64(originalContent, priKey2);
+        string signatureB64 = SM2Util.signToBase64(priKey2, originalContent);
         Console.WriteLine($"  Signature  (Base64) ::: {signatureB64}");
         Console.WriteLine();
 

@@ -39,11 +39,11 @@ func TestGenerateKeyPairHexCanonicalRaw(t *testing.T) {
 		t.Fatalf("expected 64-char raw priv, got %d", len(privHex))
 	}
 	msg := []byte(testMsg)
-	sig, err := SignBytes(msg, mustHex(t, privHex))
+	sig, err := SignBytes(mustHex(t, privHex), msg)
 	if err != nil {
 		t.Fatalf("SignBytes(raw): %v", err)
 	}
-	ok, err := VerifyBytes(msg, sig, mustHex(t, pubHex))
+	ok, err := VerifyBytes(mustHex(t, pubHex), msg, sig)
 	if err != nil || !ok {
 		t.Fatalf("VerifyBytes(raw): ok=%v err=%v", ok, err)
 	}
@@ -62,25 +62,25 @@ func TestDualFormatRawAndDer(t *testing.T) {
 	msg := []byte(testMsg)
 
 	// DER key pair closed loop
-	sig1, err := SignBytes(msg, privDER)
+	sig1, err := SignBytes(privDER, msg)
 	if err != nil {
 		t.Fatalf("SignBytes(DER): %v", err)
 	}
-	if ok, err := VerifyBytes(msg, sig1, pubDER); err != nil || !ok {
+	if ok, err := VerifyBytes(pubDER, msg, sig1); err != nil || !ok {
 		t.Fatalf("VerifyBytes(DER): ok=%v err=%v", ok, err)
 	}
 
 	// Raw key pair closed loop
-	sig2, err := SignBytes(msg, privRaw)
+	sig2, err := SignBytes(privRaw, msg)
 	if err != nil {
 		t.Fatalf("SignBytes(raw): %v", err)
 	}
-	if ok, err := VerifyBytes(msg, sig2, pubRaw); err != nil || !ok {
+	if ok, err := VerifyBytes(pubRaw, msg, sig2); err != nil || !ok {
 		t.Fatalf("VerifyBytes(raw): ok=%v err=%v", ok, err)
 	}
 
 	// Mixed DER private -> raw public of same pair
-	sig3, err := SignBytes(msg, privDER)
+	sig3, err := SignBytes(privDER, msg)
 	if err != nil {
 		t.Fatalf("SignBytes(DER) again: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestDualFormatRawAndDer(t *testing.T) {
 		t.Fatalf("parsePublicKeyFromBytes(DER): %v", err)
 	}
 	pubFromDER := encodeRawPublic(pubObj)
-	if ok, err := VerifyBytes(msg, sig3, pubFromDER); err != nil || !ok {
+	if ok, err := VerifyBytes(pubFromDER, msg, sig3); err != nil || !ok {
 		t.Fatalf("VerifyBytes(mixed DER priv / raw pub): ok=%v err=%v", ok, err)
 	}
 }
@@ -127,11 +127,11 @@ func TestRawPrivateKeyHighByte0x30Repro(t *testing.T) {
 	pubRaw := pubFromRawPriv(privRaw)
 	msg := []byte(testMsg)
 
-	sig, err := SignBytes(msg, privRaw)
+	sig, err := SignBytes(privRaw, msg)
 	if err != nil {
 		t.Fatalf("SignBytes(raw priv with 0x30 high byte): %v", err)
 	}
-	ok, err := VerifyBytes(msg, sig, pubRaw)
+	ok, err := VerifyBytes(pubRaw, msg, sig)
 	if err != nil {
 		t.Fatalf("VerifyBytes(raw pub): %v", err)
 	}
@@ -139,11 +139,11 @@ func TestRawPrivateKeyHighByte0x30Repro(t *testing.T) {
 		t.Fatalf("VerifyBytes(raw pub) = false, want true")
 	}
 
-	cipher, err := EncryptBytes(msg, pubRaw)
+	cipher, err := EncryptBytes(pubRaw, msg)
 	if err != nil {
 		t.Fatalf("EncryptBytes(raw pub): %v", err)
 	}
-	plain, err := DecryptBytes(cipher, privRaw)
+	plain, err := DecryptBytes(privRaw, cipher)
 	if err != nil || string(plain) != testMsg {
 		t.Fatalf("DecryptBytes(raw priv with 0x30 high byte): plain=%q err=%v", plain, err)
 	}
@@ -164,19 +164,19 @@ func TestGenerateKeyPairHexHighByte0x30(t *testing.T) {
 		}
 		priv := mustHex(t, privHex)
 		pub := mustHex(t, pubHex)
-		sig, err := SignBytes(msg, priv)
+		sig, err := SignBytes(priv, msg)
 		if err != nil {
 			t.Fatalf("SignBytes(generated priv %s with 0x30 high byte): %v", privHex, err)
 		}
-		ok, err := VerifyBytes(msg, sig, pub)
+		ok, err := VerifyBytes(pub, msg, sig)
 		if err != nil || !ok {
 			t.Fatalf("VerifyBytes(generated pair %s): ok=%v err=%v", privHex, ok, err)
 		}
-		cipher, err := EncryptBytes(msg, pub)
+		cipher, err := EncryptBytes(pub, msg)
 		if err != nil {
 			t.Fatalf("EncryptBytes(generated pub): %v", err)
 		}
-		plain, err := DecryptBytes(cipher, priv)
+		plain, err := DecryptBytes(priv, cipher)
 		if err != nil || string(plain) != testMsg {
 			t.Fatalf("DecryptBytes(generated priv %s): plain=%q err=%v", privHex, plain, err)
 		}
@@ -211,19 +211,19 @@ func TestRawPublicKeyFormsNormalized(t *testing.T) {
 		"33B compressed": compressed,
 	}
 	for name, form := range forms {
-		sig, err := SignBytes(msg, privRaw)
+		sig, err := SignBytes(privRaw, msg)
 		if err != nil {
 			t.Fatalf("%s: SignBytes: %v", name, err)
 		}
-		ok, err := VerifyBytes(msg, sig, form)
+		ok, err := VerifyBytes(form, msg, sig)
 		if err != nil || !ok {
 			t.Fatalf("%s: VerifyBytes: ok=%v err=%v", name, ok, err)
 		}
-		cipher, err := EncryptBytes(msg, form)
+		cipher, err := EncryptBytes(form, msg)
 		if err != nil {
 			t.Fatalf("%s: EncryptBytes: %v", name, err)
 		}
-		plain, err := DecryptBytes(cipher, privRaw)
+		plain, err := DecryptBytes(privRaw, cipher)
 		if err != nil || string(plain) != testMsg {
 			t.Fatalf("%s: DecryptBytes: plain=%q err=%v", name, plain, err)
 		}
@@ -244,11 +244,11 @@ func TestRawCoordinatesPrefix0x30(t *testing.T) {
 		if pubRaw[1] != 0x30 {
 			continue
 		}
-		sig, err := SignBytes(msg, privRaw)
+		sig, err := SignBytes(privRaw, msg)
 		if err != nil {
 			t.Fatalf("SignBytes: %v", err)
 		}
-		ok, err := VerifyBytes(msg, sig, pubRaw[1:])
+		ok, err := VerifyBytes(pubRaw[1:], msg, sig)
 		if err != nil || !ok {
 			t.Fatalf("VerifyBytes(raw X||Y with 0x30 high byte): ok=%v err=%v", ok, err)
 		}
@@ -260,19 +260,19 @@ func TestRawCoordinatesPrefix0x30(t *testing.T) {
 
 func TestAuthoritativeRawInteropVectors(t *testing.T) {
 	msg := []byte(testMsg)
-	cipher, err := EncryptBytes(msg, mustHex(t, authoritativeEncPub))
+	cipher, err := EncryptBytes(mustHex(t, authoritativeEncPub), msg)
 	if err != nil {
 		t.Fatalf("EncryptBytes(raw pub): %v", err)
 	}
-	plain, err := DecryptBytes(cipher, mustHex(t, authoritativeEncPriv))
+	plain, err := DecryptBytes(mustHex(t, authoritativeEncPriv), cipher)
 	if err != nil || string(plain) != testMsg {
 		t.Fatalf("DecryptBytes(raw priv): plain=%q err=%v", plain, err)
 	}
-	sig, err := SignBytes(msg, mustHex(t, authoritativeSignPriv))
+	sig, err := SignBytes(mustHex(t, authoritativeSignPriv), msg)
 	if err != nil {
 		t.Fatalf("SignBytes(raw priv): %v", err)
 	}
-	ok, err := VerifyBytes(msg, sig, mustHex(t, authoritativeSignPub))
+	ok, err := VerifyBytes(mustHex(t, authoritativeSignPub), msg, sig)
 	if err != nil || !ok {
 		t.Fatalf("VerifyBytes(raw pub): ok=%v err=%v", ok, err)
 	}

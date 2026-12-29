@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "crossmool"
-version = "1.5.0"
+version = "1.8.0"
 description = "Cross-language SM2/SM3/SM4 cryptographic utilities, interoperable with the Java/Go/Rust/C/C++/C#/JavaScript implementations"
 readme = "README.md"
 requires-python = ">=3.8"
@@ -25,7 +25,13 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Security :: Cryptography",
 ]
-dependencies = ["gmssl>=3.2.2"]
+# gmssl 的上限是刻意的：crossmool 通过 CryptSM2._kg / CryptSM2._sm3_z /
+# CryptSM2.sign / sm3.sm3_kdf / CryptSM4.one_round 这些**私有**实现注入自己的
+# CSPRNG nonce（gmssl 的公开 encrypt/sign_with_sm3 用 Mersenne Twister 生成 k）。
+# 私有名字不受语义化版本保护，4.x 一旦改名或删除，导入期就会由
+# crossmool/_gmssl_compat.py 给出点名到具体 API 的 RuntimeError，而不是运行到一半
+# 才 AttributeError。确认兼容新版本后再放宽上限。
+dependencies = ["gmssl>=3.2.2,<4"]
 
 [project.urls]
 Homepage = "https://gitee.com/iilic/crossmool"

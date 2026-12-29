@@ -28,17 +28,17 @@ class SM2PlaintextContractTest {
         byte[] publicKeyBytes = HexUtil.decodeHexStr(keyPair.getPublicKey());
 
         IllegalArgumentException fromBytes = assertThrows(IllegalArgumentException.class,
-                () -> SM2Util.encryptToBytes(new byte[0], publicKeyBytes),
+                () -> SM2Util.encryptToBytes(publicKeyBytes, new byte[0]),
                 "empty plaintext must be rejected for the byte[] entry point");
         assertEquals(EMPTY_PLAINTEXT_MESSAGE, fromBytes.getMessage());
 
         IllegalArgumentException fromString = assertThrows(IllegalArgumentException.class,
-                () -> SM2Util.encrypt("", keyPair.getPublicKey()),
+                () -> SM2Util.encrypt(keyPair.getPublicKey(), ""),
                 "empty plaintext must be rejected for the String entry point");
         assertEquals(EMPTY_PLAINTEXT_MESSAGE, fromString.getMessage());
 
         // The same rule for an all-whitespace string: it is not empty, so it must encrypt.
-        assertNotNull(SM2Util.encrypt(" ", keyPair.getPublicKey()));
+        assertNotNull(SM2Util.encrypt(keyPair.getPublicKey(), " "));
     }
 
     @Test
@@ -47,9 +47,9 @@ class SM2PlaintextContractTest {
         byte[] publicKeyBytes = HexUtil.decodeHexStr(keyPair.getPublicKey());
 
         assertThrows(IllegalArgumentException.class,
-                () -> SM2Util.encryptToBytes((byte[]) null, publicKeyBytes));
+                () -> SM2Util.encryptToBytes(publicKeyBytes, (byte[]) null));
         assertThrows(IllegalArgumentException.class,
-                () -> SM2Util.encryptToBytes((String) null, keyPair.getPublicKey()));
+                () -> SM2Util.encryptToBytes(keyPair.getPublicKey(), (String) null));
     }
 
     @Test
@@ -58,17 +58,17 @@ class SM2PlaintextContractTest {
         byte[] publicKeyBytes = HexUtil.decodeHexStr(keyPair.getPublicKey());
         byte[] privateKeyBytes = HexUtil.decodeHexStr(keyPair.getPrivateKey());
 
-        byte[] signature = SM2Util.sign(new byte[0], privateKeyBytes);
+        byte[] signature = SM2Util.sign(privateKeyBytes, new byte[0]);
         assertTrue(signature.length > 0, "signing an empty message must produce a signature");
-        assertTrue(SM2Util.verify(new byte[0], publicKeyBytes, signature),
+        assertTrue(SM2Util.verify(publicKeyBytes, new byte[0], signature),
                 "the empty-message signature must verify");
 
-        String signatureHex = SM2Util.signToHex("", keyPair.getPrivateKey());
-        assertTrue(SM2Util.verify("", keyPair.getPublicKey(), signatureHex),
+        String signatureHex = SM2Util.signToHex(keyPair.getPrivateKey(), "");
+        assertTrue(SM2Util.verify(keyPair.getPublicKey(), "", signatureHex),
                 "the empty-message signature must verify through the String API as well");
 
         // An empty message must not be confused with a non-empty one.
-        assertTrue(!SM2Util.verify(" ", keyPair.getPublicKey(), signatureHex),
+        assertTrue(!SM2Util.verify(keyPair.getPublicKey(), " ", signatureHex),
                 "a signature over the empty message must not verify another message");
     }
 
@@ -76,16 +76,16 @@ class SM2PlaintextContractTest {
     void emptyPlaintextMessageIsStableAcrossEncryptOverloads() {
         SerialKeyPair keyPair = SM2Util.generateKeyPairHex();
         assertEquals(EMPTY_PLAINTEXT_MESSAGE, assertThrows(IllegalArgumentException.class,
-                () -> SM2Util.encryptToBytes(new byte[0], HexUtil.decodeHexStr(keyPair.getPublicKey())))
+                () -> SM2Util.encryptToBytes(HexUtil.decodeHexStr(keyPair.getPublicKey()), new byte[0]))
                 .getMessage());
         // encryptSign encrypts first, so it inherits the very same rejection.
         assertEquals(EMPTY_PLAINTEXT_MESSAGE, assertThrows(IllegalArgumentException.class,
-                () -> SM2Util.encryptSign("", keyPair.getPublicKey(), keyPair.getPrivateKey())).getMessage());
+                () -> SM2Util.encryptSign(keyPair.getPublicKey(), keyPair.getPrivateKey(), "")).getMessage());
         // A non-empty message still round-trips.
-        String cipherHex = SM2Util.encrypt("crossmool", keyPair.getPublicKey());
-        assertEquals("crossmool", SM2Util.decrypt(cipherHex, keyPair.getPrivateKey()));
+        String cipherHex = SM2Util.encrypt(keyPair.getPublicKey(), "crossmool");
+        assertEquals("crossmool", SM2Util.decrypt(keyPair.getPrivateKey(), cipherHex));
         assertEquals("crossmool", new String(SM2Util.decryptToBytes(
-                HexUtil.decodeHexStr(cipherHex), HexUtil.decodeHexStr(keyPair.getPrivateKey())),
+                HexUtil.decodeHexStr(keyPair.getPrivateKey()), HexUtil.decodeHexStr(cipherHex)),
                 StandardCharsets.UTF_8));
     }
 }

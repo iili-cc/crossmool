@@ -48,7 +48,7 @@ int main(void)
 
     const char *message = "Hello， crossmool！ 跨语言互通测试文本。";
     char *ciphertext_hex = NULL;
-    ret = crossmool_sm2_encrypt(message, NULL, keypair->public_key_hex,
+    ret = crossmool_sm2_encrypt(keypair->public_key_hex, message, NULL,
                                  &ciphertext_hex);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
@@ -63,7 +63,7 @@ int main(void)
     printf(">>> 3. SM2 解密\n");
 
     char *decrypted = NULL;
-    ret = crossmool_sm2_decrypt(ciphertext_hex, keypair->private_key_hex,
+    ret = crossmool_sm2_decrypt(keypair->private_key_hex, ciphertext_hex,
                                  NULL, &decrypted);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
@@ -82,7 +82,7 @@ int main(void)
 
     const char *data = "Sign this across languages！";
     char *signature_hex = NULL;
-    ret = crossmool_sm2_sign(data, NULL, keypair->private_key_hex,
+    ret = crossmool_sm2_sign(keypair->private_key_hex, data, NULL,
                               &signature_hex);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
@@ -94,8 +94,8 @@ int main(void)
     printf("  → 将此签名和公钥复制到其他语言版本 verify() 即可验签\n\n");
 
     /* 自验证 */
-    int verify_result = crossmool_sm2_verify(data, NULL, signature_hex,
-                                              keypair->public_key_hex);
+    int verify_result = crossmool_sm2_verify(keypair->public_key_hex, data, NULL,
+                                              signature_hex);
     printf("  Self-Verify       ::: %s\n\n",
            verify_result == 1 ? "PASS" : "FAIL");
     free(signature_hex);
@@ -123,7 +123,7 @@ int main(void)
     const char *hmac_key_str = "crossmool_interop_key_2024!!";
     const char *hmac_data = "Hello, HMAC!";
     char *hmac_hex = NULL;
-    ret = crossmool_sm3_hmac_str(hmac_data, NULL, hmac_key_str, NULL,
+    ret = crossmool_sm3_hmac_str(hmac_key_str, NULL, hmac_data, NULL,
                                   &hmac_hex);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));

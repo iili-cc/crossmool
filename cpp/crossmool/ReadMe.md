@@ -11,13 +11,324 @@ produced by one language can be consumed by another.
 - SM4: GCM with a 96-bit IV and a 128-bit tag, wire format `Hex(IV||CT||Tag)`.
 - SM3/HMAC-SM3: 32-byte digest.
 
-```cpp
-#include "SM2Util.h"
+## 1.8.0 参数顺序变更
 
-auto keyPair = crossmool::SM2Util::generateKeyPairHex();
-std::string cipher = crossmool::SM2Util::encryptToHex("hello 国密", keyPair.publicKey);
-std::string plain  = crossmool::SM2Util::decryptToCharset(cipher, keyPair.privateKey);
+1.8.0 把 8 种语言的全部公开函数统一成同一套参数顺序：**密钥最前，数据其次，IV / 签名 / AAD 居中，编码开关垫底**。函数名、返回类型、异常类型与线格式一律不变。
+
+| 旧调用（1.7.x） | 新调用（1.8.0） |
+|---|---|
+| `SM2Util::encryptToHex(content, publicKey)` | `SM2Util::encryptToHex(publicKey, content)` |
+| `SM2Util::decryptToCharset(cipher, privateKey)` | `SM2Util::decryptToCharset(privateKey, cipher)` |
+| `SM2Util::signToHex(content, privateKey)` | `SM2Util::signToHex(privateKey, content)` |
+| `SM2Util::verify(content, publicKey, signature)` | `SM2Util::verify(publicKey, content, signature)` |
+| `SM2Util::encryptSign(content, encPublicKey, signPrivateKey)` | `SM2Util::encryptSign(encPublicKey, signPrivateKey, content)` |
+| `SM2Util::verifyDecrypt(cipher, signature, signPublicKey, decPrivateKey)` | `SM2Util::verifyDecrypt(signPublicKey, decPrivateKey, cipher, signature)` |
+| `SM3Util::hmacToStr(data, key)` | `SM3Util::hmacToStr(key, data)` |
+| `SM3Util::hmacVerify(data, key, received)` | `SM3Util::hmacVerify(key, data, received)` |
+| `SM4Util::encryptGcmWithIv(key, iv, input)` | `SM4Util::encryptGcmWithIv(key, input, iv)` |
+| `SM4Util::encryptGcmWithAad(key, iv, input, aad)` | `SM4Util::encryptGcmWithAad(key, input, iv, aad)` |
+| `SM4Util::encryptCbcHex(plaintext, keyHex[, ivHex])` | `SM4Util::encryptCbcHex(keyHex, plaintext[, ivHex])` |
+| `SM4Util::decryptEcbHex(cipherHex, keyHex)` | `SM4Util::decryptEcbHex(keyHex, cipherHex)` |
+
+> ⚠️ **同类型相邻参数换序，编译器不会报错**：`const std::string&, const std::string&` 这类重载换序后照样编译通过（甚至挑到另一个重载），必须逐个核对调用点，不要依赖编译报错。
+>
+> 跨语言完整迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)，规范原文见 [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md)。
+
+## Install and consume (downstream project)
+
+```bash
+# build & install once
+cmake -S cpp/crossmool -B build -G "Visual Studio 17 2022" -A x64 -DGMSSL_ROOT=<gmssl-install>
+cmake --build build --config Release
+cmake --install build --config Release --prefix D:/sdk/crossmool-cpp
 ```
+
+`D:/sdk/crossmool-cpp` then contains `include/`, `lib/crossmool.lib`,
+`bin/crossmool.dll`, `bin/gmssl.dll`, `gmssl_install/` (the GmSSL tree this build
+linked against) and `lib/cmake/crossmool-cpp/crossmool-cpp-config.cmake`.
+In your own project:
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(myapp CXX)
+
+find_package(crossmool-cpp CONFIG REQUIRED)
+
+add_executable(myapp main.cpp)
+target_link_libraries(myapp PRIVATE crossmoolcpp::crossmool)
+
+# Deploy crossmool.dll **and** gmssl.dll next to the exe in one call.
+crossmoolcpp_copy_runtime(myapp)
+```
+
+```bash
+# no -DGMSSL_ROOT needed: <prefix>/gmssl_install is found automatically
+cmake -S . -B build -DCMAKE_PREFIX_PATH=D:/sdk/crossmool-cpp
+cmake --build build --config Release
+```
+
+> ⚠️ `crossmool.dll` **and** `gmssl.dll` must be next to the executable. A
+> missing one fails at process start with `0xC0000135` and no message — that is
+> exactly what `crossmoolcpp_copy_runtime()` prevents. Use
+> `-DCROSSMOOL_INSTALL_GMSSL=OFF` if you do not want the GmSSL tree shipped in
+> the install prefix (then pass `-DGMSSL_ROOT` yourself).
+
+## Quick start
+
+```cpp
+#include <iostream>
+#include "SM2Util.h"
+#include "SM3Util.h"
+#include "SM4Util.h"
+
+int main() {
+    const std::string msg = "hello 国密";
+
+    // 1. Key pair (HEX: public 130 chars 04||X||Y, private 64 chars)
+    auto kp = crossmool::SM2Util::generateKeyPairHex();
+
+    // 2. Encrypt / decrypt - key first
+    const std::string ct = crossmool::SM2Util::encryptToHex(kp.publicKey, msg);
+    const std::string pt = crossmool::SM2Util::decryptToCharset(kp.privateKey, ct);
+
+    // 3. Sign / verify - (key, content, signature): key first, signature after data
+    const std::string sig = crossmool::SM2Util::signToHex(kp.privateKey, msg);
+    bool ok = crossmool::SM2Util::verify(kp.publicKey, msg, sig);
+
+    // 4. Encrypt+sign in one call (signature covers the emitted ciphertext)
+    auto pair = crossmool::SM2Util::encryptSign(kp.publicKey, kp.privateKey, msg);
+    std::string back = crossmool::SM2Util::verifyDecrypt(
+        kp.publicKey, kp.privateKey, pair.ciphertext, pair.signature);
+
+    // 5. SM3 digest and HMAC-SM3 (HMAC is key-first too)
+    std::string digest = crossmool::SM3Util::digestToStr(msg);
+    std::string hkey   = crossmool::SM3Util::generateHmacKeyToStr();
+    std::string mac    = crossmool::SM3Util::hmacToStr(hkey, msg);
+    bool macOk         = crossmool::SM3Util::hmacVerify(hkey, msg, mac);
+
+    // 6. SM4-GCM (key first)
+    std::string keyHex = crossmool::SM4Util::generateKeyAsHex();
+    auto key = crossmool::SM4Util::parseHexKey(keyHex);
+    std::string sm4Ct = crossmool::SM4Util::encryptGcmString(key, msg);
+    std::string sm4Pt = crossmool::SM4Util::decryptGcmToString(key, sm4Ct);
+
+    std::cout << pt << " " << ok << " " << back << " " << digest << " "
+              << macOk << " " << sm4Pt << "\n";
+}
+```
+
+All headers declare the classes **both** in the global namespace (source
+compatible with 1.4.x) and inside `namespace crossmool` (`using ::SM2Util;`), so
+`SM2Util::…` and `crossmool::SM2Util::…` are the same type. Prefer the
+`crossmool::` form.
+
+### SM4-GCM 可选 AAD（1.8.0 起 `aad` 位于 `iv` 之后、编码开关之前）
+
+`aad`（附加认证数据）在 8 种语言里都是**可选参数**：不传 / 空 `std::vector` = 无 AAD，输出
+与不带 AAD 的旧接口**逐字节相同**；线格式不变，仍是 `Hex(IV[12] || 密文 || Tag[16])`，AAD 只进
+Tag、不进密文，所以**不能随密文传给对端，必须由业务协议另行约定**（例如报文头里的 `orderId`）。
+AAD 不一致时抛 `std::runtime_error`，不会静默当成空 AAD，也不会解出错误明文。CBC / ECB
+**不支持** AAD。
+
+| 方法 | 用途 |
+|------|------|
+| `encryptGcmWithAad(key, input, iv, aad, toBase64 = false)` | 固定 IV 加密；`toBase64=false` 出 Hex |
+| `encryptGcmStringWithAad(key, plainText, aad)` | 随机 IV、字符串明文，出 Hex |
+| `decryptGcmWithAad(key, ciphertextEncoded, aad)` | 解密，自动识别 Hex / Base64 |
+| `decryptGcmToStringWithAad(key, ciphertextEncoded, aad)` | 解密并转 UTF-8 字符串 |
+
+```cpp
+std::vector<unsigned char> aad{'o','r','d','e','r','I','d','=','2','0','2','6','1','2','2','8'};
+std::string sealed_ = crossmool::SM4Util::encryptGcmStringWithAad(key, msg, aad);
+std::string opened  = crossmool::SM4Util::decryptGcmToStringWithAad(key, sealed_, aad);
+```
+
+> 未启用 GmSSL 的构建（`USE_GMSSL` 未定义）下，带 AAD 的入口同样抛 `std::runtime_error`，
+> 不会退化成假实现。完整契约见 `userdoc/public_function_specification.md` §2.5。
+
+### SM4-CBC / SM4-ECB（⚠️ DEPRECATED，仅用于兼容老系统）
+
+**新项目禁止使用这两个模式，一律用上面的 SM4-GCM。** 它们存在的唯一理由：对接十年前把
+`SM4/CBC/PKCS5Padding` 或 `SM4/ECB/PKCS5Padding` 固化进报文的老系统，跨系统改造的代价
+不在调用方这边。
+
+为什么标死弃用：
+
+- 两者都**没有完整性保护**（无 MAC、无认证标签），密文被篡改无法发现。
+- ECB 泄漏明文结构：相同明文块 → 相同密文块，可做块级统计与拼贴重放。
+- CBC 存在填充预言（padding oracle）与块重排风险。
+- 本库的 PKCS#7 校验（末字节与末尾 p 字节按整块全量比较、不提前返回）只是把伤害降到
+  最低，**不构成认证加密**。
+
+C++ 里弃用是**编译期**可见的，不只是文档：CBC/ECB 的 9 个加解密入口全部带 `[[deprecated(...)]]`，
+调用点会收到 MSVC `C4996`、GCC/Clang `-Wdeprecated-declarations`。局部消警（只为让
+老代码编过）：
+
+```cpp
+/* 只包住"包含 + 调用"这一段，不要全局关掉告警 */
+#if defined(_MSC_VER)
+#  pragma warning(push)
+#  pragma warning(disable : 4996)      /* C4996: 调用了 [[deprecated]] 接口 */
+#elif defined(__GNUC__) || defined(__clang__)
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+```
+
+单次调用也可以直接写 `#pragma warning(suppress:4996)`。**消警不等于安全，只是让老代码
+能编过。**
+
+#### 线格式契约（与另外 7 种语言逐字节一致）
+
+- `key`：32 个 hex 字符（16 字节），解析规则与 GCM 相同，非法 key 抛
+  `std::invalid_argument("invalid SM4 hex key")`。
+- 填充：固定 PKCS#7，块长 16，**无选项**；明文已对齐时追加整块 `0x10 * 16`；空明文合法，
+  产生恰好一个填充块。
+- CBC 输出 `Hex(IV[16] ‖ 密文)`：IV 前置，解密只吃一个字符串参数（前 32 个 hex 字符即 IV）。
+- ECB 输出 `Hex(密文)`：无 IV，同一 key + 明文 → 同一密文。
+- 解密必须校验填充：末字节 `p` 须满足 `1 ≤ p ≤ 16` 且末尾 `p` 字节全为 `p`，否则抛
+  `std::runtime_error` 且**不返回部分数据**；密文长度/IV 非法同样抛错，不做猜测。
+
+#### 弃用接口（与头文件逐字一致）
+
+| 方法 | 说明 |
+| --- | --- |
+| `encryptCbcHex(keyHex, plaintext)` | 字符串明文，库内随机 IV，返回 `Hex(IV‖C)` |
+| `encryptCbcHex(keyHex, plaintext, ivHex)` | 指定 16 字节 IV（32 hex 字符），用于复现向量 |
+| `encryptCbcHex(keyHex, plaintext, ivHex)` | 同上，`std::vector<unsigned char>` 字节明文重载 |
+| `decryptCbcHex(keyHex, cipherHex)` | 输入 `Hex(IV‖C)`，去填充后返回 UTF-8 字符串 |
+| `decryptCbcBytes(keyHex, cipherHex)` | 输入 `Hex(IV‖C)`，去填充后返回原始字节 |
+| `generateCbcIvHex()` | 生成 16 字节随机 IV，返回 32 个 hex 字符（**不弃用**：生成随机数本身是中性的，与 C/Go/Rust/JS/Python/C# 一致） |
+| `encryptEcbHex(keyHex, plaintext)` | 字符串明文，返回 `Hex(C)`，无 IV |
+| `encryptEcbHex(keyHex, plaintext)` | 同上，`std::vector<unsigned char>` 字节明文重载 |
+| `decryptEcbHex(keyHex, cipherHex)` | 输入 `Hex(C)`，返回 UTF-8 字符串 |
+| `decryptEcbBytes(keyHex, cipherHex)` | 输入 `Hex(C)`，返回原始字节 |
+
+> 1.8.0 起 CBC/ECB 的参数顺序也统一为 **keyHex 在前、明文/密文在后**，与 GCM 完全一致；1.7.x 及更早是反过来的（明文在前），从旧版本升级时这里是高发的静默错误点。
+
+#### 可编译示例
+
+```cpp
+#include <iostream>
+#include <string>
+#include <vector>
+#include "SM4Util.h"
+
+/* 仅为让本示例在这个弃用接口上编过；业务代码不要这么做 */
+#if defined(_MSC_VER)
+#  pragma warning(push)
+#  pragma warning(disable : 4996)
+#elif defined(__GNUC__) || defined(__clang__)
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+
+static std::vector<unsigned char> hexToBytes(const std::string& hex) {
+    std::vector<unsigned char> out;
+    out.reserve(hex.size() / 2);
+    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+        out.push_back(static_cast<unsigned char>(std::stoi(hex.substr(i, 2), nullptr, 16)));
+    }
+    return out;
+}
+
+int main() {
+    const std::string keyHex = "0123456789abcdeffedcba9876543210";
+    const std::string ivHex  = "000102030405060708090a0b0c0d0e0f";
+    const std::string msg    = "legacy payload";
+
+    /* 1. CBC 随机 IV：输出自带 IV 前缀，解密侧无需额外传参（1.8.0：keyHex 在前） */
+    const std::string cbcCt = crossmool::SM4Util::encryptCbcHex(keyHex, msg);
+    const std::string cbcPt = crossmool::SM4Util::decryptCbcHex(keyHex, cbcCt);
+
+    /* 2. CBC 固定 IV：复现 testcase/sm4-modes/vectors.json 的 cbc_16b（16 字节明文） */
+    const std::vector<unsigned char> plain16 = hexToBytes("0123456789abcdeffedcba9876543210");
+    const std::string cbcVector =
+        "000102030405060708090a0b0c0d0e0fa9a268883a336315bac0c9c9ff350ab1e004a8baddb756f693cbc3f96c4baeae";
+    const bool sameVector =
+        crossmool::SM4Util::encryptCbcHex(keyHex, plain16, ivHex) == cbcVector;
+    const bool bytesBack =
+        crossmool::SM4Util::decryptCbcBytes(keyHex, cbcVector) == plain16;
+
+    /* 3. ECB：无 IV，确定性输出（同一 key + 明文 → 同一密文） */
+    const std::string ecbCt = crossmool::SM4Util::encryptEcbHex(keyHex, msg);
+    const std::string ecbPt = crossmool::SM4Util::decryptEcbHex(keyHex, ecbCt);
+
+    std::cout << (cbcPt == msg) << " " << sameVector << " " << bytesBack << " "
+              << (ecbPt == msg) << "\n";   /* 期望 1 1 1 1 */
+    return 0;
+}
+
+#if defined(_MSC_VER)
+#  pragma warning(pop)
+#elif defined(__GNUC__) || defined(__clang__)
+#  pragma GCC diagnostic pop
+#endif
+```
+
+编译（GmSSL 由该 target 带入，`gmssl.dll` 需与 exe 同目录）：
+
+```cmake
+target_link_libraries(myapp PRIVATE crossmoolcpp::crossmool)
+crossmoolcpp_copy_runtime(myapp)
+```
+
+> 示例里的固定 IV 只为复现测试向量，**不要用固定 IV 上生产**；真实报文请让
+> `encryptCbcHex(keyHex, plaintext)` 走库内随机 IV（或 `generateCbcIvHex()`）。
+
+完整线格式、填充规则与各语言函数名见 `userdoc/sm4-cbc-ecb-spec.md`；跨语言固定向量见
+`testcase/sm4-modes/vectors.json`。
+
+## 1.8.0 changes (breaking: argument order only)
+
+1. **Key-first everywhere**: `SM2Util` encrypt/decrypt/sign/verify/encryptSign/verifyDecrypt,
+   `SM3Util::hmac*`, and `SM4Util` GCM/CBC/ECB entries now all take the key first and the
+   data second; a caller-supplied `iv` follows the data, `aad` follows `iv`, and the
+   `toBase64` flag stays last (`encryptGcmWithIv(key, plaintext, iv, toBase64)`,
+   `encryptGcmWithAad(key, input, iv, aad, toBase64)`).
+2. **Function names, return types, exception types, `[[deprecated]]` status and wire formats
+   are unchanged.** The CBC/ECB deprecation added in 1.6.0 still applies; 1.8.0 only aligns
+   their argument order.
+3. Full migration table: [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md);
+   canonical spec: [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md).
+
+## 1.6.0 changes
+
+1. **SM4-CBC / SM4-ECB 兼容模式已加入，并标死为弃用**：新增
+   `encryptCbcHex` / `decryptCbcHex` / `decryptCbcBytes` /
+   `encryptEcbHex` / `decryptEcbHex` / `decryptEcbBytes`（含字节重载），全部带
+   `[[deprecated]]`，调用点会收到 `C4996` 或 `-Wdeprecated-declarations`。它们只为互通
+   老系统报文而存在：无完整性保护，ECB 泄漏明文结构，CBC 有填充预言与块重排风险。
+   **新项目继续用 SM4-GCM**；线格式与向量见上文与
+   `userdoc/sm4-cbc-ecb-spec.md`。
+   同版定稿时把 `generateCbcIvHex()` 从弃用名单里**移出**（生成随机 IV 是中性操作，且 C#/Java 同版各补了一个对等入口，8 种语言口径一致），它现在是唯一不带 `[[deprecated]]` 的 CBC 相关成员。
+
+## 1.5.1 changes
+
+1. **`find_package(crossmool-cpp CONFIG REQUIRED)` now works** for downstream
+   projects. `crossmool-cpp-config.cmake` used to reference an absolute path from
+   the build machine, so any consumer outside this repository failed to configure.
+   It now resolves GmSSL by: existing `gmssl::gmssl` target → `-DGMSSL_ROOT` →
+   `$ENV{GMSSL_ROOT}` → `<prefix>/gmssl_install` → `../gmssl_install` → `..`, and
+   reports an actionable `crossmool-cpp_NOT_FOUND_MESSAGE` when none exists.
+2. **The exported target no longer leaks the build machine's include path**
+   (`target_include_directories(crossmool PUBLIC <abs GmSSL include>)` →
+   `PRIVATE`; consumers get GmSSL through the `gmssl::gmssl` dependency).
+3. **Install is self-contained**: `cmake --install` now copies the GmSSL tree this
+   build linked against into `<prefix>/gmssl_install` and drops `gmssl.dll` into
+   `<prefix>/bin`, so a downstream `find_package` needs no `-DGMSSL_ROOT`
+   (`-DCROSSMOOL_INSTALL_GMSSL=OFF` disables it).
+4. **`crossmoolcpp_copy_runtime(<target>)` added** to `crossmool-cpp-config.cmake`:
+   one call deploys `crossmool.dll` + `gmssl.dll` next to the executable, which
+   removes the `0xC0000135` startup failure users kept hitting when they copied
+   only the first DLL.
+5. **`SM3Util::digestToStr("...")` compiles again.** A one-argument overload
+   coexisted with the three-argument overload that has default arguments, so
+   `digestToStr("Hello, SM3!")` was ambiguous (C2668). The redundant overload was
+   removed; both one- and three-argument calls now work.
+6. **`namespace crossmool` aliases restored**: the documentation always said
+   `crossmool::SM2Util`, but the classes were only global, so the documented
+   snippet did not compile.
 
 ## 1.5.0 changes
 

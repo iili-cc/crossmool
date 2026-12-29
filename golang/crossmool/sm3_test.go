@@ -193,7 +193,7 @@ func TestSM3_HMAC_Basic(t *testing.T) {
 	key := []byte("my-secret-key")
 	data := []byte("Hello, HMAC-SM3")
 
-	mac := HMAC(data, key)
+	mac := HMAC(key, data)
 
 	if len(mac) != 32 {
 		t.Fatalf("HMAC-SM3 length should be 32 bytes, got %d", len(mac))
@@ -204,8 +204,8 @@ func TestSM3_HMAC_Determinism(t *testing.T) {
 	key := []byte("fixed-key-12345678901234567890123456")
 	data := []byte("fixed message")
 
-	mac1 := HMAC(data, key)
-	mac2 := HMAC(data, key)
+	mac1 := HMAC(key, data)
+	mac2 := HMAC(key, data)
 
 	if string(mac1) != string(mac2) {
 		t.Fatalf("HMAC determinism failed")
@@ -216,7 +216,7 @@ func TestSM3_HMAC_EmptyData(t *testing.T) {
 	key := []byte("some-key")
 	data := []byte("")
 
-	mac := HMAC(data, key)
+	mac := HMAC(key, data)
 
 	if len(mac) != 32 {
 		t.Fatalf("HMAC on empty data should produce 32-byte output, got %d", len(mac))
@@ -228,8 +228,8 @@ func TestSM3_HMAC_DifferentKeyDifferentMAC(t *testing.T) {
 	key1 := []byte("key-aaaaaaaaaaaaaaaaaaaaaaaaaa")
 	key2 := []byte("key-bbbbbbbbbbbbbbbbbbbbbbbbbb")
 
-	mac1 := HMAC(data, key1)
-	mac2 := HMAC(data, key2)
+	mac1 := HMAC(key1, data)
+	mac2 := HMAC(key2, data)
 
 	if string(mac1) == string(mac2) {
 		t.Fatal("HMAC with different keys should produce different outputs")
@@ -247,7 +247,7 @@ func TestSM3_HMAC_Interop(t *testing.T) {
 
 	key, _ := hex.DecodeString(keyHex)
 
-	mac := HMAC([]byte(msg), key)
+	mac := HMAC(key, []byte(msg))
 	macHex := hex.EncodeToString(mac)
 
 	if macHex != expected {
@@ -263,7 +263,7 @@ func TestSM3_HMACToStr_Hex(t *testing.T) {
 	key := "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
 	data := "Hello, 这是跨语言国密互通性测试数据"
 
-	mac, err := HMACToStr(data, key, false)
+	mac, err := HMACToStr(key, data, false)
 	if err != nil {
 		t.Fatalf("HMACToStr failed: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestSM3_HMACToStr_Base64(t *testing.T) {
 	key := "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
 	data := "Hello, 这是跨语言国密互通性测试数据"
 
-	mac, err := HMACToStr(data, key, true)
+	mac, err := HMACToStr(key, data, true)
 	if err != nil {
 		t.Fatalf("HMACToStr(base64) failed: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestSM3_HMACToStr_UTF8Data(t *testing.T) {
 	key := "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
 	data := "测试数据test data 中文"
 
-	mac, err := HMACToStr(data, key, false)
+	mac, err := HMACToStr(key, data, false)
 	if err != nil {
 		t.Fatalf("HMACToStr with UTF-8 data failed: %v", err)
 	}
@@ -309,7 +309,7 @@ func TestSM3_HMACToStr_Base64Key(t *testing.T) {
 	key := "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=" // base64 of the hex key above
 	data := "Hello, 跨语言测试"
 
-	mac, err := HMACToStr(data, key, false)
+	mac, err := HMACToStr(key, data, false)
 	if err != nil {
 		t.Fatalf("HMACToStr with base64 key failed: %v", err)
 	}
@@ -325,14 +325,14 @@ func TestSM3_HMACToStr_Consistency(t *testing.T) {
 	data := "Hello, SM3 HMAC"
 
 	// Via string API
-	macStr, err := HMACToStr(data, keyHex, false)
+	macStr, err := HMACToStr(keyHex, data, false)
 	if err != nil {
 		t.Fatalf("HMACToStr failed: %v", err)
 	}
 
 	// Via raw bytes API
 	keyBytes, _ := hex.DecodeString(keyHex)
-	macRaw := HMAC([]byte(data), keyBytes)
+	macRaw := HMAC(keyBytes, []byte(data))
 	macRawHex := hex.EncodeToString(macRaw)
 
 	if macStr != macRawHex {
@@ -341,16 +341,25 @@ func TestSM3_HMACToStr_Consistency(t *testing.T) {
 }
 
 func TestSM3_HMACToStr_EmptyKey(t *testing.T) {
-	_, err := HMACToStr("some data", "", false)
+	_, err := HMACToStr("", "some data", false)
 	if err == nil {
 		t.Fatal("HMACToStr with empty key should return error")
 	}
 }
 
 func TestSM3_HMACToStr_EmptyData(t *testing.T) {
-	_, err := HMACToStr("", "0102030405060708090a0b0c0d0e0f10", false)
-	if err == nil {
-		t.Fatal("HMACToStr with empty data should return error")
+	// 1.7.0 契约：空消息是合法 HMAC 输入（RFC 2104），必须与 bytes 重载一致。
+	got, err := HMACToStr("0102030405060708090a0b0c0d0e0f10", "", false)
+	if err != nil {
+		t.Fatalf("HMACToStr with empty data should succeed, got error: %v", err)
+	}
+	key, keyErr := DecodeHexString("0102030405060708090a0b0c0d0e0f10")
+	if keyErr != nil {
+		t.Fatalf("hex decode: %v", keyErr)
+	}
+	want := EncodeHex(HMAC(key, []byte{}))
+	if got != want {
+		t.Fatalf("HMACToStr empty data = %s, want %s", got, want)
 	}
 }
 
@@ -478,12 +487,12 @@ const (
 )
 
 func TestSM3_HMACVerify_Correct(t *testing.T) {
-	mac, err := HMACToStr(verifyData, verifyKey, false)
+	mac, err := HMACToStr(verifyKey, verifyData, false)
 	if err != nil {
 		t.Fatalf("HMACToStr failed: %v", err)
 	}
 
-	ok, err := HMACVerify(verifyData, verifyKey, mac)
+	ok, err := HMACVerify(verifyKey, verifyData, mac)
 	if err != nil {
 		t.Fatalf("HMACVerify on correct MAC returned error: %v", err)
 	}
@@ -492,11 +501,11 @@ func TestSM3_HMACVerify_Correct(t *testing.T) {
 	}
 
 	// A Base64-encoded received value must be accepted too (auto-detected).
-	macB64, err := HMACToStr(verifyData, verifyKey, true)
+	macB64, err := HMACToStr(verifyKey, verifyData, true)
 	if err != nil {
 		t.Fatalf("HMACToStr(base64) failed: %v", err)
 	}
-	ok, err = HMACVerify(verifyData, verifyKey, macB64)
+	ok, err = HMACVerify(verifyKey, verifyData, macB64)
 	if err != nil {
 		t.Fatalf("HMACVerify on correct base64 MAC returned error: %v", err)
 	}
@@ -506,7 +515,7 @@ func TestSM3_HMACVerify_Correct(t *testing.T) {
 }
 
 func TestSM3_HMACVerify_OneBitFlipRejected(t *testing.T) {
-	mac, err := HMACToStr(verifyData, verifyKey, false)
+	mac, err := HMACToStr(verifyKey, verifyData, false)
 	if err != nil {
 		t.Fatalf("HMACToStr failed: %v", err)
 	}
@@ -522,7 +531,7 @@ func TestSM3_HMACVerify_OneBitFlipRejected(t *testing.T) {
 			tampered := make([]byte, len(raw))
 			copy(tampered, raw)
 			tampered[i] ^= mask
-			ok, err := HMACVerify(verifyData, verifyKey, hex.EncodeToString(tampered))
+			ok, err := HMACVerify(verifyKey, verifyData, hex.EncodeToString(tampered))
 			if err != nil {
 				t.Fatalf("HMACVerify(bit flip at byte %d, mask %#x) returned error: %v", i, mask, err)
 			}
@@ -534,14 +543,14 @@ func TestSM3_HMACVerify_OneBitFlipRejected(t *testing.T) {
 }
 
 func TestSM3_HMACVerify_TruncatedRejected(t *testing.T) {
-	mac, err := HMACToStr(verifyData, verifyKey, false)
+	mac, err := HMACToStr(verifyKey, verifyData, false)
 	if err != nil {
 		t.Fatalf("HMACToStr failed: %v", err)
 	}
 
 	// A strict prefix has a different length: ConstantTimeCompare must reject it
 	// without panicking and without turning it into an error.
-	ok, err := HMACVerify(verifyData, verifyKey, mac[:len(mac)-2])
+	ok, err := HMACVerify(verifyKey, verifyData, mac[:len(mac)-2])
 	if err != nil {
 		t.Fatalf("HMACVerify(truncated) returned error: %v", err)
 	}
@@ -552,13 +561,54 @@ func TestSM3_HMACVerify_TruncatedRejected(t *testing.T) {
 
 func TestSM3_HMACVerify_ErrorsAreDistinct(t *testing.T) {
 	// Genuine input errors must surface as errors, not as a silent "false".
-	if _, err := HMACVerify(verifyData, "", "00"); err == nil {
+	if _, err := HMACVerify("", verifyData, "00"); err == nil {
 		t.Fatal("HMACVerify with empty key should return an error")
 	}
-	if _, err := HMACVerify(verifyData, verifyKey, ""); err == nil {
+	if _, err := HMACVerify(verifyKey, verifyData, ""); err == nil {
 		t.Fatal("HMACVerify with empty received value should return an error")
 	}
-	if _, err := HMACVerify(verifyData, verifyKey, "not-hex-not-base64!"); err == nil {
+	if _, err := HMACVerify(verifyKey, verifyData, "not-hex-not-base64!"); err == nil {
 		t.Fatal("HMACVerify with undecodable received value should return an error")
+	}
+}
+
+// ===== 1.7.0 跨语言 HMAC-SM3 契约向量（8 种语言共用同一组期望值） =====
+const hmacKATKey = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+
+func TestSM3_HMAC_Contract_Vectors(t *testing.T) {
+	cases := []struct{ data, expected string }{
+		{"跨语言 HMAC-SM3 一致性向量 v1.7.0", "fa87e619cf2727b371cd147ed31b3972757ed61e53a1a441a476d37a70ce289b"},
+		{"", "83dadf1641abcec1b8a7bf570af4d34a74f27ec4f7e7a5594c9e4c4cbeb1ca52"},
+		{"deadbeef", "1b0eee3df49552f262f0391d95735ce07bb34c74f284a37440f483fc5f72ff30"},
+	}
+	for _, c := range cases {
+		got, err := HMACToStr(hmacKATKey, c.data, false)
+		if err != nil {
+			t.Fatalf("HMACToStr(%q): %v", c.data, err)
+		}
+		if got != c.expected {
+			t.Fatalf("HMACToStr(%q) = %s, want %s", c.data, got, c.expected)
+		}
+	}
+}
+
+func TestSM3_HMAC_DataIsUTF8AndKeyHasNoUTF8Fallback(t *testing.T) {
+	hexLookalike, err := DecodeHexString("deadbeef")
+	if err != nil {
+		t.Fatalf("hex decode: %v", err)
+	}
+	keyBytes, err := DecodeHexString(hmacKATKey)
+	if err != nil {
+		t.Fatalf("hex decode key: %v", err)
+	}
+	fromString, err := HMACToStr(hmacKATKey, "deadbeef", false)
+	if err != nil {
+		t.Fatalf("HMACToStr: %v", err)
+	}
+	if fromString == EncodeHex(HMAC(keyBytes, hexLookalike)) {
+		t.Fatal("string data must be taken as UTF-8, not decoded as Hex")
+	}
+	if _, err := HMACToStr("not-a-key", "data", false); err == nil {
+		t.Fatal("key must not fall back to UTF-8")
 	}
 }

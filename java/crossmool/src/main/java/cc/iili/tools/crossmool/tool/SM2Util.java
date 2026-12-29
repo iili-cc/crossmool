@@ -10,6 +10,7 @@ import java.security.SecureRandom;
 import java.security.Security;
 import java.security.spec.ECGenParameterSpec;
 import java.util.Base64;
+import java.util.Locale;
 
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair;
 import org.bouncycastle.crypto.CryptoException;
@@ -53,7 +54,17 @@ import cc.iili.tools.crossmool.util.SM2KeyUtil;
  *
  */
 public class SM2Util {
-    
+
+    /**
+     * Process-wide CSPRNG shared by every random value this class needs (key-pair generation
+     * and the per-message ephemeral scalar k used by encryption). {@link SecureRandom} is
+     * thread-safe, so one instance serves all callers; a fresh {@code new SecureRandom()} per
+     * call only adds seeding overhead and mixes several independent randomness sources into
+     * one process. The provider default (OS-seeded) is used on purpose — never a predictable
+     * seed, and never a caller-supplied one.
+     */
+    private static final SecureRandom RNG = new SecureRandom();
+
     static {
     	// register Bouncy Castle Provider（avoid duplicate）
         if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
@@ -150,7 +161,7 @@ public class SM2Util {
     public static AsymmetricCipherKeyPair generateKeyPairBC() {
         ECDomainParameters domainParameters = SM2KeyUtil.getECDomainParameters();
         ECKeyPairGenerator generator = new ECKeyPairGenerator();
-        generator.init(new ECKeyGenerationParameters(domainParameters,new SecureRandom()));
+        generator.init(new ECKeyGenerationParameters(domainParameters, RNG));
         return generator.generateKeyPair();
     }
     
@@ -166,7 +177,7 @@ public class SM2Util {
         // key material are all accepted here and resolved to canonical raw SEC1 keys.
         if(forEncryption) {
             ECPublicKeyParameters publicKeyParameters = SM2KeyUtil.parsePublicKeyParameters(cryptoKey);
-            sm2Engine.init(true, new ParametersWithRandom(publicKeyParameters, new SecureRandom()));
+            sm2Engine.init(true, new ParametersWithRandom(publicKeyParameters, RNG));
             return sm2Engine;
         }
         ECPrivateKeyParameters privateKeyParameters = SM2KeyUtil.parsePrivateKeyParameters(cryptoKey);
@@ -175,12 +186,12 @@ public class SM2Util {
     }
     /************************************************************************************************
      * Basic encrypt method
-     * @param content
      * @param publicKey
+     * @param content
      * @return
      * **********************************************************************************************
      */
-    public static byte[] encryptToBytes(byte[] content, byte[] publicKey) {
+    public static byte[] encryptToBytes(byte[] publicKey, byte[] content) {
         if(content == null) {
             throw new IllegalArgumentException("SM2 encrypt error: the content is null.");
         }
@@ -203,13 +214,13 @@ public class SM2Util {
     
     /**
      * 
-     * @param content, the charset is specified by charset param
      * @param publicKey Hex text
+     * @param content, the charset is specified by charset param
      * @return Charset default is UTF-8, please input java.nio.charset.StandardCharsets.xxx if necessary
      * @throws IllegalArgumentException if content is null, or if content is empty
      *         ("plaintext must not be empty")
      */
-    public static byte[] encryptToBytes(String content, String publicKey, Charset charset) {
+    public static byte[] encryptToBytes(String publicKey, String content, Charset charset) {
         if(content == null) {
             throw new IllegalArgumentException("SM2 encrypt error: the content is null.");
         }
@@ -224,53 +235,53 @@ public class SM2Util {
         }
         byte[] contentBytes = content.getBytes(charset);
         byte[] publicKeyBytes = SM2KeyUtil.convertStringToBytes(publicKey);
-        return encryptToBytes(contentBytes, publicKeyBytes);
+        return encryptToBytes(publicKeyBytes, contentBytes);
     }
     /**
      * 
-     * @param content, default charset is UTF-8
      * @param publicKey, Hex text or Base64 text
+     * @param content, default charset is UTF-8
      * @return
      */
-    public static byte[] encryptToBytes(String content, String publicKey) {
-        return encryptToBytes(content, publicKey, StandardCharsets.UTF_8);
+    public static byte[] encryptToBytes(String publicKey, String content) {
+        return encryptToBytes(publicKey, content, StandardCharsets.UTF_8);
     }
     
-    public static String encryptToHex(String content, String publicKey) {
-        byte[] encryptedBytes = encryptToBytes(content, publicKey);
+    public static String encryptToHex(String publicKey, String content) {
+        byte[] encryptedBytes = encryptToBytes(publicKey, content);
         return Hex.toHexString(encryptedBytes);
         
     }
-    public static String encryptToBase64(String content, String publicKey) {
-        byte[] encryptedBytes = encryptToBytes(content, publicKey);
+    public static String encryptToBase64(String publicKey, String content) {
+        byte[] encryptedBytes = encryptToBytes(publicKey, content);
         return Base64.getEncoder().encodeToString(encryptedBytes);
     }
     /**
      * Suggest: if the publicKey is Hex string, and the output is also Hex string
      *          if the publicKey is Base64 string, and the output is also Base64 string
      *          But this rule is not mandatory.
-     * @param content
      * @param publicKey
+     * @param content
      * @param toBase64, true means output Base64 string; false means output Hex string
      * @return
      */
-    public static String encrypt(String content, String publicKey, boolean toBase64) {
-        return toBase64 ? encryptToBase64(content, publicKey) : encryptToHex(content, publicKey);
+    public static String encrypt(String publicKey, String content, boolean toBase64) {
+        return toBase64 ? encryptToBase64(publicKey, content) : encryptToHex(publicKey, content);
     }
     /**
      * Mainly used encrypt method.
-     * @param content
      * @param publicKey
+     * @param content
      * @return, Hex is the default output format
      */
-    public static String encrypt(String content, String publicKey) {
-        return encrypt(content, publicKey, false);
+    public static String encrypt(String publicKey, String content) {
+        return encrypt(publicKey, content, false);
     }
     
     /************************************************************************************************
      * Basic decrypt method
-     * @param content
      * @param privateKey
+     * @param content
      * @return
      * **********************************************************************************************
      */
@@ -285,13 +296,13 @@ public class SM2Util {
      * to the encryption key): {@link SM2DecryptException}.</li>
      * </ul>
      *
-     * @param content ciphertext bytes (C1C3C2)
      * @param privateKey raw SEC1, PKCS#8 DER or PEM key material
+     * @param content ciphertext bytes (C1C3C2)
      * @return plaintext bytes; no plaintext is ever returned when the C3 check fails
      * @throws IllegalArgumentException invalid parameter
      * @throws SM2DecryptException the ciphertext is not authentic for this private key
      */
-    public static byte[] decryptToBytes(byte[] content, byte[] privateKey) {
+    public static byte[] decryptToBytes(byte[] privateKey, byte[] content) {
         if(content == null) {
             throw new IllegalArgumentException("SM2 decrypt error: the content is null.");
         }
@@ -304,17 +315,17 @@ public class SM2Util {
         } catch (InvalidCipherTextException e) {
             // BouncyCastle raises this when the recomputed SM3 hash does not match C3
             // (tampered ciphertext or wrong private key). Report it as a dedicated type.
-            throw new SM2DecryptException("SM2 decrypt error: ciphertext integrity check failed (C3 mismatch)", e);
+            throw new SM2DecryptException("SM2 decrypt failed: invalid ciphertext or wrong key", e);
         }
     }
     
     /**
      * 
-     * @param content  
      * @param privateKey Hex text
+     * @param content  
      * @return Charset default is UTF-8, please input java.nio.charset.StandardCharsets.xxx if necessary
      */
-    public static byte[] decryptToBytes(String content, String privateKey) {
+    public static byte[] decryptToBytes(String privateKey, String content) {
         if(content == null || content.isEmpty() || content.trim().isEmpty()) {
             throw new IllegalArgumentException("SM2 decrypt error: the content is null.");
         }
@@ -325,17 +336,17 @@ public class SM2Util {
         byte[] contentBytes = isHex ? HexUtil.decodeHexStr(content) : Base64Util.decodeBase64Str(content);
         
         byte[] privateKeyBytes = SM2KeyUtil.convertStringToBytes(privateKey);
-        return decryptToBytes(contentBytes, privateKeyBytes);
+        return decryptToBytes(privateKeyBytes, contentBytes);
     }
     /**
      * 
+     * @param privateKey
      * @param content
-     * @param publicKey, Hex text or Base64 text
      * @param charset, please input java.nio.charset.StandardCharsets.xxx if necessary, if input=null, default is UTF-8
      * @return
      */
-    public static String decryptToCharset(String content, String privateKey, Charset charset) {
-        byte[] decryptedBytes = decryptToBytes(content, privateKey);
+    public static String decryptToCharset(String privateKey, String content, Charset charset) {
+        byte[] decryptedBytes = decryptToBytes(privateKey, content);
         if(charset == null) {
             charset = StandardCharsets.UTF_8;
         }
@@ -346,18 +357,18 @@ public class SM2Util {
      * Suggest: if the privateKey is Hex string, and the input is also Hex string
      *          if the privateKey is Base64 string, and the input is also Base64 string
      *          But this rule is not mandatory.
-     * @param content
      * @param privateKey
+     * @param content
      * @return the output format charset is UTF-8
      */
-    public static String decrypt(String content, String privateKey) {
-        return decryptToCharset(content, privateKey, StandardCharsets.UTF_8);
+    public static String decrypt(String privateKey, String content) {
+        return decryptToCharset(privateKey, content, StandardCharsets.UTF_8);
     }
     
     /**************************************************************************************************
      * Basic sign method
-     * @param original
      * @param privateKey
+     * @param original
      * @return
      * **********************************************************************************************
      */
@@ -396,18 +407,18 @@ public class SM2Util {
         return sm2Signer;
     }
     
-    public static byte[] sign(byte[] content, byte[] privateKey) {
-        return sign(content, privateKey, DEFAULT_USER_ID_BYTES);
+    public static byte[] sign(byte[] privateKey, byte[] content) {
+        return sign(privateKey, content, DEFAULT_USER_ID_BYTES);
     }
 
     /**
      * Sign with a custom SM2 user ID (e.g. ID card number, phone number, email).
-     * @param content
      * @param privateKey
+     * @param content
      * @param userId custom SM2 user ID bytes; if null or empty, fall back to the default value
      * @return
      */
-    public static byte[] sign(byte[] content, byte[] privateKey, byte[] userId) {
+    public static byte[] sign(byte[] privateKey, byte[] content, byte[] userId) {
         if(content == null) {
             throw new IllegalArgumentException("SM2 sign error: the content is null.");
         }
@@ -424,19 +435,19 @@ public class SM2Util {
         }
     }
 
-    public static byte[] sign(String content, String privateKey, Charset charset) {
-        return sign(content, privateKey, null, charset);
+    public static byte[] sign(String privateKey, String content, Charset charset) {
+        return sign(privateKey, content, null, charset);
     }
 
     /**
      * Sign with a custom SM2 user ID (e.g. ID card number, phone number, email).
-     * @param content
      * @param privateKey
+     * @param content
      * @param userId custom SM2 user ID (UTF-8 encoded); if null or empty, fall back to the default value
      * @param charset content charset; if null, defaults to UTF-8
      * @return
      */
-    public static byte[] sign(String content, String privateKey, String userId, Charset charset) {
+    public static byte[] sign(String privateKey, String content, String userId, Charset charset) {
         if(content == null) {
             throw new IllegalArgumentException("SM2 sign error: the content is null.");
         }
@@ -446,61 +457,61 @@ public class SM2Util {
             charset = StandardCharsets.UTF_8;
         }
         byte[] contentBytes = content.getBytes(charset);
-        return sign(contentBytes, privateKeyBytes, userIdBytes);
+        return sign(privateKeyBytes, contentBytes, userIdBytes);
     }
     
-    public static String signToHex(String content, String privateKey) {
-        byte[] signBytes = sign(content, privateKey, StandardCharsets.UTF_8);
+    public static String signToHex(String privateKey, String content) {
+        byte[] signBytes = sign(privateKey, content, StandardCharsets.UTF_8);
         return Hex.toHexString(signBytes);
     }
     
-    public static String signToBase64(String content, String privateKey) {
-        byte[] signBytes = sign(content, privateKey, StandardCharsets.UTF_8);
+    public static String signToBase64(String privateKey, String content) {
+        byte[] signBytes = sign(privateKey, content, StandardCharsets.UTF_8);
         return Base64.getEncoder().encodeToString(signBytes);
     }
     /**
      * Suggest: if the privateKey is Hex string, and the output is also Hex string
      *          if the privateKey is Base64 string, and the output is also Base64 string
      *          But this rule is not mandatory.
-     * @param content
      * @param privateKey
+     * @param content
      * @param toBase64, true means output Base64 string; false means output Hex string
      * @return
      */
-    public static String sign(String content, String privateKey, boolean toBase64) {
-        return toBase64 ? signToBase64(content, privateKey) : signToHex(content, privateKey);
+    public static String sign(String privateKey, String content, boolean toBase64) {
+        return toBase64 ? signToBase64(privateKey, content) : signToHex(privateKey, content);
     }
     /**
      * Mainly used sign method.
-     * @param content
      * @param privateKey
+     * @param content
      * @return, Hex is the default output format
      */
-    public static String sign(String content, String privateKey) {
-        return sign(content, privateKey, false);
+    public static String sign(String privateKey, String content) {
+        return sign(privateKey, content, false);
     }
     
     /**************************************************************************************************
      * Basic verify method
-     * @param content
      * @param publicKeyBytes
+     * @param content
      * @param signature
      * @return
      * **********************************************************************************************
      */
-    public static boolean verify(byte[] content, byte[] publicKeyBytes, byte[] signature) {
-        return verify(content, publicKeyBytes, signature, DEFAULT_USER_ID_BYTES);
+    public static boolean verify(byte[] publicKeyBytes, byte[] content, byte[] signature) {
+        return verify(publicKeyBytes, content, signature, DEFAULT_USER_ID_BYTES);
     }
 
     /**
      * Verify with a custom SM2 user ID (must match the one used at signing time).
-     * @param content
      * @param publicKeyBytes
+     * @param content
      * @param signature
      * @param userId custom SM2 user ID bytes; if null or empty, fall back to the default value
      * @return
      */
-    public static boolean verify(byte[] content, byte[] publicKeyBytes, byte[] signature, byte[] userId) {
+    public static boolean verify(byte[] publicKeyBytes, byte[] content, byte[] signature, byte[] userId) {
         if(content == null) {
             throw new IllegalArgumentException("SM2 verify error: the content is null.");
         }
@@ -517,7 +528,7 @@ public class SM2Util {
         return sm2Signer.verifySignature(signature);
     }
     
-    public static boolean verify(String content, String publicKey, String signature, Charset charset) {
+    public static boolean verify(String publicKey, String content, String signature, Charset charset) {
         if(content == null) {
             throw new IllegalArgumentException("SM2 verify error: the content is null.");
         }
@@ -534,22 +545,22 @@ public class SM2Util {
         }
         byte[] contentBytes = content.getBytes(charset);
         
-        return verify(contentBytes, publicKeyBytes, signatureBytes);
+        return verify(publicKeyBytes, contentBytes, signatureBytes);
     }
     
-    public static boolean verify(String content, String publicKey, String signature) {
-        return verify(content, publicKey, signature, StandardCharsets.UTF_8);
+    public static boolean verify(String publicKey, String content, String signature) {
+        return verify(publicKey, content, signature, StandardCharsets.UTF_8);
     }
 
     /**
      * Verify with a custom SM2 user ID (must match the one used at signing time).
-     * @param content
      * @param publicKey
+     * @param content
      * @param signature
      * @param userId custom SM2 user ID (UTF-8 encoded); if null or empty, fall back to the default value
      * @return
      */
-    public static boolean verify(String content, String publicKey, String signature, String userId) {
+    public static boolean verify(String publicKey, String content, String signature, String userId) {
         if(content == null) {
             throw new IllegalArgumentException("SM2 verify error: the content is null.");
         }
@@ -562,79 +573,79 @@ public class SM2Util {
         byte[] publicKeyBytes = SM2KeyUtil.convertStringToBytes(publicKey);
         byte[] signatureBytes = SM2KeyUtil.convertStringToBytes(signature);
         byte[] userIdBytes = (userId == null || userId.isEmpty()) ? DEFAULT_USER_ID_BYTES : userId.getBytes(StandardCharsets.UTF_8);
-        return verify(content.getBytes(StandardCharsets.UTF_8), publicKeyBytes, signatureBytes, userIdBytes);
+        return verify(publicKeyBytes, content.getBytes(StandardCharsets.UTF_8), signatureBytes, userIdBytes);
     }
     
     /**
      * 
-     * @param content
      * @param encPublicKey
      * @param signPrivateKey
+     * @param content
      * @param toBase64, true means the ciphertext & signature are Base64 string; false means the ciphertext & signature is Hex string
      * @return
      */
-    public static CiphertextSignaturePair encryptSign(String content,  String encPublicKey, String signPrivateKey, boolean toBase64) {
-        String encrypted = encrypt(content, encPublicKey, toBase64);
-        String signature = sign(encrypted, signPrivateKey, toBase64);
+    public static CiphertextSignaturePair encryptSign(String encPublicKey, String signPrivateKey, String content, boolean toBase64) {
+        String encrypted = encrypt(encPublicKey, content, toBase64);
+        String signature = sign(signPrivateKey, encrypted, toBase64);
         return new CiphertextSignaturePair(encrypted, signature);
     }
     /**
      * Mainly used encrypt & sign method.
-     * @param content
      * @param encPublicKey, could be Hex string or Base64 string
      * @param signPrivateKey, could be Hex string or Base64 string
+     * @param content
      * @return , Hex is the default output format
      */
-    public static CiphertextSignaturePair encryptSign(String content, String encPublicKey, String signPrivateKey) {
-        return encryptSign(content, encPublicKey, signPrivateKey, false);
+    public static CiphertextSignaturePair encryptSign(String encPublicKey, String signPrivateKey, String content) {
+        return encryptSign(encPublicKey, signPrivateKey, content, false);
     }
     /**
      * 
-     * @param content
      * @param encPublicKey, should be Hex string
      * @param signPrivateKey, should be Hex string
+     * @param content
      * @return, Hex is the output format
      */
-    public static CiphertextSignaturePair encryptSignWithHexKeys(String content, String encPublicKey, String signPrivateKey) {
+    public static CiphertextSignaturePair encryptSignWithHexKeys(String encPublicKey, String signPrivateKey, String content) {
     	boolean hexEncPublicKey = HexUtil.isHexString(encPublicKey);
     	boolean hexSignPrivateKey = HexUtil.isHexString(signPrivateKey);
     	if(hexEncPublicKey && hexSignPrivateKey) {
-			return encryptSign(content, encPublicKey, signPrivateKey, false);
+			return encryptSign(encPublicKey, signPrivateKey, content, false);
     	}
     	throw new RuntimeException("SM2 encryptSignWithHexKeys error: the encPublicKey and signPrivateKey must be both Hex string.");
     }
     /**
      * 
-     * @param content
      * @param encPublicKey, should be Base64 string
      * @param signPrivateKey, should be Base64 string
+     * @param content
      * @return, Base64 is the output format
      */
-    public static CiphertextSignaturePair encryptSignWithBase64Keys(String content, String encPublicKey, String signPrivateKey) {
+    public static CiphertextSignaturePair encryptSignWithBase64Keys(String encPublicKey, String signPrivateKey, String content) {
     	boolean base64EncPublicKey = Base64Util.isBase64String(encPublicKey);
     	boolean base64SignPrivateKey = Base64Util.isBase64String(signPrivateKey);
     	if(base64EncPublicKey && base64SignPrivateKey) {
-    		return encryptSign(content, encPublicKey, signPrivateKey, true);
+    		return encryptSign(encPublicKey, signPrivateKey, content, true);
     	}
     	throw new RuntimeException("SM2 encryptSignWithBase64Keys error: the encPublicKey and signPrivateKey must be both Base64 string.");
     }
     /**
      * 
-     * @param content
      * @param encPublicKey, could be Hex string or Base64 string
      * @param signPrivateKey, must be same format as encPublicKey, if encPublicKey is Hex string, signPrivateKey must be Hex string too; if encPublicKey is Base64 string, signPrivateKey must be Base64 string too
+     * @param content
      * @return, same format as the input keys
      */
-    public static CiphertextSignaturePair encryptSignWithSameFormatKeys(String content, String encPublicKey, String signPrivateKey) {
+    public static CiphertextSignaturePair encryptSignWithSameFormatKeys(String encPublicKey, String signPrivateKey, String content) {
     	boolean hexEncPublicKey = HexUtil.isHexString(encPublicKey);
     	boolean hexSignPrivateKey = HexUtil.isHexString(signPrivateKey);
     	if(hexEncPublicKey && hexSignPrivateKey) {
-    		return encryptSign(content, encPublicKey, signPrivateKey, false);
+    		return encryptSign(encPublicKey, signPrivateKey, content, false);
     	}
     	boolean base64EncPublicKey = Base64Util.isBase64String(encPublicKey);
     	boolean base64SignPrivateKey = Base64Util.isBase64String(signPrivateKey);
     	if(base64EncPublicKey && base64SignPrivateKey) {
-    		return encryptSign(content, encPublicKey, signPrivateKey, true);
+    		return encryptSign(encPublicKey, signPrivateKey, content, true);
     	}
     	throw new RuntimeException("SM2 encryptSignWithSameFormatKeys error: the encPublicKey and signPrivateKey must be both Hex string or both Base64 string.");
     }
@@ -642,23 +653,54 @@ public class SM2Util {
     
     /**************************************************************************************************
      * Mainly used verify & decrypt method.
-     * @param content
-     * @param signature
-     * @param signPublicKey
-     * @param decPrivateKey
-     * @return, if verify success, return the decrypted content; else throw RuntimeException
+     *
+     * <p>The signature covers the <b>ciphertext string as it was produced at signing time</b>,
+     * which for the Hex wire format is always lower case. The eight implementations of this
+     * library spell Hex differently (some emit upper case), so the ciphertext is normalized to
+     * canonical lower-case Hex before verification — otherwise a perfectly valid
+     * {@code encryptSign} record coming from another language fails here. Base64 is
+     * case-sensitive and is therefore left untouched.
+     *
+     * <p>Failure reporting never echoes the ciphertext (or any plaintext): exception messages
+     * travel into logs, and ciphertext is sensitive data.
+     *
+     * @param signPublicKey  signer's public key
+     * @param decPrivateKey  recipient's private key
+     * @param content        ciphertext, Hex or Base64
+     * @param signature      signature over the ciphertext string, Hex or Base64
+     * @return the decrypted plaintext when the signature verifies
+     * @throws SecurityException if the signature does not verify (message carries no ciphertext)
      * **********************************************************************************************
      */
-    public static String verifyDecrypt(String content, String signature, String signPublicKey, String decPrivateKey) {
-        boolean verify = verify(content, signPublicKey, signature);
-        if(verify) {
-            return decrypt(content, decPrivateKey);
+    public static String verifyDecrypt(String signPublicKey, String decPrivateKey, String content, String signature) {
+        if (content == null || content.isEmpty() || content.trim().isEmpty()) {
+            throw new IllegalArgumentException("SM2 verifyDecrypt error: the content is null.");
         }
-        throw new RuntimeException("SM2 verify failed: " + content);
+        String canonicalContent = canonicalHexIfHex(content);
+        boolean verify = verify(signPublicKey, canonicalContent, signature);
+        if(verify) {
+            return decrypt(decPrivateKey, canonicalContent);
+        }
+        // 不回显密文：异常信息可能进日志，密文属于敏感数据。
+        throw new SecurityException("SM2 verify failed");
+    }
+
+    /**
+     * Normalize a signed ciphertext string to the canonical form used at signing time:
+     * pure Hex becomes lower case (Hex is case-insensitive on the wire, and this library always
+     * emits lower case), Base64 is returned unchanged (its alphabet is case-sensitive).
+     *
+     * @param content ciphertext string, never null
+     * @return the canonical string used for sign / verify
+     */
+    private static String canonicalHexIfHex(String content) {
+        // HexUtil.isHexString 只接受偶数长度的 [0-9a-fA-F]+，因此不会把 Base64 误判为 Hex 后再
+        // 破坏其大小写语义（含 a-f 之外的字符或奇数长度时原样返回）。
+        return HexUtil.isHexString(content) ? content.toLowerCase(Locale.ROOT) : content;
     }
     
-    public static String verifyDecrypt(CiphertextSignaturePair cipherSigPair, String signPublicKey, String decPrivateKey) {
-        return verifyDecrypt(cipherSigPair.getCiphertext(), cipherSigPair.getSignature(), signPublicKey, decPrivateKey);
+    public static String verifyDecrypt(String signPublicKey, String decPrivateKey, CiphertextSignaturePair cipherSigPair) {
+        return verifyDecrypt(signPublicKey, decPrivateKey, cipherSigPair.getCiphertext(), cipherSigPair.getSignature());
     }
 
     // ========================

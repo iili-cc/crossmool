@@ -5,11 +5,11 @@
 >
 > **版本**: v1.0 | **文档日期**: 2026-06-29
 >
-> ⚠️ **1.5.0 增量说明（2026-12-24）**：本文件主体仍是 1.0 基线，下列 1.5.0 新增/变更的签名**尚未逐条回填**，以各语言 ReadMe 与 [`contract-1.5.0.md`](contract-1.5.0.md)、[`1.5.0-release-notes.md`](1.5.0-release-notes.md) 为准：
+> ⚠️ **1.5.0 增量说明（2026-12-24）**：下列 1.5.0 新增/变更的签名已并入正文各语言小节（本轮 1.8.0 回填时逐条对齐源码），规范原文仍见 [`contract-1.5.0.md`](contract-1.5.0.md)、[`1.5.0-release-notes.md`](1.5.0-release-notes.md)：
 >
 > | 语言 | 1.5.0 变更 |
 > |---|---|
-> | C | 新增 `crossmool_secure_zero()`、`crossmool_sm4_encrypt_gcm_hex_iv()`；SM2 空明文返回 `CROSSMOOL_ERR_INVALID_PARAM` |
+> | C | 新增 `crossmool_secure_zero()`、`crossmool_sm4_encrypt_gcm_hex_iv()`、`crossmool_sm4_encrypt_gcm_base64_iv()`（1.7.0）；SM2 空明文返回 `CROSSMOOL_ERR_INVALID_PARAM` |
 > | C++ | 新增 `crossmool::secureZero()` / `ScopedZero`、`SM4Util::encryptGcmWithIv()`；SM2 空明文抛 `std::invalid_argument("plaintext must not be empty")` |
 > | C# | 新增 `TextFormat` 枚举与 `decrypt(..., TextFormat)` / `verifyDecrypt(..., TextFormat)` / `SM4Util.DecryptGcm(..., TextFormat)` 重载；密钥异常收敛为 `InvalidSM2PublicKeyException` / `InvalidSM2PrivateKeyException` |
 > | Java | `SM2KeyUtil` 增加 `(byte[], boolean allowExplicitParams)` 重载；曲线 OID 强校验；空明文 `IllegalArgumentException("plaintext must not be empty")` |
@@ -17,6 +17,22 @@
 > | Go | 新增 `ErrGCMAuth` 哨兵；`VerifyBytes` 兼容 64 字节 `r‖s`；删除 `cmd/interop_test`、`cmd/interop_data`、`cmd/sm2_cross_test` |
 > | JavaScript | SM4 `encryptGcm*` / `decryptGcm*` 参数顺序改为 **key 在前**；新增 `encryptGcmWithIv()`、`decryptGcmFromBase64()` |
 > | Rust | `encrypt_sign` 改为签名「密文 hex 文本」并输出 DER hex；新增 `sign_bytes_der` / `verify_bytes_der` 与裸密钥 API |
+>
+> ⚠️ **1.7.0 增量说明（SM4-GCM 可选 AAD，8/8 语言已落地）**：`aad` 一律在编码开关之前的**可选**参数，缺省 / `NULL` / 空数组 = 无 AAD；线格式不变（AAD 只进 Tag，不进记录）。**完整契约只写一次**，见 [2.5 SM4-GCM 可选 AAD 契约](#25-sm4-gcm-可选-aad-契约8-语言一致)；各语言 SM4 小节只列入门与一行调用示例。
+>
+> 🔴 **1.8.0 统一参数序说明（必读）**：自 1.8.0 起，8 种语言的公有 API 参数顺序**统一**为「**密钥组 → 数据组 → `iv` → `sig` → `aad` → 编码开关/出参**」，即密钥永远在第一位，编码开关（`toBase64`）或 `out`/`out_len` 永远是最后一位：
+>
+> | 功能 | 1.8.0 参数序 |
+> |---|---|
+> | 加解密 | `encrypt(公钥, 数据[, charset][, toBase64])` / `decrypt(私钥, 密文[, charset])` |
+> | 签名验签 | `sign(私钥, 数据[, userId][, toBase64])` / `verify(公钥, 数据, 签名[, charset])` |
+> | 组合 | `encryptSign(加密公钥, 签名私钥, 数据[, toBase64])` / `verifyDecrypt(验签公钥, 解密私钥, 密文, 签名[, charset])` |
+> | HMAC | `hmac(密钥, 数据)` / `hmacVerify(密钥, 数据, 收到的 MAC)` |
+> | SM4-GCM | `encryptGcm(密钥, 数据, iv?, aad?, toBase64?)` / `decryptGcm(密钥, 密文, aad?)` |
+>
+> 本文档各语言的签名列**已按 1.8.0 官方包参数序回填**，可直接照抄。**1.7.x 及更早（数据在前、密钥在后）的参数序见 [`1.8.0-release-notes.md`](1.8.0-release-notes.md) 第 3 节迁移对照表。**
+>
+> ⚠️ **升级必读**：把相邻的同类型参数互换位置（如 `encrypt(String content, String publicKey)` → `encrypt(String publicKey, String content)`）**编译器/类型检查不会报错**——两处都是 `String`（或都是 `byte[]`/`&[u8]`/指针），代码照样编译通过，只会在运行时抛密钥解析异常、验签失败或解出乱码。因此升级 1.8.0 时**必须逐处人工审计所有调用点**，不能依赖编译期检查发现漏改。
 
 ---
 
@@ -64,6 +80,7 @@
   - [10.2 SM3Util](#102-js--sm3util)
   - [10.3 SM4Util](#103-js--sm4util)
   - [10.4 工具函数](#104-js--工具函数)
+- [11. SM4-CBC / SM4-ECB 兼容模式（DEPRECATED）](#11-sm4-cbc--sm4-ecb-兼容模式deprecated)
 - [附录 A: 错误码参考](#附录-a-错误码参考)
 - [附录 B: 数据格式说明](#附录-b-数据格式说明)
 
@@ -119,6 +136,47 @@ Crossmool 是一个基于国密算法（SM2 / SM3 / SM4）的跨语言工具集�
 
 - 默认字符集：**UTF-8**
 - 明文/密文字符串均以 UTF-8 编码处理
+
+### 2.5 SM4-GCM 可选 AAD 契约（8 语言一致）
+
+`aad`（附加认证数据）在 8 种语言里**一律是紧跟在 `iv` 之后、编码开关之前的可选参数**（1.8.0 参数序：`key → data → iv → aad → toBase64`，`toBase64` 等编码开关永远是最后一个参数），缺省 / `NULL` / 空数组 = "无 AAD"。本节是 AAD 语义的唯一表述，各语言 SM4 小节只列入口与一行调用示例；取舍与门禁见 [`1.7.0-release-notes.md`](1.7.0-release-notes.md) §4.1。
+
+| 项 | 约定 |
+|------|------|
+| 参数位置 | `aad` 在 **`iv` 之后、编码开关（`toBase64`）之前**，可选；缺省 / `NULL` / 空数组 / 空 `[]byte` / `b''` = 无 AAD。`toBase64` 永远是最后一个参数，不要写成 `(key, 明文, toBase64, aad)` 这种旧序 |
+| 线格式 | **不变**：仍是 `Hex\|Base64(IV[12] ‖ 密文 ‖ Tag[16])`；AAD 只进 Tag，不进记录 |
+| 空 AAD | 输出与旧接口**逐字节相同**（老密文可解；新空 AAD 密文可被旧接口解） |
+| AAD 不一致 | **必须认证失败**：不许静默当空 AAD，也不许解出错误明文 |
+| 兼容 | 旧函数 / 旧重载**一个不删**，参数位置不动 |
+| 传递 | AAD **不能随密文传递**，必须由业务协议另行约定（例如报文头里的 `orderId`） |
+| 不适用 | CBC / ECB **不支持** AAD（仅为老系统兼容，已在 API 层废弃，见第 11 章） |
+| 不传 aad 的写法 | 每门语言都有一条「不传 aad」的等价入口：C/Go/Rust 是同族不带 `_aad` / `WithAAD` / `_with_aad` 的函数，C++/C#/Java 是少传 aad 的同名重载，JS 直接省略参数（或传 `undefined`/`null`），Python 用默认 `b''`。它们**只是带 aad 版本的薄包装**（内部传空值），不得复制密码逻辑；8 语言完整对照表见 [`1.8.0-canonical-api.md` §6](1.8.0-canonical-api.md) |
+
+**固定向量**（16 字节 key、12 字节 IV；与 `python/crossmool/tests/test_sm4_aad.py`、`javascript/crossmool/test/sm4-aad.test.ts` 的 `aad_ascii` 常量逐字一致，向量由独立实现 OpenSSL `sm4-gcm` 冻结）：
+
+```text
+key       = 0123456789abcdeffedcba9876543210
+iv        = 000102030405060708090a0b
+aad       = tenant=acme;v=1
+plaintext = SM4-GCM AAD interop payload
+
+Hex 密文  = 000102030405060708090a0b066c2cbcf6f2e43f25c1c78bb2321230fa96598d3030c7d3
+            29d5cd91b978f93039cdf896dc16af56b73ff5
+Base64    = AAECAwQFBgcICQoLBmwsvPby5D8lwceLsjISMPqWWY0wMMfTKdXNkbl4+TA5zfiW3BavVrc/9Q==
+```
+
+同一组 `(key, 明文, iv)` 下，"不传 AAD"与"传空 AAD"两条密文逐字节相同；把 `aad` 换成别的值，解密立刻失败（各自语言的失败形态见下表）。密文前缀 12 字节就是 IV，AAD 不出现在密文里——这是"线格式不变"的直接证据。
+
+| 语言 | AAD 不一致时的失败形态 |
+|------|------|
+| C | 返回 `CROSSMOOL_ERR_ENCRYPT_DECRYPT` |
+| C++ | 抛 `std::runtime_error("SM4 GCM decryption failed (authentication failed)")` |
+| C# | 抛 `CryptographicException` |
+| Java | 抛 `SecurityException("SM4 GCM authentication failed: ciphertext or AAD has been tampered with", cause)` |
+| Go | `errors.Is(err, ErrGCMAuth)` |
+| Python | 抛 `ValueError` |
+| Rust | 返回 `Err(String)` |
+| JavaScript | 抛 `Error('SM4 GCM decryption failed (authentication failed)')` |
 
 ---
 
@@ -239,10 +297,10 @@ SM2 加密（字符串输入，输出 HEX 密文）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_encrypt(const char* content, const char* charset, const char* public_key, char** ciphertext_hex)` |
-| **入参** | `content` — 明文字符串（C 字符串，null 结尾） |
+| **签名** | `int crossmool_sm2_encrypt(const char* public_key, const char* content, const char* charset, char** ciphertext_hex)` |
+| **入参** | `public_key` — 公钥（支持 HEX 或 Base64） |
+| | `content` — 明文字符串（C 字符串，null 结尾） |
 | | `charset` — 字符集（NULL 表示 UTF-8） |
-| | `public_key` — 公钥（支持 HEX 或 Base64） |
 | **出参** | `ciphertext_hex` — HEX 格式密文 |
 | **返回值** | 成功返回 0，失败返回负数错误码 |
 | **注意** | 调用者需调用 `free()` 释放 `ciphertext_hex` |
@@ -253,9 +311,9 @@ SM2 解密（自动检测格式，输出字符串）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_decrypt(const char* ciphertext, const char* private_key, const char* charset, char** plaintext_str)` |
-| **入参** | `ciphertext` — 密文（HEX 或 Base64 字符串） |
-| | `private_key` — 私钥（支持 HEX 或 Base64） |
+| **签名** | `int crossmool_sm2_decrypt(const char* private_key, const char* ciphertext, const char* charset, char** plaintext_str)` |
+| **入参** | `private_key` — 私钥（支持 HEX 或 Base64） |
+| | `ciphertext` — 密文（HEX 或 Base64 字符串） |
 | | `charset` — 字符集（NULL 表示 UTF-8） |
 | **出参** | `plaintext_str` — 明文字符串 |
 | **返回值** | 成功返回 0，失败返回负数错误码 |
@@ -267,9 +325,9 @@ SM2 加密（字节数组输入，返回字节数组）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_encrypt_bytes(const unsigned char* content, size_t content_len, const char* public_key, unsigned char** ciphertext, size_t* ciphertext_len)` |
-| **入参** | `content` — 明文数据, `content_len` — 明文长度 |
-| | `public_key` — 公钥 |
+| **签名** | `int crossmool_sm2_encrypt_bytes(const char* public_key, const unsigned char* content, size_t content_len, unsigned char** ciphertext, size_t* ciphertext_len)` |
+| **入参** | `public_key` — 公钥 |
+| | `content` — 明文数据, `content_len` — 明文长度 |
 | **出参** | `ciphertext` — 密文字节, `ciphertext_len` — 密文长度 |
 | **返回值** | 成功返回 0，失败返回负数错误码 |
 
@@ -279,7 +337,7 @@ SM2 加密（字节数组输入，返回 HEX 字符串）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_encrypt_to_hex(const unsigned char* content, size_t content_len, const char* charset, const char* public_key, char** ciphertext_hex)` |
+| **签名** | `int crossmool_sm2_encrypt_to_hex(const char* public_key, const unsigned char* content, size_t content_len, const char* charset, char** ciphertext_hex)` |
 
 ##### `crossmool_sm2_encrypt_to_base64`
 
@@ -287,7 +345,7 @@ SM2 加密（字节数组输入，返回 Base64 字符串）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_encrypt_to_base64(const unsigned char* content, size_t content_len, const char* charset, const char* public_key, char** ciphertext_base64)` |
+| **签名** | `int crossmool_sm2_encrypt_to_base64(const char* public_key, const unsigned char* content, size_t content_len, const char* charset, char** ciphertext_base64)` |
 
 ##### `crossmool_sm2_decrypt_bytes`
 
@@ -295,7 +353,7 @@ SM2 解密（返回字节数组）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_decrypt_bytes(const char* ciphertext, const char* private_key, unsigned char** plaintext, size_t* plaintext_len)` |
+| **签名** | `int crossmool_sm2_decrypt_bytes(const char* private_key, const char* ciphertext, unsigned char** plaintext, size_t* plaintext_len)` |
 
 ##### `crossmool_sm2_decrypt_to_string`
 
@@ -303,7 +361,7 @@ SM2 解密并转为字符串。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_decrypt_to_string(const char* ciphertext, const char* private_key, const char* charset, char** plaintext_str)` |
+| **签名** | `int crossmool_sm2_decrypt_to_string(const char* private_key, const char* ciphertext, const char* charset, char** plaintext_str)` |
 
 **调用示例**：
 
@@ -312,13 +370,13 @@ SM2 解密并转为字符串。
 
 // 加密
 char* ciphertext_hex = NULL;
-int ret = crossmool_sm2_encrypt("Hello, SM2!", NULL, public_key_hex, &ciphertext_hex);
+int ret = crossmool_sm2_encrypt(public_key_hex, "Hello, SM2!", NULL, &ciphertext_hex);
 if (ret == 0) {
     printf("Ciphertext: %s\n", ciphertext_hex);
 
     // 解密
     char* plaintext = NULL;
-    ret = crossmool_sm2_decrypt(ciphertext_hex, private_key, NULL, &plaintext);
+    ret = crossmool_sm2_decrypt(private_key, ciphertext_hex, NULL, &plaintext);
     if (ret == 0) {
         printf("Plaintext: %s\n", plaintext);
         free(plaintext);
@@ -337,10 +395,10 @@ SM2 签名（字符串输入，输出 HEX 签名）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_sign(const char* content, const char* charset, const char* private_key, char** signature_hex)` |
-| **入参** | `content` — 待签名数据 |
+| **签名** | `int crossmool_sm2_sign(const char* private_key, const char* content, const char* charset, char** signature_hex)` |
+| **入参** | `private_key` — 私钥（HEX 或 Base64） |
+| | `content` — 待签名数据 |
 | | `charset` — 字符集（NULL 表示 UTF-8） |
-| | `private_key` — 私钥（HEX 或 Base64） |
 | **出参** | `signature_hex` — HEX 格式签名 |
 | **返回值** | 成功返回 0，失败返回负数错误码 |
 | **注意** | 调用者需调用 `free()` 释放 `signature_hex` |
@@ -351,10 +409,10 @@ SM2 验签。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_verify(const char* content, const char* charset, const char* signature, const char* public_key)` |
-| **入参** | `content` — 原始数据, `charset` — 字符集 |
+| **签名** | `int crossmool_sm2_verify(const char* public_key, const char* content, const char* charset, const char* signature)` |
+| **入参** | `public_key` — 公钥（HEX 或 Base64） |
+| | `content` — 原始数据, `charset` — 字符集 |
 | | `signature` — 签名（HEX 或 Base64） |
-| | `public_key` — 公钥（HEX 或 Base64） |
 | **返回值** | 验证成功返回 1，失败返回 0，错误返回负数 |
 
 ##### `crossmool_sm2_sign_bytes`
@@ -363,7 +421,7 @@ SM2 签名（字节数组输入，返回字节数组）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_sign_bytes(const unsigned char* content, size_t content_len, const char* private_key, unsigned char** signature, size_t* signature_len)` |
+| **签名** | `int crossmool_sm2_sign_bytes(const char* private_key, const unsigned char* content, size_t content_len, unsigned char** signature, size_t* signature_len)` |
 
 ##### `crossmool_sm2_sign_to_hex` / `crossmool_sm2_sign_to_base64`
 
@@ -375,7 +433,7 @@ SM2 签名（字节数组输入，返回字节数组）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_verify_bytes(const unsigned char* content, size_t content_len, const char* signature, const char* public_key)` |
+| **签名** | `int crossmool_sm2_verify_bytes(const char* public_key, const unsigned char* content, size_t content_len, const char* signature)` |
 
 ---
 
@@ -387,10 +445,10 @@ SM2 签名（字节数组输入，返回字节数组）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_encrypt_sign(const char* content, const char* charset, const char* enc_public_key, const char* sign_private_key, crossmool_sm2_cipher_sig_pair_t** result)` |
-| **入参** | `content` — 明文, `charset` — 字符集 |
-| | `enc_public_key` — 加密公钥 |
+| **签名** | `int crossmool_sm2_encrypt_sign(const char* enc_public_key, const char* sign_private_key, const char* content, const char* charset, crossmool_sm2_cipher_sig_pair_t** result)` |
+| **入参** | `enc_public_key` — 加密公钥 |
 | | `sign_private_key` — 签名私钥 |
+| | `content` — 明文, `charset` — 字符集 |
 | **出参** | `result` — 密文签名对（指针） |
 | **返回值** | 成功返回 0，失败返回负数错误码 |
 | **注意** | 调用者需调用 `crossmool_sm2_cipher_sig_pair_free()` 释放 |
@@ -401,10 +459,10 @@ SM2 签名（字节数组输入，返回字节数组）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_verify_decrypt(const char* ciphertext, const char* signature, const char* sign_public_key, const char* dec_private_key, const char* charset, char** plaintext)` |
-| **入参** | `ciphertext` — 密文, `signature` — 签名 |
-| | `sign_public_key` — 验签公钥 |
+| **签名** | `int crossmool_sm2_verify_decrypt(const char* sign_public_key, const char* dec_private_key, const char* ciphertext, const char* signature, const char* charset, char** plaintext)` |
+| **入参** | `sign_public_key` — 验签公钥 |
 | | `dec_private_key` — 解密私钥 |
+| | `ciphertext` — 密文, `signature` — 签名 |
 | | `charset` — 字符集（NULL 表示 UTF-8） |
 | **出参** | `plaintext` — 明文字符串 |
 | **返回值** | 成功返回 0，失败返回负数错误码 |
@@ -415,7 +473,7 @@ SM2 签名（字节数组输入，返回字节数组）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm2_encrypt_sign_ex(const unsigned char* content, size_t content_len, const char* charset, const char* enc_public_key, const char* sign_private_key, int to_base64, crossmool_sm2_cipher_sig_pair_t* result)` |
+| **签名** | `int crossmool_sm2_encrypt_sign_ex(const char* enc_public_key, const char* sign_private_key, const unsigned char* content, size_t content_len, const char* charset, int to_base64, crossmool_sm2_cipher_sig_pair_t* result)` |
 
 ##### `crossmool_sm2_cipher_sig_pair_free`
 
@@ -511,9 +569,9 @@ HMAC-SM3（字节数组输入，返回字节数组）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm3_hmac(const unsigned char* data, size_t data_len, const unsigned char* key, size_t key_len, unsigned char* mac)` |
-| **入参** | `data` — 输入数据, `data_len` — 数据长度 |
-| | `key` — HMAC 密钥, `key_len` — 密钥长度 |
+| **签名** | `int crossmool_sm3_hmac(const unsigned char* key, size_t key_len, const unsigned char* data, size_t data_len, unsigned char* mac)` |
+| **入参** | `key` — HMAC 密钥, `key_len` — 密钥长度 |
+| | `data` — 输入数据, `data_len` — 数据长度 |
 | **出参** | `mac` — HMAC 值（至少 32 字节） |
 
 ##### `crossmool_sm3_hmac_hex`
@@ -522,7 +580,7 @@ HMAC-SM3（HEX 密钥 + 字节数据，返回 HEX 字符串）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm3_hmac_hex(const unsigned char* data, size_t data_len, const char* key_hex, char** hmac_hex)` |
+| **签名** | `int crossmool_sm3_hmac_hex(const char* key_hex, const unsigned char* data, size_t data_len, char** hmac_hex)` |
 
 ##### `crossmool_sm3_hmac_str`
 
@@ -530,7 +588,7 @@ HMAC-SM3（字符串密钥和数据，返回 HEX 字符串）。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm3_hmac_str(const char* data_str, const char* data_charset, const char* key_str, const char* charset, char** hmac_hex)` |
+| **签名** | `int crossmool_sm3_hmac_str(const char* key_str, const char* charset, const char* data_str, const char* data_charset, char** hmac_hex)` |
 
 ##### `crossmool_sm3_hmac_to_hex` / `crossmool_sm3_hmac_to_base64`
 
@@ -542,7 +600,7 @@ HMAC 验证。
 
 | 字段 | 描述 |
 |------|------|
-| **签名** | `int crossmool_sm3_hmac_verify(const char* data, const char* data_charset, const char* key, const char* charset, const char* received_mac)` |
+| **签名** | `int crossmool_sm3_hmac_verify(const char* key, const char* charset, const char* data, const char* data_charset, const char* received_mac)` |
 | **返回值** | 验证成功返回 1，失败返回 0，错误返回负数 |
 
 ---
@@ -617,6 +675,18 @@ SM4 GCM 加密（返回 Base64 字符串）。
 | 字段 | 描述 |
 |------|------|
 | **签名** | `int crossmool_sm4_encrypt_gcm_base64(const unsigned char* key, const unsigned char* plaintext, size_t plaintext_len, char** ciphertext_base64)` |
+| **注意** | 调用者需调用 `free()` 释放 `ciphertext_base64` |
+
+##### `crossmool_sm4_encrypt_gcm_base64_iv`
+
+SM4 GCM 加密（调用方指定 IV，返回 Base64 字符串），与 `crossmool_sm4_encrypt_gcm_hex_iv` 对称：同一组 `(key, plaintext, iv)` 下，Hex 与 Base64 两个出口编码的是同一串 `IV‖CT‖Tag` 字节。
+
+| 字段 | 描述 |
+|------|------|
+| **签名** | `int crossmool_sm4_encrypt_gcm_base64_iv(const unsigned char* key, const unsigned char* plaintext, size_t plaintext_len, const unsigned char* iv, char** ciphertext_base64)` |
+| **入参** | `key` — 密钥（16 字节）；`plaintext`/`plaintext_len` — 明文；`iv` — IV（12 字节） |
+| **出参** | `ciphertext_base64` — Base64(IV‖密文‖Tag) |
+| **注意** | 需 `free()`；用于复现固定 IV 的 Base64 向量，常规业务用不带 `_iv` 的版本 |
 
 ##### `crossmool_sm4_decrypt_gcm_hex` ⭐ 推荐
 
@@ -654,6 +724,45 @@ printf("Decrypted: %.*s\n", (int)decrypted_len, decrypted);
 
 free(ciphertext_hex);
 free(decrypted);
+```
+
+#### 3.3.3 GCM 带 AAD（`aad` 在 `iv` 之后、编码开关之前）
+
+语义只写一次：[2.5 SM4-GCM 可选 AAD 契约](#25-sm4-gcm-可选-aad-契约8-语言一致)——`aad` 紧跟在 `iv` 之后、`out`/`out_len` 等出参之前、编码开关之前，空=无 AAD、只进 Tag 不进线格式、AAD 不一致必须失败。`aad = NULL` 时 `aad_len` 必须为 0，否则返回 `CROSSMOOL_ERR_INVALID_PARAM`。
+
+| 函数 | 什么时候用 |
+|------|------|
+| `crossmool_sm4_encrypt_gcm_hex_aad(key, plaintext, plaintext_len, aad, aad_len, &ct_hex)` | 随机 IV + Hex 出口，业务报文默认选这条 |
+| `crossmool_sm4_encrypt_gcm_hex_iv_aad(key, plaintext, plaintext_len, iv, aad, aad_len, &ct_hex)` | 固定 IV + Hex 出口，只用于复现向量 |
+| `crossmool_sm4_encrypt_gcm_base64_aad(key, plaintext, plaintext_len, aad, aad_len, &ct_b64)` | 随机 IV + Base64 出口 |
+| `crossmool_sm4_encrypt_gcm_base64_iv_aad(key, plaintext, plaintext_len, iv, aad, aad_len, &ct_b64)` | 固定 IV + Base64 出口 |
+| `crossmool_sm4_decrypt_gcm_hex_aad(key, ct_hex, aad, aad_len, &pt, &pt_len)` | 解 Hex 记录；AAD 不一致返回 `CROSSMOOL_ERR_ENCRYPT_DECRYPT` |
+| `crossmool_sm4_decrypt_gcm_base64_aad(key, ct_b64, aad, aad_len, &pt, &pt_len)` | 解 Base64 记录；语义同上 |
+| `crossmool_sm4_encrypt_gcm_str_hex_aad(key, plaintext_str, aad, aad_len, &ct_hex)` | UTF-8 字符串进、随机 IV + Hex 出 |
+| `crossmool_sm4_encrypt_gcm_str_base64_aad(key, plaintext_str, aad, aad_len, &ct_b64)` | UTF-8 字符串进、随机 IV + Base64 出 |
+| `crossmool_sm4_decrypt_gcm_hex_str_aad(key, ct_hex, aad, aad_len, &pt_str)` | Hex 记录 → UTF-8 字符串（NUL 结尾，调用方 `free`） |
+| `crossmool_sm4_decrypt_gcm_base64_str_aad(key, ct_b64, aad, aad_len, &pt_str)` | Base64 记录 → UTF-8 字符串 |
+
+**不需要 AAD 时**：上述每个函数都有一一对应命名的「无 AAD 版」——即去掉 `_aad` 且去掉 `aad, aad_len` 两个参数（如 `crossmool_sm4_encrypt_gcm_str_hex`、`crossmool_sm4_decrypt_gcm_hex`）。它们内部就是调带 `_aad` 的版本并传 `NULL, 0`，输出与「传空 AAD」逐字节相同，也与 1.7.x 的无 AAD 输出一致。判断标准：**只要不关心 AAD，一律用不带 `_aad` 的版本**，不要自己传 `NULL, 0`。
+
+**调用示例**：
+
+```c
+const unsigned char aad[] = "orderId=20261228";
+char* ciphertext_hex = NULL;
+/* 输出仍是 Hex(IV[12] ‖ 密文 ‖ Tag[16])，AAD 不出现在密文里 */
+crossmool_sm4_encrypt_gcm_hex_aad(key, plaintext, plaintext_len,
+                                  aad, sizeof(aad) - 1, &ciphertext_hex);
+
+unsigned char* plaintext_out = NULL;
+size_t plaintext_out_len = 0;
+int rc = crossmool_sm4_decrypt_gcm_hex_aad(key, ciphertext_hex,
+                                           aad, sizeof(aad) - 1,
+                                           &plaintext_out, &plaintext_out_len);
+if (rc == CROSSMOOL_ERR_ENCRYPT_DECRYPT) { /* AAD 或密文被改过，不返回明文 */ }
+
+free(ciphertext_hex);
+free(plaintext_out);
 ```
 
 ---
@@ -772,20 +881,20 @@ auto rawKeypair = SM2Util::generateKeyPairRaw();
 
 | 方法 | 签名 | 入参 | 出参 |
 |------|------|------|------|
-| `encryptToBytes` | `static std::vector<unsigned char> encryptToBytes(const std::vector<unsigned char>& content, const std::vector<unsigned char>& publicKey)` | `content` — 明文字节, `publicKey` — 公钥字节 | 密文字节 |
-| `encryptToBytes` | `static std::vector<unsigned char> encryptToBytes(const std::string& content, const std::string& publicKey, const std::string& charset = "UTF-8")` | `content` — 明文字符串, `publicKey` — 公钥字符串 | 密文字节 |
-| `encryptToHex` | `static std::string encryptToHex(const std::string& content, const std::string& publicKey)` | 同上 | HEX 密文 |
-| `encryptToBase64` | `static std::string encryptToBase64(const std::string& content, const std::string& publicKey)` | 同上 | Base64 密文 |
-| `encrypt` | `static std::string encrypt(const std::string& content, const std::string& publicKey, bool toBase64 = false)` | `toBase64` — false=HEX, true=Base64 | HEX 或 Base64 密文 |
+| `encryptToBytes` | `static std::vector<unsigned char> encryptToBytes(const std::vector<unsigned char>& publicKey, const std::vector<unsigned char>& content)` | `publicKey` — 公钥字节, `content` — 明文字节 | 密文字节 |
+| `encryptToBytes` | `static std::vector<unsigned char> encryptToBytes(const std::string& publicKey, const std::string& content, const std::string& charset = "UTF-8")` | `publicKey` — 公钥字符串, `content` — 明文字符串 | 密文字节 |
+| `encryptToHex` | `static std::string encryptToHex(const std::string& publicKey, const std::string& content)` | 同上 | HEX 密文 |
+| `encryptToBase64` | `static std::string encryptToBase64(const std::string& publicKey, const std::string& content)` | 同上 | Base64 密文 |
+| `encrypt` | `static std::string encrypt(const std::string& publicKey, const std::string& content, bool toBase64 = false)` | `toBase64` — false=HEX, true=Base64 | HEX 或 Base64 密文 |
 
 ##### `decrypt` / `decryptToBytes` / `decryptToCharset`
 
 | 方法 | 签名 | 入参 | 出参 |
 |------|------|------|------|
-| `decryptToBytes` | `static std::vector<unsigned char> decryptToBytes(const std::vector<unsigned char>& content, const std::vector<unsigned char>& privateKey)` | 密文字节 + 私钥字节 | 明文字节 |
-| `decryptToBytes` | `static std::vector<unsigned char> decryptToBytes(const std::string& content, const std::string& privateKey)` | 密文字符串 + 私钥字符串 | 明文字节 |
-| `decryptToCharset` | `static std::string decryptToCharset(const std::string& content, const std::string& privateKey, const std::string& charset = "UTF-8")` | 同上 + `charset` | 明文字符串 |
-| `decrypt` | `static std::string decrypt(const std::string& content, const std::string& privateKey)` | 密文字符串 + 私钥字符串 | UTF-8 明文 |
+| `decryptToBytes` | `static std::vector<unsigned char> decryptToBytes(const std::vector<unsigned char>& privateKey, const std::vector<unsigned char>& content)` | 私钥字节 + 密文字节 | 明文字节 |
+| `decryptToBytes` | `static std::vector<unsigned char> decryptToBytes(const std::string& privateKey, const std::string& content)` | 私钥字符串 + 密文字符串 | 明文字节 |
+| `decryptToCharset` | `static std::string decryptToCharset(const std::string& privateKey, const std::string& content, const std::string& charset = "UTF-8")` | 同上 + `charset` | 明文字符串 |
+| `decrypt` | `static std::string decrypt(const std::string& privateKey, const std::string& content)` | 私钥字符串 + 密文字符串 | UTF-8 明文 |
 
 **调用示例**：
 
@@ -793,11 +902,11 @@ auto rawKeypair = SM2Util::generateKeyPairRaw();
 auto keypair = SM2Util::generateKeyPairHex();
 
 // 加密
-std::string ciphertext = SM2Util::encrypt("Hello, SM2!", keypair.publicKey);
+std::string ciphertext = SM2Util::encrypt(keypair.publicKey, "Hello, SM2!");
 std::cout << "Encrypted: " << ciphertext << std::endl;
 
 // 解密
-std::string plaintext = SM2Util::decrypt(ciphertext, keypair.privateKey);
+std::string plaintext = SM2Util::decrypt(keypair.privateKey, ciphertext);
 std::cout << "Decrypted: " << plaintext << std::endl;
 ```
 
@@ -807,20 +916,20 @@ std::cout << "Decrypted: " << plaintext << std::endl;
 
 | 方法 | 签名 | 出参 |
 |------|------|------|
-| `sign` | `static std::vector<unsigned char> sign(const std::vector<unsigned char>& content, const std::vector<unsigned char>& privateKey)` | 签名字节 |
-| `sign` | `static std::vector<unsigned char> sign(const std::string& content, const std::string& privateKey, const std::string& charset = "UTF-8")` | 签名字节 |
-| `signToHex` | `static std::string signToHex(const std::string& content, const std::string& privateKey)` | HEX 签名 |
-| `signToBase64` | `static std::string signToBase64(const std::string& content, const std::string& privateKey)` | Base64 签名 |
-| `sign` | `static std::string sign(const std::string& content, const std::string& privateKey, bool toBase64 = false)` | HEX 或 Base64 签名 |
-| `verify` | `static bool verify(const std::vector<unsigned char>& content, const std::vector<unsigned char>& signature, const std::vector<unsigned char>& publicKey)` | 验证结果 |
-| `verify` | `static bool verify(const std::string& content, const std::string& publicKey, const std::string& signature, const std::string& charset = "UTF-8")` | 验证结果 |
+| `sign` | `static std::vector<unsigned char> sign(const std::vector<unsigned char>& privateKey, const std::vector<unsigned char>& content)` | 签名字节 |
+| `sign` | `static std::vector<unsigned char> sign(const std::string& privateKey, const std::string& content, const std::string& charset = "UTF-8")` | 签名字节 |
+| `signToHex` | `static std::string signToHex(const std::string& privateKey, const std::string& content)` | HEX 签名 |
+| `signToBase64` | `static std::string signToBase64(const std::string& privateKey, const std::string& content)` | Base64 签名 |
+| `sign` | `static std::string sign(const std::string& privateKey, const std::string& content, bool toBase64 = false)` | HEX 或 Base64 签名 |
+| `verify` | `static bool verify(const std::vector<unsigned char>& publicKey, const std::vector<unsigned char>& content, const std::vector<unsigned char>& signature)` | 验证结果 |
+| `verify` | `static bool verify(const std::string& publicKey, const std::string& content, const std::string& signature, const std::string& charset = "UTF-8")` | 验证结果 |
 
 #### 4.1.4 加密签名组合
 
 | 方法 | 签名 |
 |------|------|
-| `encryptSign` | `static CiphertextSignaturePair encryptSign(const std::string& content, const std::string& encPublicKey, const std::string& signPrivateKey, bool toBase64 = false)` |
-| `verifyDecrypt` | `static std::string verifyDecrypt(const std::string& content, const std::string& signature, const std::string& signPublicKey, const std::string& decPrivateKey)` |
+| `encryptSign` | `static CiphertextSignaturePair encryptSign(const std::string& encPublicKey, const std::string& signPrivateKey, const std::string& content, bool toBase64 = false)` |
+| `verifyDecrypt` | `static std::string verifyDecrypt(const std::string& signPublicKey, const std::string& decPrivateKey, const std::string& content, const std::string& signature)` |
 
 ---
 
@@ -844,11 +953,11 @@ std::cout << "Decrypted: " << plaintext << std::endl;
 |------|------|------|
 | `generateHmacKey` | `static std::vector<unsigned char> generateHmacKey(int keyLengthInBytes = 32)` | 随机 HMAC 密钥 |
 | `generateHmacKeyToStr` | `static std::string generateHmacKeyToStr(int keyLengthInBytes = 32, bool toBase64 = false)` | HEX/Base64 密钥 |
-| `hmac` | `static std::vector<unsigned char> hmac(const std::vector<unsigned char>& data, const std::vector<unsigned char>& key)` | HMAC 字节 |
-| `hmac` | `static std::vector<unsigned char> hmac(const std::string& data, const std::string& key)` | HMAC 字节 |
-| `hmacToStr` | `static std::string hmacToStr(const std::vector<unsigned char>& data, const std::vector<unsigned char>& key, bool toBase64 = false)` | HEX/Base64 HMAC |
-| `hmacToStr` | `static std::string hmacToStr(const std::string& data, const std::string& key, bool toBase64 = false)` | HEX/Base64 HMAC |
-| `hmacVerify` | `static bool hmacVerify(const std::string& data, const std::string& key, const std::string& receivedHmac)` | 验证结果 |
+| `hmac` | `static std::vector<unsigned char> hmac(const std::vector<unsigned char>& key, const std::vector<unsigned char>& data)` | HMAC 字节 |
+| `hmac` | `static std::vector<unsigned char> hmac(const std::string& key, const std::string& data)` | HMAC 字节 |
+| `hmacToStr` | `static std::string hmacToStr(const std::vector<unsigned char>& key, const std::vector<unsigned char>& data, bool toBase64 = false)` | HEX/Base64 HMAC |
+| `hmacToStr` | `static std::string hmacToStr(const std::string& key, const std::string& data, bool toBase64 = false)` | HEX/Base64 HMAC |
+| `hmacVerify` | `static bool hmacVerify(const std::string& key, const std::string& data, const std::string& receivedHmac)` | 验证结果 |
 
 **调用示例**：
 
@@ -859,7 +968,7 @@ std::string hash = SM3Util::digestToStr("Hello, SM3!");
 std::cout << "SM3: " << hash << std::endl;
 
 auto key = SM3Util::generateHmacKey();
-auto mac = SM3Util::hmacToStr(std::vector<unsigned char>(data, data+len), key);
+auto mac = SM3Util::hmacToStr(key, std::vector<unsigned char>(data, data+len));
 ```
 
 ---
@@ -877,6 +986,12 @@ auto mac = SM3Util::hmacToStr(std::vector<unsigned char>(data, data+len), key);
 | `decryptGcm` | `static std::vector<unsigned char> decryptGcm(const std::vector<unsigned char>& key, const std::string& ciphertextEncoded)` | 明文字节（自动检测 HEX/Base64） |
 | `encryptGcmString` | `static std::string encryptGcmString(const std::vector<unsigned char>& key, const std::string& plainText)` | Base64 密文 |
 | `decryptGcmToString` | `static std::string decryptGcmToString(const std::vector<unsigned char>& key, const std::string& ciphertextBase64)` | UTF-8 明文 |
+| `encryptGcmWithAad` | `static std::string encryptGcmWithAad(const std::vector<unsigned char>& key, const std::vector<unsigned char>& input, const std::vector<unsigned char>& iv, const std::vector<unsigned char>& aad, bool toBase64 = false)` | HEX/Base64 密文 |
+| `decryptGcmWithAad` | `static std::vector<unsigned char> decryptGcmWithAad(const std::vector<unsigned char>& key, const std::string& ciphertextEncoded, const std::vector<unsigned char>& aad)` | 明文字节（自动检测） |
+| `encryptGcmStringWithAad` | `static std::string encryptGcmStringWithAad(const std::vector<unsigned char>& key, const std::string& plainText, const std::vector<unsigned char>& aad)` | HEX 密文（随机 IV） |
+| `decryptGcmToStringWithAad` | `static std::string decryptGcmToStringWithAad(const std::vector<unsigned char>& key, const std::string& ciphertextEncoded, const std::vector<unsigned char>& aad)` | UTF-8 明文 |
+
+上述 4 个 AAD 入口的 `aad` 均位于 `iv`（或明文）之后、`toBase64` 之前；`toBase64` 是最后一个参数，编码开关不会出现在 `aad` 之前。空 `std::vector` = 无 AAD（语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)）；AAD 不一致抛 `std::runtime_error`；无 GmSSL 构建下带 AAD 调用同样抛 `std::runtime_error`（不会退化成假实现）。
 
 **调用示例**：
 
@@ -886,6 +1001,11 @@ auto mac = SM3Util::hmacToStr(std::vector<unsigned char>(data, data+len), key);
 auto key = SM4Util::generateKey();
 std::string encrypted = SM4Util::encryptGcm(key, std::vector<unsigned char>(plaintext, plaintext+len));
 auto decrypted = SM4Util::decryptGcm(key, encrypted);
+
+/* 带 AAD：固定 IV 便于复现向量，aad 在 iv 之后、toBase64 之前；空 aad 与不带 AAD 的密文逐字节相同 */
+std::vector<unsigned char> iv(12, 0x00), aad{'o','r','d','e','r','I','d','=','2','0','2','6','1','2','2','8'};
+std::string sealed = SM4Util::encryptGcmWithAad(key, std::vector<unsigned char>(plaintext, plaintext+len), iv, aad);
+auto opened = SM4Util::decryptGcmWithAad(key, sealed, aad);
 ```
 
 ---
@@ -942,32 +1062,32 @@ auto decrypted = SM4Util::decryptGcm(key, encrypted);
 
 | 方法 | 签名 | 出参 |
 |------|------|------|
-| `encrypt` | `public static byte[] encrypt(byte[] originalTextBytes, byte[] publicKeyBytes)` | 密文字节 |
-| `encrypt` | `public static string encrypt(string originalText, string publicKeyString, bool toBase64 = false)` | HEX/Base64 密文 |
-| `encryptToHex` | `public static string encryptToHex(string originalText, string publicKeyString)` | HEX 密文 |
-| `encryptToBase64` | `public static string encryptToBase64(string originalText, string publicKeyString)` | Base64 密文 |
-| `decrypt` | `public static byte[] decrypt(byte[] encryptedTextBytes, byte[] privateKeyBytes)` | 明文字节 |
-| `decrypt` | `public static string decrypt(string encryptedText, string privateKeyString)` | UTF-8 明文 |
-| `decryptFromHex` | `public static string decryptFromHex(string encryptedTextHex, string privateKeyString)` | UTF-8 明文 |
+| `encrypt` | `public static byte[] encrypt(byte[] publicKeyBytes, byte[] originalTextBytes)` | 密文字节 |
+| `encrypt` | `public static string encrypt(string publicKeyString, string originalText, bool toBase64 = false)` | HEX/Base64 密文 |
+| `encryptToHex` | `public static string encryptToHex(string publicKeyString, string originalText)` | HEX 密文 |
+| `encryptToBase64` | `public static string encryptToBase64(string publicKeyString, string originalText)` | Base64 密文 |
+| `decrypt` | `public static byte[] decrypt(byte[] privateKeyBytes, byte[] encryptedTextBytes)` | 明文字节 |
+| `decrypt` | `public static string decrypt(string privateKeyString, string encryptedText)` | UTF-8 明文 |
+| `decryptFromHex` | `public static string decryptFromHex(string privateKeyString, string encryptedTextHex)` | UTF-8 明文 |
 
 #### 5.1.3 签名 / 验签
 
 | 方法 | 签名 | 出参 |
 |------|------|------|
-| `sign` | `public static byte[] sign(byte[] messageBytes, byte[] privateKeyBytes)` | 签名字节 |
-| `sign` | `public static string sign(string message, string privateKeyString, bool toBase64 = false)` | HEX/Base64 签名 |
-| `signToHex` | `public static string signToHex(string message, string privateKeyString)` | HEX 签名 |
-| `signToBase64` | `public static string signToBase64(string message, string privateKeyString)` | Base64 签名 |
-| `verify` | `public static bool verify(byte[] messageBytes, byte[] signatureBytes, byte[] publicKeyBytes)` | 验证结果 |
-| `verify` | `public static bool verify(string message, string signatureString, string publicKeyString)` | 验证结果 |
+| `sign` | `public static byte[] sign(byte[] privateKeyBytes, byte[] messageBytes)` | 签名字节 |
+| `sign` | `public static string sign(string privateKeyString, string message, bool toBase64 = false)` | HEX/Base64 签名 |
+| `signToHex` | `public static string signToHex(string privateKeyString, string message)` | HEX 签名 |
+| `signToBase64` | `public static string signToBase64(string privateKeyString, string message)` | Base64 签名 |
+| `verify` | `public static bool verify(byte[] publicKeyBytes, byte[] messageBytes, byte[] signatureBytes)` | 验证结果 |
+| `verify` | `public static bool verify(string publicKeyString, string message, string signatureString)` | 验证结果 |
 
 #### 5.1.4 加密签名组合
 
 | 方法 | 签名 |
 |------|------|
-| `encryptSign` | `public static (byte[] ciphertext, byte[] signature) encryptSign(byte[] messageBytes, byte[] publicKeyBytes, byte[] privateKeyBytes)` |
-| `encryptSign` | `public static (string ciphertext, string signature) encryptSign(string message, string publicKeyString, string privateKeyString, bool toBase64 = false)` |
-| `verifyDecrypt` | `public static string verifyDecrypt(string ciphertextString, string signatureString, string signPublicKeyString, string decPrivateKeyString)` |
+| `encryptSign` | `public static (byte[] ciphertext, byte[] signature) encryptSign(byte[] publicKeyBytes, byte[] privateKeyBytes, byte[] messageBytes)` |
+| `encryptSign` | `public static (string ciphertext, string signature) encryptSign(string publicKeyString, string privateKeyString, string message, bool toBase64 = false)` |
+| `verifyDecrypt` | `public static string verifyDecrypt(string signPublicKeyString, string decPrivateKeyString, string ciphertextString, string signatureString)` |
 
 **调用示例**：
 
@@ -977,12 +1097,12 @@ using Crossmool.Crypto;
 string jsonKeyPair = SM2Util.generateKeyPair();
 // {"privateKeyHex":"...", "publicKeyHex":"..."}
 
-string encrypted = SM2Util.encrypt("Hello, SM2!", publicKeyHex);
-string decrypted = SM2Util.decrypt(encrypted, privateKeyHex);
+string encrypted = SM2Util.encrypt(publicKeyHex, "Hello, SM2!");
+string decrypted = SM2Util.decrypt(privateKeyHex, encrypted);
 Console.WriteLine(decrypted);
 
-string signature = SM2Util.sign("Hello", privateKeyHex);
-bool valid = SM2Util.verify("Hello", signature, publicKeyHex);
+string signature = SM2Util.sign(privateKeyHex, "Hello");
+bool valid = SM2Util.verify(publicKeyHex, "Hello", signature);
 ```
 
 ---
@@ -1006,11 +1126,11 @@ bool valid = SM2Util.verify("Hello", signature, publicKeyHex);
 |------|------|------|
 | `generateHmacKey` | `public static byte[] generateHmacKey(int keyLengthInBytes = 32)` | 随机 HMAC 密钥 |
 | `generateHmacKeyToStr` | `public static string generateHmacKeyToStr(int keyLengthInBytes = 32, bool toBase64 = false)` | HEX/Base64 密钥 |
-| `hmac` | `public static byte[] hmac(byte[] data, byte[] key)` | HMAC 字节 |
-| `hmac` | `public static byte[] hmac(string data, string key)` | HMAC 字节 |
-| `hmacToStr` | `public static string hmacToStr(byte[] data, byte[] key, bool toBase64 = false)` | HEX/Base64 HMAC |
-| `hmacToStr` | `public static string hmacToStr(string data, string key, bool toBase64 = false)` | HEX/Base64 HMAC |
-| `hmacVerify` | `public static bool hmacVerify(string data, string key, string receivedHmac)` | 验证结果 |
+| `hmac` | `public static byte[] hmac(byte[] key, byte[] data)` | HMAC 字节 |
+| `hmac` | `public static byte[] hmac(string key, string data)` | HMAC 字节 |
+| `hmacToStr` | `public static string hmacToStr(byte[] key, byte[] data, bool toBase64 = false)` | HEX/Base64 HMAC |
+| `hmacToStr` | `public static string hmacToStr(string key, string data, bool toBase64 = false)` | HEX/Base64 HMAC |
+| `hmacVerify` | `public static bool hmacVerify(string key, string data, string receivedHmac)` | 验证结果 |
 
 ---
 
@@ -1030,6 +1150,15 @@ bool valid = SM2Util.verify("Hello", signature, publicKeyHex);
 | `DecryptGcmFromHex` | `public static byte[] DecryptGcmFromHex(byte[] key, string ciphertextHex)` | 明文字节 |
 | `EncryptGcmString` | `public static string EncryptGcmString(byte[] key, string plainText, bool toBase64 = false)` | HEX/Base64 密文 |
 | `DecryptGcmToString` | `public static string DecryptGcmToString(byte[] key, string ciphertextEncoded)` | UTF-8 明文 |
+| `EncryptGcm`（AAD 重载） | `public static string EncryptGcm(byte[] key, byte[] plaintext, byte[]? aad, bool toBase64)` | HEX/Base64(IV+密文+Tag) |
+| `EncryptGcmWithIV`（AAD 重载） | `public static string EncryptGcmWithIV(byte[] key, byte[] plaintext, byte[] iv, byte[]? aad, bool toBase64)` | HEX/Base64(IV+密文+Tag) |
+| `EncryptGcmHex`（AAD 重载） | `public static string EncryptGcmHex(byte[] key, byte[] plaintext, byte[]? aad)` | HEX(IV+密文+Tag) |
+| `DecryptGcm`（AAD 重载） | `public static byte[] DecryptGcm(byte[] key, string ciphertextEncoded, byte[]? aad)` / `(..., byte[]? aad, TextFormat ciphertextFormat)` | 明文字节 |
+| `DecryptGcmFromHex`（AAD 重载） | `public static byte[] DecryptGcmFromHex(byte[] key, string ciphertextHex, byte[]? aad)` | 明文字节 |
+| `EncryptGcmString`（AAD 重载） | `public static string EncryptGcmString(byte[] key, string plainText, byte[]? aad, bool toBase64)` / `(..., string? aad, bool toBase64)` | HEX/Base64 密文 |
+| `DecryptGcmToString`（AAD 重载） | `public static string DecryptGcmToString(byte[] key, string ciphertextEncoded, byte[]? aad)` / `(..., string? aad)` / `(..., byte[]? aad, TextFormat ciphertextFormat)` | UTF-8 明文 |
+
+C# 的 `aad` 位于 `iv`/密文之后、`toBase64` 与 `TextFormat` 之前（参数序 `key → data → iv → aad → toBase64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)）：`byte[] aad` 是**原始字节**，`string aad` 按 **UTF-8 字面量**取字节；AAD 不一致抛 `CryptographicException`；空 AAD 走旧路径，密文逐字节不变。
 
 **调用示例**：
 
@@ -1038,6 +1167,11 @@ byte[] key = SM4Util.GenerateKey();
 string encrypted = SM4Util.EncryptGcm(key, Encoding.UTF8.GetBytes("Hello, SM4!"));
 byte[] decrypted = SM4Util.DecryptGcm(key, encrypted);
 Console.WriteLine(Encoding.UTF8.GetString(decrypted));
+
+// 带 AAD：编码开关前传字节数组（字符串重载按 UTF-8 取字节），失败抛 CryptographicException
+byte[] aad = Encoding.UTF8.GetBytes("orderId=20261228");
+string sealed_ = SM4Util.EncryptGcm(key, Encoding.UTF8.GetBytes("Hello, SM4!"), aad, false);
+byte[] opened = SM4Util.DecryptGcm(key, sealed_, aad);
 ```
 
 ---
@@ -1098,47 +1232,47 @@ public class CiphertextSignaturePair {
 
 | 方法 | 签名 | 入参 | 出参 |
 |------|------|------|------|
-| `encryptToBytes` | `public static byte[] encryptToBytes(byte[] content, byte[] publicKey)` | 明文字节 + 公钥字节 | 密文字节 |
-| `encryptToBytes` | `public static byte[] encryptToBytes(String content, String publicKey, Charset charset)` | 明文字符串 + 公钥 + 字符集 | 密文字节 |
-| `encryptToBytes` | `public static byte[] encryptToBytes(String content, String publicKey)` | 明文字符串 + 公钥（UTF-8） | 密文字节 |
-| `encryptToHex` | `public static String encryptToHex(String content, String publicKey)` | 同上 | HEX 密文 |
-| `encryptToBase64` | `public static String encryptToBase64(String content, String publicKey)` | 同上 | Base64 密文 |
-| `encrypt` | `public static String encrypt(String content, String publicKey, boolean toBase64)` | `toBase64` — false=HEX, true=Base64 | HEX/Base64 密文 |
-| **`encrypt` ⭐** | `public static String encrypt(String content, String publicKey)` | 同上（默认 HEX） | HEX 密文 |
-| `decryptToBytes` | `public static byte[] decryptToBytes(byte[] content, byte[] privateKey)` | 密文字节 + 私钥字节 | 明文字节 |
-| `decryptToBytes` | `public static byte[] decryptToBytes(String content, String privateKey)` | 密文字符串（HEX/Base64）+ 私钥 | 明文字节 |
-| `decryptToCharset` | `public static String decryptToCharset(String content, String privateKey, Charset charset)` | 同上 + 字符集 | 明文字符串 |
-| **`decrypt` ⭐** | `public static String decrypt(String content, String privateKey)` | 同上（UTF-8 输出） | 明文字符串 |
+| `encryptToBytes` | `public static byte[] encryptToBytes(byte[] publicKey, byte[] content)` | 公钥字节 + 明文字节 | 密文字节 |
+| `encryptToBytes` | `public static byte[] encryptToBytes(String publicKey, String content, Charset charset)` | 公钥 + 明文字符串 + 字符集 | 密文字节 |
+| `encryptToBytes` | `public static byte[] encryptToBytes(String publicKey, String content)` | 公钥 + 明文字符串（UTF-8） | 密文字节 |
+| `encryptToHex` | `public static String encryptToHex(String publicKey, String content)` | 同上 | HEX 密文 |
+| `encryptToBase64` | `public static String encryptToBase64(String publicKey, String content)` | 同上 | Base64 密文 |
+| `encrypt` | `public static String encrypt(String publicKey, String content, boolean toBase64)` | `toBase64` — false=HEX, true=Base64 | HEX/Base64 密文 |
+| **`encrypt` ⭐** | `public static String encrypt(String publicKey, String content)` | 同上（默认 HEX） | HEX 密文 |
+| `decryptToBytes` | `public static byte[] decryptToBytes(byte[] privateKey, byte[] content)` | 私钥字节 + 密文字节 | 明文字节 |
+| `decryptToBytes` | `public static byte[] decryptToBytes(String privateKey, String content)` | 私钥 + 密文字符串（HEX/Base64） | 明文字节 |
+| `decryptToCharset` | `public static String decryptToCharset(String privateKey, String content, Charset charset)` | 同上 + 字符集 | 明文字符串 |
+| **`decrypt` ⭐** | `public static String decrypt(String privateKey, String content)` | 同上（UTF-8 输出） | 明文字符串 |
 
 #### 6.1.3 签名 / 验签
 
 | 方法 | 签名 | 出参 |
 |------|------|------|
-| `sign` | `public static byte[] sign(byte[] content, byte[] privateKey)` | 签名字节 |
-| `sign` | `public static byte[] sign(byte[] content, byte[] privateKey, byte[] userId)` | 签名字节（自定义 userID） |
-| `sign` | `public static byte[] sign(String content, String privateKey, Charset charset)` | 签名字节 |
-| `sign` | `public static byte[] sign(String content, String privateKey, String userId, Charset charset)` | 签名字节（自定义 userID） |
-| `signToHex` | `public static String signToHex(String content, String privateKey)` | HEX 签名 |
-| `signToBase64` | `public static String signToBase64(String content, String privateKey)` | Base64 签名 |
-| `sign` | `public static String sign(String content, String privateKey, boolean toBase64)` | HEX/Base64 签名 |
-| **`sign` ⭐** | `public static String sign(String content, String privateKey)` | HEX 签名（默认） |
-| `verify` | `public static boolean verify(byte[] content, byte[] publicKeyBytes, byte[] signature)` | 验证结果 |
-| `verify` | `public static boolean verify(byte[] content, byte[] publicKeyBytes, byte[] signature, byte[] userId)` | 验证结果（自定义 userID） |
-| `verify` | `public static boolean verify(String content, String publicKey, String signature, Charset charset)` | 验证结果 |
-| `verify` | `public static boolean verify(String content, String publicKey, String signature, String userId)` | 验证结果（自定义 userID，UTF-8） |
-| **`verify` ⭐** | `public static boolean verify(String content, String publicKey, String signature)` | 验证结果（UTF-8） |
+| `sign` | `public static byte[] sign(byte[] privateKey, byte[] content)` | 签名字节 |
+| `sign` | `public static byte[] sign(byte[] privateKey, byte[] content, byte[] userId)` | 签名字节（自定义 userID） |
+| `sign` | `public static byte[] sign(String privateKey, String content, Charset charset)` | 签名字节 |
+| `sign` | `public static byte[] sign(String privateKey, String content, String userId, Charset charset)` | 签名字节（自定义 userID） |
+| `signToHex` | `public static String signToHex(String privateKey, String content)` | HEX 签名 |
+| `signToBase64` | `public static String signToBase64(String privateKey, String content)` | Base64 签名 |
+| `sign` | `public static String sign(String privateKey, String content, boolean toBase64)` | HEX/Base64 签名 |
+| **`sign` ⭐** | `public static String sign(String privateKey, String content)` | HEX 签名（默认） |
+| `verify` | `public static boolean verify(byte[] publicKeyBytes, byte[] content, byte[] signature)` | 验证结果 |
+| `verify` | `public static boolean verify(byte[] publicKeyBytes, byte[] content, byte[] signature, byte[] userId)` | 验证结果（自定义 userID） |
+| `verify` | `public static boolean verify(String publicKey, String content, String signature, Charset charset)` | 验证结果 |
+| `verify` | `public static boolean verify(String publicKey, String content, String signature, String userId)` | 验证结果（自定义 userID，UTF-8） |
+| **`verify` ⭐** | `public static boolean verify(String publicKey, String content, String signature)` | 验证结果（UTF-8） |
 
 #### 6.1.4 加密签名组合
 
 | 方法 | 签名 |
 |------|------|
-| `encryptSign` | `public static CiphertextSignaturePair encryptSign(String content, String encPublicKey, String signPrivateKey, boolean toBase64)` |
-| **`encryptSign` ⭐** | `public static CiphertextSignaturePair encryptSign(String content, String encPublicKey, String signPrivateKey)` |
-| `encryptSignWithHexKeys` | `public static CiphertextSignaturePair encryptSignWithHexKeys(String content, String encPublicKey, String signPrivateKey)` |
-| `encryptSignWithBase64Keys` | `public static CiphertextSignaturePair encryptSignWithBase64Keys(String content, String encPublicKey, String signPrivateKey)` |
-| `encryptSignWithSameFormatKeys` | `public static CiphertextSignaturePair encryptSignWithSameFormatKeys(String content, String encPublicKey, String signPrivateKey)` |
-| **`verifyDecrypt` ⭐** | `public static String verifyDecrypt(String content, String signature, String signPublicKey, String decPrivateKey)` |
-| `verifyDecrypt` | `public static String verifyDecrypt(CiphertextSignaturePair cipherSigPair, String signPublicKey, String decPrivateKey)` |
+| `encryptSign` | `public static CiphertextSignaturePair encryptSign(String encPublicKey, String signPrivateKey, String content, boolean toBase64)` |
+| **`encryptSign` ⭐** | `public static CiphertextSignaturePair encryptSign(String encPublicKey, String signPrivateKey, String content)` |
+| `encryptSignWithHexKeys` | `public static CiphertextSignaturePair encryptSignWithHexKeys(String encPublicKey, String signPrivateKey, String content)` |
+| `encryptSignWithBase64Keys` | `public static CiphertextSignaturePair encryptSignWithBase64Keys(String encPublicKey, String signPrivateKey, String content)` |
+| `encryptSignWithSameFormatKeys` | `public static CiphertextSignaturePair encryptSignWithSameFormatKeys(String encPublicKey, String signPrivateKey, String content)` |
+| **`verifyDecrypt` ⭐** | `public static String verifyDecrypt(String signPublicKey, String decPrivateKey, String content, String signature)` |
+| `verifyDecrypt` | `public static String verifyDecrypt(String signPublicKey, String decPrivateKey, CiphertextSignaturePair cipherSigPair)` |
 
 **调用示例**：
 
@@ -1153,17 +1287,17 @@ System.out.println("Public: " + keypair.getPublicKey());
 System.out.println("Private: " + keypair.getPrivateKey());
 
 // 加密/解密
-String encrypted = SM2Util.encrypt("Hello, SM2!", keypair.getPublicKey());
-String decrypted = SM2Util.decrypt(encrypted, keypair.getPrivateKey());
+String encrypted = SM2Util.encrypt(keypair.getPublicKey(), "Hello, SM2!");
+String decrypted = SM2Util.decrypt(keypair.getPrivateKey(), encrypted);
 System.out.println(decrypted);  // Hello, SM2!
 
 // 签名/验签
-String signature = SM2Util.sign("Hello", keypair.getPrivateKey());
-boolean valid = SM2Util.verify("Hello", keypair.getPublicKey(), signature);
+String signature = SM2Util.sign(keypair.getPrivateKey(), "Hello");
+boolean valid = SM2Util.verify(keypair.getPublicKey(), "Hello", signature);
 
 // 加密签名组合
-CiphertextSignaturePair pair = SM2Util.encryptSign("Hello", publicKey, privateKey);
-String plain = SM2Util.verifyDecrypt(pair.getCiphertext(), pair.getSignature(), pubKey, privKey);
+CiphertextSignaturePair pair = SM2Util.encryptSign(publicKey, privateKey, "Hello");
+String plain = SM2Util.verifyDecrypt(pubKey, privKey, pair.getCiphertext(), pair.getSignature());
 ```
 
 ---
@@ -1194,13 +1328,13 @@ String plain = SM2Util.verifyDecrypt(pair.getCiphertext(), pair.getSignature(), 
 | `generateHmacKey` | `public static byte[] generateHmacKey()` | 32 字节密钥（默认） |
 | `generateHmacKeyToStr` | `public static String generateHmacKeyToStr(int keyLengthInBytes, boolean toBase64)` | HEX/Base64 密钥 |
 | `generateHmacKeyToStr` | `public static String generateHmacKeyToStr(boolean toBase64)` | 32 字节 HEX/Base64 密钥 |
-| `hmac` | `public static byte[] hmac(byte[] data, byte[] key)` | HMAC 字节 |
-| `hmac` | `public static byte[] hmac(String data, String key)` | HMAC 字节 |
-| `hmacToStr` | `public static String hmacToStr(byte[] data, byte[] key, boolean toBase64)` | HEX/Base64 HMAC |
-| **`hmacToStr` ⭐** | `public static String hmacToStr(byte[] data, byte[] key)` | HEX HMAC（默认） |
-| `hmacToStr` | `public static String hmacToStr(String data, String key, boolean toBase64)` | HEX/Base64 HMAC |
-| **`hmacToStr` ⭐** | `public static String hmacToStr(String data, String key)` | HEX HMAC（默认） |
-| `hmacVerify` | `public static boolean hmacVerify(String data, String key, String receivedHmac)` | 验证结果 |
+| `hmac` | `public static byte[] hmac(byte[] key, byte[] data)` | HMAC 字节 |
+| `hmac` | `public static byte[] hmac(String key, String data)` | HMAC 字节 |
+| `hmacToStr` | `public static String hmacToStr(byte[] key, byte[] data, boolean toBase64)` | HEX/Base64 HMAC |
+| **`hmacToStr` ⭐** | `public static String hmacToStr(byte[] key, byte[] data)` | HEX HMAC（默认） |
+| `hmacToStr` | `public static String hmacToStr(String key, String data, boolean toBase64)` | HEX/Base64 HMAC |
+| **`hmacToStr` ⭐** | `public static String hmacToStr(String key, String data)` | HEX HMAC（默认） |
+| `hmacVerify` | `public static boolean hmacVerify(String key, String data, String receivedHmac)` | 验证结果 |
 
 **调用示例**：
 
@@ -1211,7 +1345,7 @@ String hash = SM3Util.digestToStr("Hello, SM3!");
 System.out.println(hash);  // HEX 杂凑值
 
 byte[] hmacKey = SM3Util.generateHmacKey();
-String mac = SM3Util.hmacToStr(someData, hmacKey);
+String mac = SM3Util.hmacToStr(hmacKey, someData);
 ```
 
 ---
@@ -1229,19 +1363,32 @@ String mac = SM3Util.hmacToStr(someData, hmacKey);
 | `parseBase64Key` | `public static byte[] parseBase64Key(String base64Key)` | 解析后的密钥 |
 | `parseKey` | `public static byte[] parseKey(String key)` | 自动检测 HEX/Base64 |
 | `generateGcmIv` | `public static byte[] generateGcmIv()` | 12 字节随机 IV |
-| `encryptGcmNative` | `public static String encryptGcmNative(byte[] input, byte[] key)` | Base64(IV+密文) |
-| `encryptGcmNative` | `public static String encryptGcmNative(byte[] input, byte[] key, byte[] iv)` | Base64(IV+密文) |
-| `decryptGcmNative` | `public static byte[] decryptGcmNative(String encodedData, byte[] key)` | 明文字节 |
-| `decryptGcmNativeToString` | `public static String decryptGcmNativeToString(String encodedData, byte[] key)` | UTF-8 明文 |
-| `encryptGcmJca` | `public static String encryptGcmJca(String plainText, byte[] key)` | Base64(IV+密文) |
-| `encryptGcmJca` | `public static String encryptGcmJca(String plainText, byte[] key, byte[] iv)` | Base64(IV+密文) |
-| `decryptGcmJca` | `public static String decryptGcmJca(String encodedData, byte[] key)` | UTF-8 明文 |
-| **`encrypt` ⭐** | `public static String encrypt(byte[] plaintext, byte[] key, boolean toBase64)` | HEX/Base64 密文 |
-| **`encrypt` ⭐** | `public static String encrypt(byte[] plaintext, byte[] key)` | HEX 密文 |
-| **`encrypt` ⭐** | `public static String encrypt(String plaintext, String key, boolean toBase64)` | HEX/Base64 密文 |
-| **`encrypt` ⭐** | `public static String encrypt(String plaintext, String key)` | HEX 密文 |
-| **`decrypt` ⭐** | `public static String decrypt(String ciphertext, byte[] key)` | UTF-8 明文 |
-| **`decrypt` ⭐** | `public static String decrypt(String ciphertext, String key)` | UTF-8 明文 |
+| `encryptGcmNative` | `public static String encryptGcmNative(byte[] key, byte[] input)` | Base64(IV+密文) |
+| `encryptGcmNative` | `public static String encryptGcmNative(byte[] key, byte[] input, byte[] iv)` | Base64(IV+密文) |
+| `decryptGcmNative` | `public static byte[] decryptGcmNative(byte[] key, String encodedData)` | 明文字节 |
+| `decryptGcmNativeToString` | `public static String decryptGcmNativeToString(byte[] key, String encodedData)` | UTF-8 明文 |
+| `encryptGcmJca` | `public static String encryptGcmJca(byte[] key, String plainText)` | Base64(IV+密文) |
+| `encryptGcmJca` | `public static String encryptGcmJca(byte[] key, String plainText, byte[] iv)` | Base64(IV+密文) |
+| `decryptGcmJca` | `public static String decryptGcmJca(byte[] key, String encodedData)` | UTF-8 明文 |
+| **`encrypt` ⭐** | `public static String encrypt(byte[] key, byte[] plaintext, boolean toBase64)` | HEX/Base64 密文 |
+| **`encrypt` ⭐** | `public static String encrypt(byte[] key, byte[] plaintext)` | HEX 密文 |
+| **`encrypt` ⭐** | `public static String encrypt(String key, String plaintext, boolean toBase64)` | HEX/Base64 密文 |
+| **`encrypt` ⭐** | `public static String encrypt(String key, String plaintext)` | HEX 密文 |
+| **`decrypt` ⭐** | `public static String decrypt(byte[] key, String ciphertext)` | UTF-8 明文 |
+| **`decrypt` ⭐** | `public static String decrypt(String key, String ciphertext)` | UTF-8 明文 |
+| `encryptGcmNative`（AAD 重载） | `public static String encryptGcmNative(byte[] key, byte[] input, byte[] iv, byte[] aad)` | Base64(IV+密文+Tag) |
+| `decryptGcmNative`（AAD 重载） | `public static byte[] decryptGcmNative(byte[] key, String encodedData, byte[] aad)` | 明文字节 |
+| `decryptGcmNativeToString`（AAD 重载） | `public static String decryptGcmNativeToString(byte[] key, String encodedData, byte[] aad)` | UTF-8 明文 |
+| `encryptGcmJca`（AAD 重载） | `public static String encryptGcmJca(byte[] key, String plainText, byte[] iv, byte[] aad)` | Base64(IV+密文+Tag) |
+| `decryptGcmJcaToBytes`（AAD 重载） | `public static byte[] decryptGcmJcaToBytes(byte[] key, String encodedData, byte[] aad)` | 明文字节 |
+| `decryptGcmJca`（AAD 重载） | `public static String decryptGcmJca(byte[] key, String encodedData, byte[] aad)` | UTF-8 明文 |
+| `encryptGcmHex`（AAD 重载） | `public static String encryptGcmHex(byte[] key, byte[] plaintext, byte[] iv, byte[] aad)` | HEX(IV+密文+Tag) |
+| `encryptGcmBase64`（AAD 重载） | `public static String encryptGcmBase64(byte[] key, byte[] plaintext, byte[] iv, byte[] aad)` | Base64(IV+密文+Tag) |
+| `decryptToBytes`（AAD 重载） | `public static byte[] decryptToBytes(byte[] key, String ciphertext, byte[] aad)` | 明文字节 |
+| `decryptGcm`（AAD 重载） | `public static byte[] decryptGcm(byte[] key, String encodedData, byte[] aad)` | 明文字节 |
+
+Java 的 `aad` 位于 `iv` 之后、编码开关之前（参数序 `key → data → iv → aad → toBase64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)），`null` = 无 AAD；Native 路径走 BC `AEADParameters`、JCA 路径走 `Cipher.updateAAD`（`GCMParameterSpec(...,aad)` 要到 JDK 22 才有）；失败统一抛 `SecurityException("SM4 GCM authentication failed: ciphertext or AAD has been tampered with", cause)`。
+注意：全表参数顺序已按 1.8.0 统一为**密钥在前、数据在后**（`encryptGcmNative(key, input, iv, aad)`、`encryptGcmJca(key, plainText, iv, aad)`、`encrypt(key, plaintext, toBase64)`）；1.5.0 之前的 `(input, key)` 旧序已不再支持。
 
 **调用示例**：
 
@@ -1249,10 +1396,16 @@ String mac = SM3Util.hmacToStr(someData, hmacKey);
 import cc.iili.tools.crossmool.tool.SM4Util;
 
 String hexKey = SM4Util.generateKeyAsHex();
-String encrypted = SM4Util.encrypt("Hello, SM4!", hexKey);
+String encrypted = SM4Util.encrypt(hexKey, "Hello, SM4!");
 System.out.println(encrypted);
-String decrypted = SM4Util.decrypt(encrypted, hexKey);
+String decrypted = SM4Util.decrypt(hexKey, encrypted);
 System.out.println(decrypted);  // Hello, SM4!
+
+// 带 AAD：aad 紧跟 iv，空/null 即无 AAD，不一致抛 SecurityException
+byte[] key = SM4Util.parseHexKey(hexKey);
+byte[] aad = "orderId=20261228".getBytes(StandardCharsets.UTF_8);
+String sealed = SM4Util.encryptGcmHex(key, "Hello, SM4!".getBytes(StandardCharsets.UTF_8), iv, aad);
+byte[] opened = SM4Util.decryptGcm(key, sealed, aad);
 ```
 
 ---
@@ -1297,23 +1450,23 @@ System.out.println(decrypted);  // Hello, SM4!
 
 | 方法 | 签名 | 入参 | 出参 |
 |------|------|------|------|
-| `encrypt_to_hex` | `@staticmethod encrypt_to_hex(content: bytes, public_key) -> str` | `content` — 明文字节, `public_key` — 公钥（HEX/Base64/bytes） | HEX 密文 |
-| `encrypt_to_base64` | `@staticmethod encrypt_to_base64(content: bytes, public_key) -> str` | 同上 | Base64 密文 |
-| `decrypt_from_hex` | `@staticmethod decrypt_from_hex(cipher_hex: str, private_key, public_key=None) -> bytes` | `cipher_hex` — HEX 密文, `private_key` — 私钥 | 明文字节 |
-| `decrypt_from_base64` | `@staticmethod decrypt_from_base64(cipher_b64: str, private_key) -> bytes` | Base64 密文 + 私钥 | 明文字节 |
-| **`encrypt` ⭐** | `@staticmethod encrypt(content: str, public_key, to_base64: bool = False) -> str` | `content` — UTF-8 字符串 | HEX/Base64 密文 |
-| **`decrypt` ⭐** | `@staticmethod decrypt(cipher_text: str, private_key) -> str` | 自动检测 HEX/Base64 | UTF-8 明文 |
+| `encrypt_to_hex` | `@staticmethod encrypt_to_hex(public_key, content: bytes) -> str` | `public_key` — 公钥（HEX/Base64/bytes）, `content` — 明文字节 | HEX 密文 |
+| `encrypt_to_base64` | `@staticmethod encrypt_to_base64(public_key, content: bytes) -> str` | 同上 | Base64 密文 |
+| `decrypt_from_hex` | `@staticmethod decrypt_from_hex(private_key, cipher_hex: str, public_key=None) -> bytes` | `private_key` — 私钥, `cipher_hex` — HEX 密文 | 明文字节 |
+| `decrypt_from_base64` | `@staticmethod decrypt_from_base64(private_key, cipher_b64: str) -> bytes` | 私钥 + Base64 密文 | 明文字节 |
+| **`encrypt` ⭐** | `@staticmethod encrypt(public_key, content: str, to_base64: bool = False) -> str` | `content` — UTF-8 字符串 | HEX/Base64 密文 |
+| **`decrypt` ⭐** | `@staticmethod decrypt(private_key, cipher_text: str) -> str` | 自动检测 HEX/Base64 | UTF-8 明文 |
 
 #### 7.1.3 签名 / 验签
 
 | 方法 | 签名 | 出参 |
 |------|------|------|
-| `sign_to_der` | `@staticmethod sign_to_der(content: bytes, private_key) -> bytes` | DER 签名字节 |
-| `sign_to_hex` | `@staticmethod sign_to_hex(content: bytes, private_key) -> str` | HEX 签名 |
-| `sign_to_base64` | `@staticmethod sign_to_base64(content: bytes, private_key) -> str` | Base64 签名 |
-| `verify` | `@staticmethod verify(content: bytes, public_key, signature) -> bool` | 验证结果 |
-| **`sign` ⭐** | `@staticmethod sign(content: str, private_key, to_base64: bool = False) -> str` | HEX/Base64 签名 |
-| **`verify_str` ⭐** | `@staticmethod verify_str(content: str, public_key, signature: str) -> bool` | 验证结果 |
+| `sign_to_der` | `@staticmethod sign_to_der(private_key, content: bytes) -> bytes` | DER 签名字节 |
+| `sign_to_hex` | `@staticmethod sign_to_hex(private_key, content: bytes) -> str` | HEX 签名 |
+| `sign_to_base64` | `@staticmethod sign_to_base64(private_key, content: bytes) -> str` | Base64 签名 |
+| `verify` | `@staticmethod verify(public_key, content: bytes, signature) -> bool` | 验证结果 |
+| **`sign` ⭐** | `@staticmethod sign(private_key, content: str, to_base64: bool = False) -> str` | HEX/Base64 签名 |
+| **`verify_str` ⭐** | `@staticmethod verify_str(public_key, content: str, signature: str) -> bool` | 验证结果 |
 
 **调用示例**：
 
@@ -1324,13 +1477,13 @@ from crossmool import SM2Util
 priv_hex, pub_hex = SM2Util.generate_keypair_raw()
 
 # 加密/解密
-encrypted = SM2Util.encrypt("Hello, SM2!", pub_hex)
-decrypted = SM2Util.decrypt(encrypted, priv_hex)
+encrypted = SM2Util.encrypt(pub_hex, "Hello, SM2!")
+decrypted = SM2Util.decrypt(priv_hex, encrypted)
 print(decrypted)  # Hello, SM2!
 
 # 签名/验签
-sig = SM2Util.sign("Hello", priv_hex)
-valid = SM2Util.verify_str("Hello", pub_hex, sig)
+sig = SM2Util.sign(priv_hex, "Hello")
+valid = SM2Util.verify_str(pub_hex, "Hello", sig)
 print(valid)  # True
 ```
 
@@ -1356,13 +1509,13 @@ print(valid)  # True
 |------|------|------|
 | `generate_hmac_key` | `@staticmethod generate_hmac_key(key_length: int = 32) -> bytes` | 随机密钥 |
 | `generate_hmac_key_to_str` | `@staticmethod generate_hmac_key_to_str(key_length: int = 32, to_base64: bool = False) -> str` | HEX/Base64 密钥 |
-| `hmac` | `@staticmethod hmac(data: bytes, key: bytes) -> bytes` | HMAC 字节 |
-| `hmac_from_str` | `@staticmethod hmac_from_str(data_str: str, key_str: str) -> bytes` | HMAC 字节 |
-| `hmac_to_hex` | `@staticmethod hmac_to_hex(data: bytes, key: bytes) -> str` | HEX HMAC |
-| `hmac_to_base64` | `@staticmethod hmac_to_base64(data: bytes, key: bytes) -> str` | Base64 HMAC |
-| `hmac_to_str` | `@staticmethod hmac_to_str(data: bytes, key: bytes, to_base64: bool = False) -> str` | HEX/Base64 HMAC |
-| **`hmac_str` ⭐** | `@staticmethod hmac_str(data_str: str, key_str: str, to_base64: bool = False) -> str` | HEX/Base64 HMAC |
-| `hmac_verify` | `@staticmethod hmac_verify(data_str: str, key_str: str, received_hmac: str) -> bool` | 验证结果 |
+| `hmac` | `@staticmethod hmac(key: bytes, data: bytes) -> bytes` | HMAC 字节 |
+| `hmac_from_str` | `@staticmethod hmac_from_str(key_str: str, data_str: str) -> bytes` | HMAC 字节 |
+| `hmac_to_hex` | `@staticmethod hmac_to_hex(key: bytes, data: bytes) -> str` | HEX HMAC |
+| `hmac_to_base64` | `@staticmethod hmac_to_base64(key: bytes, data: bytes) -> str` | Base64 HMAC |
+| `hmac_to_str` | `@staticmethod hmac_to_str(key: bytes, data: bytes, to_base64: bool = False) -> str` | HEX/Base64 HMAC |
+| **`hmac_str` ⭐** | `@staticmethod hmac_str(key_str: str, data_str: str, to_base64: bool = False) -> str` | HEX/Base64 HMAC |
+| `hmac_verify` | `@staticmethod hmac_verify(key_str: str, data_str: str, received_hmac: str) -> bool` | 验证结果 |
 
 **调用示例**：
 
@@ -1373,7 +1526,7 @@ hash_hex = SM3Util.digest_str("Hello, SM3!")
 print(hash_hex)
 
 key = SM3Util.generate_hmac_key()
-mac = SM3Util.hmac_to_hex(b"data", key)
+mac = SM3Util.hmac_to_hex(key, b"data")
 ```
 
 ---
@@ -1387,12 +1540,18 @@ mac = SM3Util.hmac_to_hex(b"data", key)
 | `generate_key` | `@staticmethod generate_key() -> bytes` | 16 字节随机密钥 |
 | `generate_key_hex` | `@staticmethod generate_key_hex() -> str` | HEX 密钥 |
 | `parse_hex_key` | `@staticmethod parse_hex_key(hex_key: str) -> bytes` | 解析后的密钥 |
-| `encrypt_gcm` | `@staticmethod encrypt_gcm(key: bytes, plaintext: bytes, aad: bytes = b'', to_base64: bool = False) -> str` | HEX/Base64 密文 |
-| `encrypt_gcm_hex` | `@staticmethod encrypt_gcm_hex(key: bytes, plaintext: bytes, aad: bytes = b'') -> str` | HEX 密文 |
-| `decrypt_gcm` | `@staticmethod decrypt_gcm(key: bytes, ciphertext_str: str, aad: bytes = b'') -> bytes` | 明文字节（自动检测） |
-| `decrypt_gcm_from_hex` | `@staticmethod decrypt_gcm_from_hex(key: bytes, hex_str: str, aad: bytes = b'') -> bytes` | 明文字节 |
-| **`encrypt_gcm_string` ⭐** | `@staticmethod encrypt_gcm_string(key: bytes, plain_text: str, to_base64: bool = False) -> str` | HEX/Base64 密文 |
-| **`decrypt_gcm_to_string` ⭐** | `@staticmethod decrypt_gcm_to_string(key: bytes, ciphertext_str: str) -> str` | UTF-8 明文 |
+| `encrypt_gcm` | `@staticmethod encrypt_gcm(key: bytes, plaintext: bytes, iv: Optional[bytes] = None, aad: Optional[bytes] = b'', to_base64: bool = False) -> str` | HEX/Base64 密文 |
+| `encrypt_gcm_hex` | `@staticmethod encrypt_gcm_hex(key: bytes, plaintext: bytes, iv: Optional[bytes] = None, aad: Optional[bytes] = b'') -> str` | HEX 密文 |
+| `decrypt_gcm` | `@staticmethod decrypt_gcm(key: bytes, ciphertext_str: str, aad: Optional[bytes] = b'') -> bytes` | 明文字节（自动检测） |
+| `decrypt_gcm_from_hex` | `@staticmethod decrypt_gcm_from_hex(key: bytes, hex_str: str, aad: Optional[bytes] = b'') -> bytes` | 明文字节 |
+| **`encrypt_gcm_string` ⭐** | `@staticmethod encrypt_gcm_string(key: bytes, plain_text: str, aad: Optional[bytes] = b'', to_base64: bool = False) -> str` | HEX/Base64 密文 |
+| **`decrypt_gcm_to_string` ⭐** | `@staticmethod decrypt_gcm_to_string(key: bytes, ciphertext_str: str, aad: Optional[bytes] = b'') -> str` | UTF-8 明文 |
+| `encrypt_gcm_base64` | `@staticmethod encrypt_gcm_base64(key: bytes, plaintext: bytes, iv: Optional[bytes] = None, aad: Optional[bytes] = b'') -> str` | Base64 密文 |
+| `decrypt_gcm_from_base64` | `@staticmethod decrypt_gcm_from_base64(key: bytes, base64_str: str, aad: Optional[bytes] = b'') -> bytes` | 明文字节（仅 Base64 输入） |
+| `encrypt_gcm_string_with_iv` | `@staticmethod encrypt_gcm_string_with_iv(key: bytes, plain_text: str, iv: Optional[bytes] = None, aad: Optional[bytes] = b'') -> str` | HEX 密文（固定 IV） |
+| `encrypt_gcm_string_with_iv_base64` | `@staticmethod encrypt_gcm_string_with_iv_base64(key: bytes, plain_text: str, iv: Optional[bytes] = None, aad: Optional[bytes] = b'') -> str` | Base64 密文（固定 IV） |
+
+Python 的 `aad` 位于 `iv` 之后、`to_base64` 之前（参数序 `key → plaintext → iv → aad → to_base64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)）：`aad=None` 等同空 AAD（`b''`）；传 `str` 抛 `TypeError`；AAD 不一致抛 `ValueError`。
 
 **调用示例**：
 
@@ -1403,6 +1562,10 @@ key = SM4Util.generate_key()
 encrypted = SM4Util.encrypt_gcm_string(key, "Hello, SM4!")
 decrypted = SM4Util.decrypt_gcm_to_string(key, encrypted)
 print(decrypted)  # Hello, SM4!
+
+# 带 AAD：aad 在 to_base64 之前，None / b'' 即无 AAD，不一致抛 ValueError
+sealed = SM4Util.encrypt_gcm_string(key, "Hello, SM4!", aad=b"orderId=20261228")
+opened = SM4Util.decrypt_gcm_to_string(key, sealed, aad=b"orderId=20261228")
 ```
 
 ---
@@ -1461,28 +1624,28 @@ type CiphertextSignaturePair struct {
 
 | 函数 | 签名 | 出参 |
 |------|------|------|
-| `EncryptBytes` | `func EncryptBytes(content []byte, pubDer []byte) ([]byte, error)` | C1C3C2 密文字节 |
-| `DecryptBytes` | `func DecryptBytes(ciphertext []byte, privDer []byte) ([]byte, error)` | 明文字节 |
-| `SignBytes` | `func SignBytes(content []byte, privDer []byte) ([]byte, error)` | ASN.1 签名字节 |
-| `VerifyBytes` | `func VerifyBytes(content []byte, signature []byte, pubDer []byte) (bool, error)` | 验证结果 |
+| `EncryptBytes` | `func EncryptBytes(pubDer []byte, content []byte) ([]byte, error)` | C1C3C2 密文字节 |
+| `DecryptBytes` | `func DecryptBytes(privDer []byte, ciphertext []byte) ([]byte, error)` | 明文字节 |
+| `SignBytes` | `func SignBytes(privDer []byte, content []byte) ([]byte, error)` | ASN.1 签名字节 |
+| `VerifyBytes` | `func VerifyBytes(pubDer []byte, content []byte, signature []byte) (bool, error)` | 验证结果 |
 
 #### 8.1.4 字符串接口（推荐）
 
 | 函数 | 签名 | 入参 | 出参 |
 |------|------|------|------|
-| `Encrypt` | `func Encrypt(content string, encPublicKey string, toBase64 bool) (string, error)` | `toBase64` — false=HEX, true=Base64 | HEX/Base64 密文 |
-| **`EncryptDefault` ⭐** | `func EncryptDefault(content string, encPublicKey string) (string, error)` | HEX 公钥 | HEX 密文 |
-| **`Decrypt` ⭐** | `func Decrypt(ciphertext string, privKey string) (string, error)` | 自动检测 HEX/Base64 | UTF-8 明文 |
-| `Sign` | `func Sign(content string, signPrivateKey string, toBase64 bool) (string, error)` | `toBase64` — false=HEX, true=Base64 | HEX/Base64 签名 |
-| **`SignDefault` ⭐** | `func SignDefault(content string, signPrivateKey string) (string, error)` | HEX/Base64 私钥 | HEX 签名 |
-| **`Verify` ⭐** | `func Verify(content string, publicKey string, signature string) (bool, error)` | 自动检测 HEX/Base64 | 验证结果 |
-| `EncryptSign` | `func EncryptSign(content string, encPublicKey string, signPrivateKey string, toBase64 bool) (*CiphertextSignaturePair, error)` | | 密文签名对 |
-| **`EncryptSignDefault` ⭐** | `func EncryptSignDefault(content string, encPublicKey string, signPrivateKey string) (*CiphertextSignaturePair, error)` | | HEX 密文签名对 |
-| **`VerifyDecrypt` ⭐** | `func VerifyDecrypt(ciphertext string, signature string, signPublicKey string, decPrivateKey string) (string, error)` | | UTF-8 明文 |
-| `EncryptSignWithHexKeys` | `func EncryptSignWithHexKeys(content string, encPublicKey string, signPrivateKey string) (*CiphertextSignaturePair, error)` |
-| `EncryptSignWithBase64Keys` | `func EncryptSignWithBase64Keys(content string, encPublicKey string, signPrivateKey string) (*CiphertextSignaturePair, error)` |
-| `EncryptSignWithSameFormatKeys` | `func EncryptSignWithSameFormatKeys(content string, encPublicKey string, signPrivateKey string) (*CiphertextSignaturePair, error)` |
-| `VerifyDecryptPair` | `func VerifyDecryptPair(pair *CiphertextSignaturePair, signPublicKey string, decPrivateKey string) (string, error)` |
+| `Encrypt` | `func Encrypt(encPublicKey string, content string, toBase64 bool) (string, error)` | `toBase64` — false=HEX, true=Base64 | HEX/Base64 密文 |
+| **`EncryptDefault` ⭐** | `func EncryptDefault(encPublicKey string, content string) (string, error)` | HEX 公钥 | HEX 密文 |
+| **`Decrypt` ⭐** | `func Decrypt(privKey string, ciphertext string) (string, error)` | 自动检测 HEX/Base64 | UTF-8 明文 |
+| `Sign` | `func Sign(signPrivateKey string, content string, toBase64 bool) (string, error)` | `toBase64` — false=HEX, true=Base64 | HEX/Base64 签名 |
+| **`SignDefault` ⭐** | `func SignDefault(signPrivateKey string, content string) (string, error)` | HEX/Base64 私钥 | HEX 签名 |
+| **`Verify` ⭐** | `func Verify(publicKey string, content string, signature string) (bool, error)` | 自动检测 HEX/Base64 | 验证结果 |
+| `EncryptSign` | `func EncryptSign(encPublicKey string, signPrivateKey string, content string, toBase64 bool) (*CiphertextSignaturePair, error)` | | 密文签名对 |
+| **`EncryptSignDefault` ⭐** | `func EncryptSignDefault(encPublicKey string, signPrivateKey string, content string) (*CiphertextSignaturePair, error)` | | HEX 密文签名对 |
+| **`VerifyDecrypt` ⭐** | `func VerifyDecrypt(signPublicKey string, decPrivateKey string, ciphertext string, signature string) (string, error)` | | UTF-8 明文 |
+| `EncryptSignWithHexKeys` | `func EncryptSignWithHexKeys(encPublicKey string, signPrivateKey string, content string) (*CiphertextSignaturePair, error)` |
+| `EncryptSignWithBase64Keys` | `func EncryptSignWithBase64Keys(encPublicKey string, signPrivateKey string, content string) (*CiphertextSignaturePair, error)` |
+| `EncryptSignWithSameFormatKeys` | `func EncryptSignWithSameFormatKeys(encPublicKey string, signPrivateKey string, content string) (*CiphertextSignaturePair, error)` |
+| `VerifyDecryptPair` | `func VerifyDecryptPair(signPublicKey string, decPrivateKey string, pair *CiphertextSignaturePair) (string, error)` |
 
 **调用示例**：
 
@@ -1491,12 +1654,12 @@ import "crossmool"
 
 pubHex, privHex, _ := crossmool.GenerateKeyPairHex()
 
-encrypted, _ := crossmool.EncryptDefault("Hello, SM2!", pubHex)
-decrypted, _ := crossmool.Decrypt(encrypted, privHex)
+encrypted, _ := crossmool.EncryptDefault(pubHex, "Hello, SM2!")
+decrypted, _ := crossmool.Decrypt(privHex, encrypted)
 fmt.Println(decrypted)  // Hello, SM2!
 
-sig, _ := crossmool.SignDefault("Hello", privHex)
-valid, _ := crossmool.Verify("Hello", pubHex, sig)
+sig, _ := crossmool.SignDefault(privHex, "Hello")
+valid, _ := crossmool.Verify(pubHex, "Hello", sig)
 fmt.Println(valid)  // true
 ```
 
@@ -1510,9 +1673,9 @@ fmt.Println(valid)  // true
 | `DigestHex` | `func DigestHex(data []byte) string` | HEX 杂凑 |
 | `DigestBase64` | `func DigestBase64(data []byte) string` | Base64 杂凑 |
 | **`DigestToStr` ⭐** | `func DigestToStr(input string, toBase64 bool) string` | HEX/Base64 杂凑 |
-| `HMAC` | `func HMAC(data, key []byte) []byte` | HMAC 字节 |
-| **`HMACToStr` ⭐** | `func HMACToStr(data string, key string, toBase64 bool) (string, error)` | HEX/Base64 HMAC |
-| `HMACVerify` | `func HMACVerify(data string, key string, receivedHmac string) (bool, error)` | 验证结果 |
+| `HMAC` | `func HMAC(key, data []byte) []byte` | HMAC 字节 |
+| **`HMACToStr` ⭐** | `func HMACToStr(key string, data string, toBase64 bool) (string, error)` | HEX/Base64 HMAC |
+| `HMACVerify` | `func HMACVerify(key string, data string, receivedHmac string) (bool, error)` | 验证结果 |
 | `GenerateHmacKey` | `func GenerateHmacKey(length int) []byte` | 随机密钥（≥32字节） |
 | `GenerateHmacKeyToStr` | `func GenerateHmacKeyToStr(length int, toBase64 bool) string` | HEX/Base64 密钥 |
 
@@ -1523,7 +1686,7 @@ hash := crossmool.DigestToStr("Hello, SM3!", false)
 fmt.Println(hash)  // HEX 杂凑值
 
 key := crossmool.GenerateHmacKey(32)
-mac, _ := crossmool.HMACToStr("data", EncodeHex(key), false)
+mac, _ := crossmool.HMACToStr(EncodeHex(key), "data", false)
 ```
 
 ---
@@ -1539,6 +1702,13 @@ mac, _ := crossmool.HMACToStr("data", EncodeHex(key), false)
 | `DecryptGcm` | `func DecryptGcm(key []byte, encodedData string) ([]byte, error)` | 明文字节（自动检测） |
 | `DecryptGcmHex` | `func DecryptGcmHex(key []byte, hexStr string) ([]byte, error)` | 明文字节 |
 | **`DecryptGcmToString` ⭐** | `func DecryptGcmToString(key []byte, encodedData string) (string, error)` | UTF-8 明文 |
+| `EncryptGcmWithAAD` | `func EncryptGcmWithAAD(key, plain, iv, aad []byte, toBase64 bool) (string, error)` | HEX/Base64 密文（`iv=nil` → 随机 12 字节） |
+| `EncryptGcmHexWithAAD` | `func EncryptGcmHexWithAAD(key, plain, aad []byte) (string, error)` | HEX 密文 |
+| `DecryptGcmHexWithAAD` | `func DecryptGcmHexWithAAD(key []byte, hexStr string, aad []byte) ([]byte, error)` | 明文字节 |
+| `EncryptGcmStringWithAAD` | `func EncryptGcmStringWithAAD(keyHex string, plainText string, aad []byte) (string, error)` | HEX 密文 |
+| `DecryptGcmStringWithAAD` | `func DecryptGcmStringWithAAD(keyHex string, cipherHex string, aad []byte) (string, error)` | UTF-8 明文 |
+
+Go 的 AAD 入口把 `aad` 放在明文/密文之后、`toBase64` 之前（参数序 `key → data → iv → aad → toBase64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)），`nil` / `[]byte{}` = 无 AAD；Go 无重载，故为独立函数，`EncryptGcmWithIVAndAAD` / `DecryptGcmWithAAD` 亦保持 key 在前的同一序；AAD 不一致时 `errors.Is(err, ErrGCMAuth)` 为真，不返回明文。
 
 **调用示例**：
 
@@ -1547,6 +1717,12 @@ key, _ := crossmool.GenerateKey()
 encrypted, _ := crossmool.EncryptGcm(key, []byte("Hello, SM4!"), false)
 decrypted, _ := crossmool.DecryptGcmToString(key, encrypted)
 fmt.Println(decrypted)  // Hello, SM4!
+
+// 带 AAD：iv 传 nil 即随机 IV，aad 在 toBase64 之前；失败时 errors.Is(err, ErrGCMAuth)
+sealed, _ := crossmool.EncryptGcmWithAAD(key, []byte("Hello, SM4!"), nil, []byte("orderId=20261228"), false)
+opened, err := crossmool.DecryptGcm(key, sealed)  // 空 AAD → 认证失败
+if errors.Is(err, crossmool.ErrGCMAuth) { /* AAD 不同 */ }
+opened, err = crossmool.DecryptGcmWithAAD(key, sealed, []byte("orderId=20261228"))
 ```
 
 ---
@@ -1605,10 +1781,10 @@ pub struct SerialKeyPair {
 
 | 函数 | 签名 | 出参 |
 |------|------|------|
-| `sign_bytes` | `pub fn sign_bytes(msg: &[u8], private_pkcs8_der: &[u8]) -> Result<Vec<u8>, String>` | 签名字节（64 字节） |
-| `sign_with_private_pem` | `pub fn sign_with_private_pem(msg: &[u8], private_pkcs8_pem: &str) -> Result<Vec<u8>, String>` | 签名字节 |
-| `verify_with_public_pem` | `pub fn verify_with_public_pem(msg: &[u8], signature: &[u8], public_pem: &str) -> Result<bool, String>` | 验证结果 |
-| `verify_bytes` | `pub fn verify_bytes(msg: &[u8], signature: &[u8], public_x509_der: &[u8]) -> Result<bool, String>` | 验证结果 |
+| `sign_bytes` | `pub fn sign_bytes(private_key: &[u8], msg: &[u8]) -> Result<Vec<u8>, String>` | 签名字节（64 字节） |
+| `sign_with_private_pem` | `pub fn sign_with_private_pem(private_pkcs8_pem: &str, msg: &[u8]) -> Result<Vec<u8>, String>` | 签名字节 |
+| `verify_with_public_pem` | `pub fn verify_with_public_pem(public_pem: &str, msg: &[u8], signature: &[u8]) -> Result<bool, String>` | 验证结果 |
+| `verify_bytes` | `pub fn verify_bytes(public_key: &[u8], msg: &[u8], signature: &[u8]) -> Result<bool, String>` | 验证结果 |
 
 **调用示例**：
 
@@ -1630,8 +1806,8 @@ let plain = sm2::decrypt_with_private_pem_hex(
 ).unwrap();
 println!("{}", String::from_utf8_lossy(&plain));
 
-let sig = sm2::sign_with_private_pem(b"Hello", &keypair.private_key_pem).unwrap();
-let valid = sm2::verify_with_public_pem(b"Hello", &sig, &keypair.public_key_pem).unwrap();
+let sig = sm2::sign_with_private_pem(&keypair.private_key_pem, b"Hello").unwrap();
+let valid = sm2::verify_with_public_pem(&keypair.public_key_pem, b"Hello", &sig).unwrap();
 ```
 
 ---
@@ -1653,17 +1829,17 @@ let valid = sm2::verify_with_public_pem(b"Hello", &sig, &keypair.public_key_pem)
 
 | 函数 | 签名 | 出参 |
 |------|------|------|
-| `hmac_bytes` | `pub fn hmac_bytes(data: &[u8], key: &[u8]) -> Vec<u8>` | HMAC 字节 |
-| `hmac_hex` | `pub fn hmac_hex(data: &[u8], key: &[u8]) -> String` | HEX HMAC |
-| `hmac_base64` | `pub fn hmac_base64(data: &[u8], key: &[u8]) -> String` | Base64 HMAC |
-| `hmac_to_str` | `pub fn hmac_to_str(data: &[u8], key: &[u8], to_base64: bool) -> String` | HEX/Base64 HMAC |
-| `hmac_from_str` | `pub fn hmac_from_str(data: &str, key: &str) -> Result<Vec<u8>, String>` | HMAC 字节 |
-| **`hmac_str` ⭐** | `pub fn hmac_str(data: &str, key: &str, to_base64: bool) -> Result<String, String>` | HEX/Base64 HMAC |
-| `hmac_str_default` | `pub fn hmac_str_default(data: &str, key: &str) -> Result<String, String>` | HEX HMAC（默认） |
-| `hmac_verify` | `pub fn hmac_verify(data: &str, key: &str, received_hmac: &str) -> Result<bool, String>` | 验证结果 |
-| `generate_hmac_key` | `pub fn generate_hmac_key(length: usize) -> Vec<u8>` | 随机密钥（≥32 字节） |
-| `generate_hmac_key_to_str` | `pub fn generate_hmac_key_to_str(length: usize, to_base64: bool) -> String` | HEX/Base64 密钥 |
-| `generate_hmac_key_str` | `pub fn generate_hmac_key_str(to_base64: bool) -> String` | HEX/Base64 32 字节密钥 |
+| `hmac_bytes` | `pub fn hmac_bytes(key: &[u8], data: &[u8]) -> Vec<u8>` | HMAC 字节 |
+| `hmac_hex` | `pub fn hmac_hex(key: &[u8], data: &[u8]) -> String` | HEX HMAC |
+| `hmac_base64` | `pub fn hmac_base64(key: &[u8], data: &[u8]) -> String` | Base64 HMAC |
+| `hmac_to_str` | `pub fn hmac_to_str(key: &[u8], data: &[u8], to_base64: bool) -> String` | HEX/Base64 HMAC |
+| `hmac_from_str` | `pub fn hmac_from_str(key: &str, data: &str) -> Result<Vec<u8>, String>` | HMAC 字节 |
+| **`hmac_str` ⭐** | `pub fn hmac_str(key: &str, data: &str, to_base64: bool) -> Result<String, String>` | HEX/Base64 HMAC |
+| `hmac_str_default` | `pub fn hmac_str_default(key: &str, data: &str) -> Result<String, String>` | HEX HMAC（默认） |
+| `hmac_verify` | `pub fn hmac_verify(key: &str, data: &str, received_hmac: &str) -> Result<bool, String>` | 验证结果 |
+| `generate_hmac_key` | `pub fn generate_hmac_key(length: usize) -> Result<Vec<u8>, String>` | 随机密钥（≥32 字节） |
+| `generate_hmac_key_to_str` | `pub fn generate_hmac_key_to_str(length: usize, to_base64: bool) -> Result<String, String>` | HEX/Base64 密钥 |
+| `generate_hmac_key_str` | `pub fn generate_hmac_key_str(to_base64: bool) -> Result<String, String>` | HEX/Base64 32 字节密钥 |
 
 ---
 
@@ -1684,6 +1860,20 @@ let valid = sm2::verify_with_public_pem(b"Hello", &sig, &keypair.public_key_pem)
 | **`encrypt_gcm_string` ⭐** | `pub fn encrypt_gcm_string(key: &[u8], plain: &str, to_base64: bool) -> Result<String, String>` | HEX/Base64 密文 |
 | **`decrypt_gcm_to_string` ⭐** | `pub fn decrypt_gcm_to_string(key: &[u8], encoded: &str) -> Result<String, String>` | UTF-8 明文 |
 | **`decrypt_gcm_base64_to_string` ⭐** | `pub fn decrypt_gcm_base64_to_string(key: &[u8], encoded: &str) -> Result<String, String>` | UTF-8 明文 |
+| `encrypt_gcm_with_aad` | `pub fn encrypt_gcm_with_aad(key: &[u8], plain: &[u8], aad: &[u8], to_base64: bool) -> Result<String, String>` | HEX/Base64 密文（随机 IV） |
+| `encrypt_gcm_iv_with_aad` | `pub fn encrypt_gcm_iv_with_aad(key: &[u8], plain: &[u8], iv: &[u8], aad: &[u8], to_base64: bool) -> Result<String, String>` | HEX/Base64 密文（固定 IV） |
+| `encrypt_gcm_hex_with_aad` | `pub fn encrypt_gcm_hex_with_aad(key: &[u8], plain: &[u8], aad: &[u8]) -> Result<String, String>` | HEX 密文 |
+| `encrypt_gcm_hex_iv_with_aad` | `pub fn encrypt_gcm_hex_iv_with_aad(key: &[u8], plain: &[u8], iv: &[u8], aad: &[u8]) -> Result<String, String>` | HEX 密文（固定 IV） |
+| `encrypt_gcm_base64_with_aad` | `pub fn encrypt_gcm_base64_with_aad(key: &[u8], plain: &[u8], aad: &[u8]) -> Result<String, String>` | Base64 密文 |
+| `encrypt_gcm_base64_iv_with_aad` | `pub fn encrypt_gcm_base64_iv_with_aad(key: &[u8], plain: &[u8], iv: &[u8], aad: &[u8]) -> Result<String, String>` | Base64 密文（固定 IV） |
+| `encrypt_gcm_string_with_aad` | `pub fn encrypt_gcm_string_with_aad(key: &[u8], plain: &str, aad: &[u8], to_base64: bool) -> Result<String, String>` | HEX/Base64 密文 |
+| `decrypt_gcm_with_aad` | `pub fn decrypt_gcm_with_aad(key: &[u8], encoded: &str, aad: &[u8]) -> Result<Vec<u8>, String>` | 明文字节（自动检测） |
+| `decrypt_gcm_from_hex_with_aad` | `pub fn decrypt_gcm_from_hex_with_aad(key: &[u8], hex_str: &str, aad: &[u8]) -> Result<Vec<u8>, String>` | 明文字节 |
+| `decrypt_gcm_base64_with_aad` | `pub fn decrypt_gcm_base64_with_aad(key: &[u8], encoded: &str, aad: &[u8]) -> Result<Vec<u8>, String>` | 明文字节 |
+| `decrypt_gcm_to_string_with_aad` | `pub fn decrypt_gcm_to_string_with_aad(key: &[u8], encoded: &str, aad: &[u8]) -> Result<String, String>` | UTF-8 明文 |
+| `decrypt_gcm_base64_to_string_with_aad` | `pub fn decrypt_gcm_base64_to_string_with_aad(key: &[u8], encoded: &str, aad: &[u8]) -> Result<String, String>` | UTF-8 明文 |
+
+Rust 的 `aad` 位于 `iv`（或明文）之后、`to_base64` 之前（参数序 `key → data → iv → aad → to_base64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)），空切片 `&[]` = 无 AAD；全部返回 `Result<_, String>`，AAD 不一致时是 `Err(String)`，不返回明文。
 
 **调用示例**：
 
@@ -1694,6 +1884,10 @@ let key = sm4::generate_key();
 let encrypted = sm4::encrypt_gcm_string(&key, "Hello, SM4!", false).unwrap();
 let decrypted = sm4::decrypt_gcm_to_string(&key, &encrypted).unwrap();
 println!("{}", decrypted);  // Hello, SM4!
+
+// 带 AAD：aad 在 iv 之后、to_base64 之前；空 aad 与不带 AAD 的密文逐字节相同
+let sealed = sm4::encrypt_gcm_string_with_aad(&key, "Hello, SM4!", b"orderId=20261228", false).unwrap();
+let opened = sm4::decrypt_gcm_to_string_with_aad(&key, &sealed, b"orderId=20261228").unwrap();
 ```
 
 ---
@@ -1747,33 +1941,33 @@ export interface KeyPair {
 
 | 方法 | 签名 | 出参 |
 |------|------|------|
-| `encryptToBytes` | `static encryptToBytes(content: Uint8Array, publicKey: KeyInput): Uint8Array` | 密文字节 |
-| `encryptToHex` | `static encryptToHex(content: string \| Uint8Array, publicKey: KeyInput): string` | HEX 密文 |
-| `encryptToBase64` | `static encryptToBase64(content: string \| Uint8Array, publicKey: KeyInput): string` | Base64 密文 |
-| **`encrypt` ⭐** | `static encrypt(content: string, publicKey: KeyInput, toBase64 = false): string` | HEX/Base64 密文 |
-| `decryptToBytes` | `static decryptToBytes(cipherBytes: Uint8Array, privateKey: KeyInput): Uint8Array` | 明文字节 |
-| `decryptToUtf8` | `static decryptToUtf8(cipherHexOrBase64: string, privateKey: KeyInput): string` | UTF-8 明文 |
-| `decryptToBytesFromString` | `static decryptToBytesFromString(cipherHexOrBase64: string, privateKey: KeyInput): Uint8Array` | 明文字节 |
-| **`decrypt` ⭐** | `static decrypt(cipherHexOrBase64: string, privateKey: KeyInput): string` | UTF-8 明文 |
+| `encryptToBytes` | `static encryptToBytes(publicKey: KeyInput, content: Uint8Array): Uint8Array` | 密文字节 |
+| `encryptToHex` | `static encryptToHex(publicKey: KeyInput, content: string \| Uint8Array): string` | HEX 密文 |
+| `encryptToBase64` | `static encryptToBase64(publicKey: KeyInput, content: string \| Uint8Array): string` | Base64 密文 |
+| **`encrypt` ⭐** | `static encrypt(publicKey: KeyInput, content: string, toBase64 = false): string` | HEX/Base64 密文 |
+| `decryptToBytes` | `static decryptToBytes(privateKey: KeyInput, cipherBytes: Uint8Array): Uint8Array` | 明文字节 |
+| `decryptToUtf8` | `static decryptToUtf8(privateKey: KeyInput, cipherHexOrBase64: string): string` | UTF-8 明文 |
+| `decryptToBytesFromString` | `static decryptToBytesFromString(privateKey: KeyInput, cipherHexOrBase64: string): Uint8Array` | 明文字节 |
+| **`decrypt` ⭐** | `static decrypt(privateKey: KeyInput, cipherHexOrBase64: string): string` | UTF-8 明文 |
 
 #### 10.1.3 签名 / 验签
 
 | 方法 | 签名 | 出参 |
 |------|------|------|
-| `signToBytes` | `static signToBytes(content: Uint8Array, privateKey: KeyInput): Uint8Array` | 签名字节 |
-| `signToHex` | `static signToHex(content: string \| Uint8Array, privateKey: KeyInput): string` | HEX 签名 |
-| `signToBase64` | `static signToBase64(content: string \| Uint8Array, privateKey: KeyInput): string` | Base64 签名 |
-| **`sign` ⭐** | `static sign(content: string, privateKey: KeyInput, toBase64 = false): string` | HEX/Base64 签名 |
-| **`verify` ⭐** | `static verify(content: string \| Uint8Array, publicKey: KeyInput, signatureHexOrBase64: string): boolean` | 验证结果 |
+| `signToBytes` | `static signToBytes(privateKey: KeyInput, content: Uint8Array): Uint8Array` | 签名字节 |
+| `signToHex` | `static signToHex(privateKey: KeyInput, content: string \| Uint8Array): string` | HEX 签名 |
+| `signToBase64` | `static signToBase64(privateKey: KeyInput, content: string \| Uint8Array): string` | Base64 签名 |
+| **`sign` ⭐** | `static sign(privateKey: KeyInput, content: string, toBase64 = false): string` | HEX/Base64 签名 |
+| **`verify` ⭐** | `static verify(publicKey: KeyInput, content: string \| Uint8Array, signatureHexOrBase64: string): boolean` | 验证结果 |
 
 #### 10.1.4 加密签名组合
 
 | 方法 | 签名 |
 |------|------|
-| **`encryptSign` ⭐** | `static encryptSign(content: string, encPublicKey: KeyInput, signPrivateKey: KeyInput, toBase64 = false): CiphertextSignaturePair` |
-| `encryptSignWithSameFormatKeys` | `static encryptSignWithSameFormatKeys(content: string, encPublicKey: string, signPrivateKey: string): CiphertextSignaturePair` |
-| **`verifyDecrypt` ⭐** | `static verifyDecrypt(ciphertext: string, signature: string, signPublicKey: KeyInput, decPrivateKey: KeyInput): string` |
-| `verifyDecryptPair` | `static verifyDecryptPair(pair: CiphertextSignaturePair, signPublicKey: KeyInput, decPrivateKey: KeyInput): string` |
+| **`encryptSign` ⭐** | `static encryptSign(encPublicKey: KeyInput, signPrivateKey: KeyInput, content: string, toBase64 = false): CiphertextSignaturePair` |
+| `encryptSignWithSameFormatKeys` | `static encryptSignWithSameFormatKeys(encPublicKey: string, signPrivateKey: string, content: string): CiphertextSignaturePair` |
+| **`verifyDecrypt` ⭐** | `static verifyDecrypt(signPublicKey: KeyInput, decPrivateKey: KeyInput, ciphertext: string, signature: string): string` |
+| `verifyDecryptPair` | `static verifyDecryptPair(signPublicKey: KeyInput, decPrivateKey: KeyInput, pair: CiphertextSignaturePair): string` |
 
 **调用示例**：
 
@@ -1781,18 +1975,18 @@ export interface KeyPair {
 import { SM2Util } from 'crossmool';
 
 // 加密/解密
-const encrypted = SM2Util.encrypt('Hello, SM2!', publicKeyHex);
-const decrypted = SM2Util.decrypt(encrypted, privateKeyHex);
+const encrypted = SM2Util.encrypt(publicKeyHex, 'Hello, SM2!');
+const decrypted = SM2Util.decrypt(privateKeyHex, encrypted);
 console.log(decrypted);  // Hello, SM2!
 
 // 签名/验签
-const sig = SM2Util.sign('Hello', privateKeyHex);
-const valid = SM2Util.verify('Hello', publicKeyHex, sig);
+const sig = SM2Util.sign(privateKeyHex, 'Hello');
+const valid = SM2Util.verify(publicKeyHex, 'Hello', sig);
 console.log(valid);  // true
 
 // 加密签名组合
-const pair = SM2Util.encryptSign('Hello', encPubKey, signPrivKey);
-const plain = SM2Util.verifyDecrypt(pair.ciphertext, pair.signature, signPubKey, decPrivKey);
+const pair = SM2Util.encryptSign(encPubKey, signPrivKey, 'Hello');
+const plain = SM2Util.verifyDecrypt(signPubKey, decPrivKey, pair.ciphertext, pair.signature);
 ```
 
 ---
@@ -1815,15 +2009,15 @@ const plain = SM2Util.verifyDecrypt(pair.ciphertext, pair.signature, signPubKey,
 
 | 方法 | 签名 | 出参 |
 |------|------|------|
-| `hmacBytes` | `static hmacBytes(data: Uint8Array, key: Uint8Array): Uint8Array` | HMAC 字节 |
-| `hmacToHex` | `static hmacToHex(data: Uint8Array \| string, key: Uint8Array \| string): string` | HEX HMAC |
-| `hmacToBase64` | `static hmacToBase64(data: Uint8Array \| string, key: Uint8Array \| string): string` | Base64 HMAC |
-| **`hmac` ⭐** | `static hmac(data: Uint8Array \| string, key: Uint8Array \| string, toBase64 = false): string` | HEX/Base64 HMAC |
+| `hmacBytes` | `static hmacBytes(key: Uint8Array, data: Uint8Array): Uint8Array` | HMAC 字节 |
+| `hmacToHex` | `static hmacToHex(key: Uint8Array \| string, data: Uint8Array \| string): string` | HEX HMAC |
+| `hmacToBase64` | `static hmacToBase64(key: Uint8Array \| string, data: Uint8Array \| string): string` | Base64 HMAC |
+| **`hmac` ⭐** | `static hmac(key: Uint8Array \| string, data: Uint8Array \| string, toBase64 = false): string` | HEX/Base64 HMAC |
 | `generateHmacKeyBytes` | `static generateHmacKeyBytes(keyLength = 32): Uint8Array` | 随机密钥 |
 | `generateHmacKeyHex` | `static generateHmacKeyHex(keyLength = 32): string` | HEX 密钥 |
 | `generateHmacKeyBase64` | `static generateHmacKeyBase64(keyLength = 32): string` | Base64 密钥 |
 | `generateHmacKeyToStr` | `static generateHmacKeyToStr(keyLength: number \| boolean = 32, toBase64 = false): string` | HEX/Base64 密钥 |
-| `hmacVerify` | `static hmacVerify(data: Uint8Array \| string, key: Uint8Array \| string, receivedHmac: string): boolean` | 验证结果 |
+| `hmacVerify` | `static hmacVerify(key: Uint8Array \| string, data: Uint8Array \| string, receivedHmac: string): boolean` | 验证结果 |
 
 ---
 
@@ -1838,22 +2032,39 @@ const plain = SM2Util.verifyDecrypt(pair.ciphertext, pair.signature, signPubKey,
 | `generateKeyBase64` | `static generateKeyBase64(): string` | Base64 密钥 |
 | `parseHexKey` | `static parseHexKey(hexKey: string): Uint8Array` | 解析后的密钥 |
 | `generateGcmIV` | `static generateGcmIV(): Uint8Array` | 12 字节随机 IV |
-| `encryptGcm` | `static encryptGcm(plaintext: Uint8Array, key: Uint8Array \| string, iv?: Uint8Array, toBase64 = false): string` | HEX/Base64 密文 |
-| `encryptGcmHex` | `static encryptGcmHex(plaintext: Uint8Array, key: Uint8Array \| string, iv?: Uint8Array): string` | HEX 密文 |
-| `encryptGcmBase64` | `static encryptGcmBase64(plaintext: Uint8Array, key: Uint8Array \| string, iv?: Uint8Array): string` | Base64 密文 |
-| `decryptGcm` | `static decryptGcm(ciphertextHexOrBase64: string, key: Uint8Array \| string): Uint8Array` | 明文字节（自动检测） |
-| `decryptGcmFromHex` | `static decryptGcmFromHex(ciphertextHex: string, key: Uint8Array \| string): Uint8Array` | 明文字节 |
-| **`encryptGcmString` ⭐** | `static encryptGcmString(plainText: string, key: Uint8Array \| string, iv?: Uint8Array, toBase64 = false): string` | HEX/Base64 密文 |
-| **`decryptGcmToString` ⭐** | `static decryptGcmToString(ciphertextHexOrBase64: string, key: Uint8Array \| string): string` | UTF-8 明文 |
+| `encryptGcm` | `static encryptGcm(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array, aad?: Uint8Array, toBase64 = false): string` | HEX/Base64 密文 |
+| `encryptGcmHex` | `static encryptGcmHex(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array, aad?: Uint8Array): string` | HEX 密文 |
+| `encryptGcmBase64` | `static encryptGcmBase64(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array, aad?: Uint8Array): string` | Base64 密文 |
+| `decryptGcm` | `static decryptGcm(key: Uint8Array \| string, ciphertextHexOrBase64: string, aad?: Uint8Array): Uint8Array` | 明文字节（自动检测） |
+| `decryptGcmFromHex` | `static decryptGcmFromHex(key: Uint8Array \| string, ciphertextHex: string, aad?: Uint8Array): Uint8Array` | 明文字节 |
+| **`encryptGcmString` ⭐** | `static encryptGcmString(key: Uint8Array \| string, plainText: string, iv?: Uint8Array, aad?: Uint8Array, toBase64 = false): string` | HEX/Base64 密文 |
+| **`decryptGcmToString` ⭐** | `static decryptGcmToString(key: Uint8Array \| string, ciphertextHexOrBase64: string, aad?: Uint8Array): string` | UTF-8 明文 |
+| `encryptGcmWithAad` | `static encryptGcmWithAad(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array, aad?: Uint8Array \| null): string` | HEX 密文 |
+| `encryptGcmWithAadHex` | `static encryptGcmWithAadHex(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array, aad?: Uint8Array \| null): string` | HEX 密文（同上的显式编码别名） |
+| `encryptGcmWithAadBase64` | `static encryptGcmWithAadBase64(key: Uint8Array \| string, plaintext: Uint8Array, iv?: Uint8Array, aad?: Uint8Array \| null): string` | Base64 密文 |
+| `decryptGcmWithAad` | `static decryptGcmWithAad(key: Uint8Array \| string, ciphertextHexOrBase64: string, aad?: Uint8Array \| null): Uint8Array` | 明文字节（自动检测） |
+| `decryptGcmWithAadFromHex` | `static decryptGcmWithAadFromHex(key: Uint8Array \| string, ciphertextHex: string, aad?: Uint8Array \| null): Uint8Array` | 明文字节（仅 Hex） |
+| `decryptGcmWithAadFromBase64` | `static decryptGcmWithAadFromBase64(key: Uint8Array \| string, ciphertextBase64: string, aad?: Uint8Array \| null): Uint8Array` | 明文字节（仅 Base64） |
+| `encryptGcmStringWithAad` | `static encryptGcmStringWithAad(key: Uint8Array \| string, plainText: string, iv?: Uint8Array, aad?: Uint8Array \| null): string` | HEX 密文 |
+| `encryptGcmStringWithAadBase64` | `static encryptGcmStringWithAadBase64(key: Uint8Array \| string, plainText: string, iv?: Uint8Array, aad?: Uint8Array \| null): string` | Base64 密文 |
+| `decryptGcmToStringWithAad` | `static decryptGcmToStringWithAad(key: Uint8Array \| string, ciphertextHexOrBase64: string, aad?: Uint8Array \| null): string` | UTF-8 明文 |
+
+JS 的 `aad` 位于 `iv` 之后、`to_base64` 之前（参数序 `key → plaintext → iv → aad → toBase64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)）：`null` / 省略 = 无 AAD，`aad` 非 `Uint8Array` 抛 `TypeError`。
+注意：1.8.0 起主入口已是 `encryptGcm(key, plaintext, iv?, aad?, toBase64?)`，编码开关移到参数表末位；1.7.0 及更早的 `encryptGcm(..., toBase64?, aad?)` 写法需按 [1.8.0 迁移对照表](1.8.0-release-notes.md#3-迁移对照表) 调整——这两个参数一个是布尔、一个是 `Uint8Array`，位置颠倒至少会抛 `TypeError`，比同类型相邻参数更容易暴露。
 
 **调用示例**：
 
 ```typescript
 import { SM4Util } from 'crossmool';
 
-const encrypted = SM4Util.encryptGcmString('Hello, SM4!', keyHex);
-const decrypted = SM4Util.decryptGcmToString(encrypted, keyHex);
+const encrypted = SM4Util.encryptGcmString(keyHex, 'Hello, SM4!');
+const decrypted = SM4Util.decryptGcmToString(keyHex, encrypted);
 console.log(decrypted);  // Hello, SM4!
+
+// 带 AAD：aad 在 iv 之后、toBase64 之前，传 Uint8Array（非 Uint8Array 抛 TypeError）
+const aad = new TextEncoder().encode('orderId=20261228');
+const sealed = SM4Util.encryptGcmStringWithAad(keyHex, 'Hello, SM4!', undefined, aad);
+const opened = SM4Util.decryptGcmToStringWithAad(keyHex, sealed, aad);
 ```
 
 ---
@@ -1875,6 +2086,279 @@ console.log(decrypted);  // Hello, SM4!
 | `decodeHexOrBase64ToBytes` | `(input: string) => Bytes` |
 | `sm2PublicKeyToRawHex` | `(publicKey: KeyInput) => string` |
 | `sm2PrivateKeyToRawHex` | `(privateKey: KeyInput) => string` |
+
+---
+
+## 11. SM4-CBC / SM4-ECB 兼容模式（DEPRECATED）
+
+> **状态：DEPRECATED（自 1.6.0 起）。**
+> **所有新项目禁止使用 SM4-CBC 与 SM4-ECB；新项目只允许使用 SM4-GCM。**
+> 本组接口收录的唯一目的，是兼容十多年前就把模式固化进报文、改造成本不在本库一侧的既有老系统。
+> 规范原文：[`sm4-cbc-ecb-spec.md`](sm4-cbc-ecb-spec.md)；跨语言固定向量：`testcase/sm4-modes/vectors.json`。
+
+### 11.1 风险与使用边界
+
+| 风险 | 说明 |
+|------|------|
+| 无完整性保护 | CBC / ECB 都不产生认证标签，密文被篡改、被拼接、被截断，解密侧无法发现 |
+| ECB 泄漏明文结构 | 相同明文块 → 相同密文块；同一 key+明文永远得到同一密文（确定性加密） |
+| CBC 填充预言 | 攻击者可利用"填充错误"与"其他错误"的差异逐字节恢复明文 |
+| CBC 块重排 | 分组之间没有绑定关系，攻击者可以重排/拼接密文块，解密侧无法察觉 |
+
+- 本库对 PKCS#7 做填充校验（且按块全量比较、不提前返回），**这只是把伤害降到最低，不构成认证加密**；
+  主动攻击者依旧能区分"填充错误"和"其他错误"。新项目用 SM4-GCM。
+- 不提供 `CBC + HMAC-SM3` 之类的 Encrypt-then-MAC 助手；需要认证就上 GCM。
+- 固定 IV 只用于复现测试向量与互通测试；业务报文由对方系统约束 IV 时，IV 复用会泄漏明文异或关系。
+
+### 11.2 线格式契约
+
+| 项 | 契约 |
+|------|------|
+| 密钥 | 16 字节（128 bit）；字符串形态为 32 个十六进制字符，解析规则与 GCM 完全一致 |
+| 填充 | 固定 PKCS#7，块长 16 字节，**没有选项**（无 NoPadding / ZeroPadding） |
+| CBC 输出 | `Hex(IV[16] ‖ 密文)`，IV 前置；解密取前 32 个 hex 字符作为 IV |
+| ECB 输出 | `Hex(密文)`，无 IV，确定性 |
+| CBC 解密长度校验 | 字节串长度 ≥ 32 且 `(len - 16) % 16 == 0`，否则报错（不猜） |
+| ECB 解密长度校验 | 长度 > 0 且 `% 16 == 0`，否则报错 |
+| 密钥错误 | 非 hex / 长度不是 16 字节 → 报错，不静默截断、不补零 |
+| 编码 | 跨语言互通的**规定编码是 Hex，而且只有 Hex**：8 种语言的 CBC/ECB 入口一律只收/只发 Hex 字符串（CBC 含 IV 前缀），**不提供 Base64 开关、不做 Hex/Base64 自动识别**。Base64 只存在于 SM4-GCM（8 语言一致） |
+| 模式识别 | 不做自动模式识别：CBC/ECB 密文没有魔数，调用方必须显式选择函数 |
+
+### 11.3 填充规则（PKCS#7，块长 16）
+
+- 明文长度 `L`，`pad = 16 - (L mod 16)`，`pad ∈ [1,16]`，追加 `pad` 个值为 `pad` 的字节。
+- `L % 16 == 0` 时**追加一整块** `0x10 × 16`（否则解密侧无法区分"有填充"与"无填充"）。
+- `L == 0`（空明文）**合法**，产生恰好一个填充块，即 16 字节密文；ECB 空明文向量即 `ecb_empty`。
+- 解密必须校验填充：末字节 `p` 满足 `1 ≤ p ≤ 16`，且末尾 `p` 个字节全等于 `p`；任一不满足 → 报错，
+  **不返回部分明文、不返回未去填充的数据、不返回空串冒充成功**。
+- 本库实现统一按 16 字节全量比较（固定循环、无数据相关提前返回），与规范 §3 一致。
+
+### 11.4 错误语义
+
+| 语言 | 密钥/长度/IV 错误 | 填充错误 |
+|------|------|------|
+| C | `CROSSMOOL_ERR_ENCRYPT_DECRYPT`（-3）或 `CROSSMOOL_ERR_KEY_INVALID`（-6） | `CROSSMOOL_ERR_ENCRYPT_DECRYPT`（-3） |
+| C++ | `std::invalid_argument` | `std::runtime_error` |
+| C# | `ArgumentException` / `ArgumentNullException` | `System.Security.Cryptography.CryptographicException`（原始 BouncyCastle `InvalidCipherTextException` 放在 `InnerException`） |
+| Java | `IllegalArgumentException` | `IllegalArgumentException` |
+| Python | `ValueError` / `TypeError` | `ValueError` |
+| Go | `error`（可 `errors.Is(err, ErrSM4Padding)` 判定） | `ErrSM4Padding` |
+| Rust | `Err(String)` | `Err(String)` |
+| JavaScript | `Error` | `Error` |
+
+**第三方异常不外泄（C# 专项）**：C# 的公开面只用 .NET 与本库自有类型，BouncyCastle 的异常一律包装后放进 `InnerException`，调用方不必为了 `catch` 而去引用 BouncyCastle。已覆盖三个入口族：
+
+| 入口 | 触发条件 | 对外抛出 | `InnerException` |
+|------|----------|----------|------------------|
+| SM4-CBC / SM4-ECB 解密 | 填充非法、密文长度非法 | `System.Security.Cryptography.CryptographicException` | `Org.BouncyCastle.Crypto.InvalidCipherTextException` |
+| SM4-GCM 解密 | Tag 校验失败 | `System.Security.Cryptography.CryptographicException` | 同上（或 GmSSL/BouncyCastle 侧异常） |
+| SM2 解密 | C3 完整性校验失败、密文残缺 | `SM2AuthenticationException`（本库类型，继承 `Exception`） | 原始 `InvalidCipherTextException` / `CryptoException` |
+
+- 错误文案可以区分"长度错误"与"填充错误"，但互通测试按检查点判定，不按文案判定。
+- C 的密文/明文输出缓冲由库分配，调用方用 `crossmool_free()` 释放；失败路径不产生输出缓冲。
+
+### 11.5 各语言 API
+
+函数名、参数顺序、返回类型与源码逐字一致（源码为首要事实来源）。
+
+#### 11.5.1 C
+
+头文件 `crossmool_sm4.h`；常量 `CROSSMOOL_SM4_CBC_IV_SIZE` = 16、`CROSSMOOL_SM4_BLOCK_SIZE` = 16。
+
+| 函数 | 签名 | 返回 |
+|------|------|------|
+| `crossmool_sm4_generate_cbc_iv` | `int crossmool_sm4_generate_cbc_iv(unsigned char* iv)` | 0 / 负错误码；填入 16 字节 CSPRNG IV，**不弃用**（与 12 字节的 GCM `crossmool_sm4_generate_iv` 区分） |
+| `crossmool_sm4_encrypt_cbc_hex` | `int crossmool_sm4_encrypt_cbc_hex(const char* key_hex, const unsigned char* plaintext, size_t plaintext_len, char** ciphertext_hex)` | 0 / 负错误码；`ciphertext_hex` = Hex(IV‖密文)，随机 IV |
+| `crossmool_sm4_encrypt_cbc_hex_iv` | `int crossmool_sm4_encrypt_cbc_hex_iv(const char* key_hex, const unsigned char* plaintext, size_t plaintext_len, const char* iv_hex, char** ciphertext_hex)` | 0 / 负错误码；`ciphertext_hex` = Hex(IV‖密文) |
+| `crossmool_sm4_decrypt_cbc_hex` | `int crossmool_sm4_decrypt_cbc_hex(const char* key_hex, const char* ciphertext_hex, unsigned char** plaintext, size_t* plaintext_len)` | 0 / 负错误码；填充非法时不产生输出 |
+| `crossmool_sm4_encrypt_ecb_hex` | `int crossmool_sm4_encrypt_ecb_hex(const char* key_hex, const unsigned char* plaintext, size_t plaintext_len, char** ciphertext_hex)` | 0 / 负错误码；`ciphertext_hex` = Hex(密文) |
+| `crossmool_sm4_decrypt_ecb_hex` | `int crossmool_sm4_decrypt_ecb_hex(const char* key_hex, const char* ciphertext_hex, unsigned char** plaintext, size_t* plaintext_len)` | 0 / 负错误码；填充非法时不产生输出 |
+
+#### 11.5.2 C++
+
+类 `SM4Util`（`static` 方法）；CBC/ECB 的 9 个加解密入口带 `[[deprecated("...")]]`，
+`generateCbcIvHex()` 例外（生成随机 IV 是中性操作，不弃用）。
+
+| 方法 | 签名 | 返回 |
+|------|------|------|
+| `encryptCbcHex` | `static std::string encryptCbcHex(const std::string& keyHex, const std::string& plaintext)` | Hex(IV[16]‖密文)，随机 IV |
+| `encryptCbcHex` | `static std::string encryptCbcHex(const std::string& keyHex, const std::string& plaintext, const std::string& ivHex)` | Hex(IV[16]‖密文) |
+| `encryptCbcHex` | `static std::string encryptCbcHex(const std::string& keyHex, const std::vector<unsigned char>& plaintext, const std::string& ivHex)` | Hex(IV[16]‖密文) |
+| `decryptCbcHex` | `static std::string decryptCbcHex(const std::string& keyHex, const std::string& cipherHex)` | UTF-8 明文 |
+| `decryptCbcBytes` | `static std::vector<unsigned char> decryptCbcBytes(const std::string& keyHex, const std::string& cipherHex)` | 明文原始字节 |
+| `generateCbcIvHex` | `static std::string generateCbcIvHex()` | 32 个 hex 字符的随机 IV |
+| `encryptEcbHex` | `static std::string encryptEcbHex(const std::string& keyHex, const std::string& plaintext)` | Hex(密文) |
+| `encryptEcbHex` | `static std::string encryptEcbHex(const std::string& keyHex, const std::vector<unsigned char>& plaintext)` | Hex(密文) |
+| `decryptEcbHex` | `static std::string decryptEcbHex(const std::string& keyHex, const std::string& cipherHex)` | UTF-8 明文 |
+| `decryptEcbBytes` | `static std::vector<unsigned char> decryptEcbBytes(const std::string& keyHex, const std::string& cipherHex)` | 明文原始字节 |
+
+#### 11.5.3 C#
+
+类 `SM4Util`，加解密入口全部带 `[Obsolete(CbcEcbObsoleteMessage)]`；`GenerateCbcIv()` **不弃用**（生成随机 IV 是中性操作）。
+
+| 方法 | 签名 | 返回 |
+|------|------|------|
+| `GenerateCbcIv` | `public static byte[] GenerateCbcIv()` | 16 字节随机 CBC IV（**不带 `[Obsolete]`**；勿与 12 字节 GCM IV 混用） |
+| `EncryptCbc` | `public static string EncryptCbc(byte[] key, byte[] plaintext)` | Hex(IV[16]‖密文)，随机 IV |
+| `EncryptCbc` | `public static string EncryptCbc(byte[] key, byte[] plaintext, byte[] iv)` | 同上；`iv` 为 null 或长度非 16 抛 `ArgumentException` |
+| `EncryptCbcHex` | `public static string EncryptCbcHex(byte[] key, byte[] plaintext, byte[] iv)` | Hex(IV[16]‖密文) |
+| `EncryptCbcString` | `public static string EncryptCbcString(byte[] key, string plainText)` | Hex(IV[16]‖密文)，明文按 UTF-8，随机 IV |
+| `DecryptCbc` | `public static byte[] DecryptCbc(byte[] key, string ciphertextHex)` | 明文字节 |
+| `DecryptCbcToString` | `public static string DecryptCbcToString(byte[] key, string ciphertextHex)` | UTF-8 明文 |
+| `EncryptEcb` | `public static string EncryptEcb(byte[] key, byte[] plaintext)` | Hex(密文) |
+| `EncryptEcbHex` | `public static string EncryptEcbHex(byte[] key, byte[] plaintext)` | Hex(密文) |
+| `EncryptEcbString` | `public static string EncryptEcbString(byte[] key, string plainText)` | Hex(密文)，明文按 UTF-8 |
+| `DecryptEcb` | `public static byte[] DecryptEcb(byte[] key, string ciphertextHex)` | 明文字节 |
+| `DecryptEcbToString` | `public static string DecryptEcbToString(byte[] key, string ciphertextHex)` | UTF-8 明文 |
+
+#### 11.5.4 Java
+
+类 `SM4Util`，加解密入口全部带 `@Deprecated`；`generateCbcIv()` 不弃用。
+加密与解密两侧都提供 hex 字符串最短路：1.6.0 补齐了原先解密侧缺 hex-key 重载的缺口，两侧现在对称。
+
+| 方法 | 签名 | 返回 |
+|------|------|------|
+| `generateCbcIv` | `public static byte[] generateCbcIv()` | 16 字节随机 IV |
+| `encryptCbc` | `public static String encryptCbc(byte[] key, byte[] plaintext)` | Hex(IV‖密文)，随机 IV |
+| `encryptCbc` | `public static String encryptCbc(byte[] key, byte[] plaintext, byte[] iv)` | Hex(IV‖密文)；`iv` 为 null 时随机 |
+| `encryptCbcHex` | `public static String encryptCbcHex(byte[] key, byte[] plaintext, byte[] iv)` | Hex(IV‖密文) |
+| `encryptCbcHex` | `public static String encryptCbcHex(String keyHex, String plaintext)` | Hex(IV‖密文)；明文按 UTF-8 |
+| `decryptCbcToBytes` | `public static byte[] decryptCbcToBytes(byte[] key, String ciphertextHex)` | 明文字节 |
+| `decryptCbc` | `public static String decryptCbc(byte[] key, String ciphertextHex)` | UTF-8 明文 |
+| `decryptCbcHex` | `public static String decryptCbcHex(String keyHex, String ciphertextHex)` | UTF-8 明文（hex 字符串最短路） |
+| `encryptEcb` | `public static String encryptEcb(byte[] key, byte[] plaintext)` | Hex(密文) |
+| `encryptEcbHex` | `public static String encryptEcbHex(byte[] key, byte[] plaintext)` | Hex(密文) |
+| `encryptEcbHex` | `public static String encryptEcbHex(String keyHex, String plaintext)` | Hex(密文)；明文按 UTF-8 |
+| `decryptEcbToBytes` | `public static byte[] decryptEcbToBytes(byte[] key, String ciphertextHex)` | 明文字节 |
+| `decryptEcb` | `public static String decryptEcb(byte[] key, String ciphertextHex)` | UTF-8 明文 |
+| `decryptEcbHex` | `public static String decryptEcbHex(String keyHex, String ciphertextHex)` | UTF-8 明文（hex 字符串最短路） |
+
+#### 11.5.5 Python
+
+模块级函数（`crossmool.sm4_util`）与 `SM4Util` 的同名 `@staticmethod` 转发入口；均只在 docstring 首行标注
+`Deprecated since 1.6.0`，**刻意不触发 `DeprecationWarning`**。
+
+| 函数 | 签名 | 返回 |
+|------|------|------|
+| `generate_cbc_iv` | `generate_cbc_iv() -> bytes` | 16 字节随机 IV |
+| `encrypt_cbc_hex` | `encrypt_cbc_hex(key_hex: str, plaintext: Union[str, bytes]) -> str` | Hex(IV‖密文)，随机 IV |
+| `encrypt_cbc_hex_iv` | `encrypt_cbc_hex_iv(key_hex: str, plaintext: Union[str, bytes], iv_hex: str) -> str` | Hex(IV‖密文) |
+| `decrypt_cbc_hex` | `decrypt_cbc_hex(key_hex: str, ciphertext_hex: str) -> bytes` | 明文字节 |
+| `decrypt_cbc_to_str` | `decrypt_cbc_to_str(key_hex: str, ciphertext_hex: str) -> str` | UTF-8 明文 |
+| `encrypt_ecb_hex` | `encrypt_ecb_hex(key_hex: str, plaintext: Union[str, bytes]) -> str` | Hex(密文) |
+| `decrypt_ecb_hex` | `decrypt_ecb_hex(key_hex: str, ciphertext_hex: str) -> bytes` | 明文字节 |
+| `decrypt_ecb_to_str` | `decrypt_ecb_to_str(key_hex: str, ciphertext_hex: str) -> str` | UTF-8 明文 |
+
+#### 11.5.6 Go
+
+包 `crossmool`；每个函数文档注释的**首行**为 `// Deprecated: ...`；哨兵 `ErrSM4Padding`。
+
+| 函数 | 签名 | 返回 |
+|------|------|------|
+| `GenerateCbcIv` | `func GenerateCbcIv() ([]byte, error)` | 16 字节随机 IV |
+| `EncryptCbcString` | `func EncryptCbcString(keyHex, plain string) (string, error)` | Hex(IV‖C)，随机 IV |
+| `EncryptCbcStringWithIV` | `func EncryptCbcStringWithIV(keyHex, plain, ivHex string) (string, error)` | Hex(IV‖C) |
+| `EncryptCbc` | `func EncryptCbc(key []byte, plain []byte, iv []byte) (string, error)` | Hex(IV‖C) |
+| `DecryptCbcString` | `func DecryptCbcString(keyHex, cipherHex string) (string, error)` | UTF-8 明文 |
+| `DecryptCbc` | `func DecryptCbc(key []byte, cipherHex string) ([]byte, error)` | 明文字节 |
+| `EncryptEcbString` | `func EncryptEcbString(keyHex, plain string) (string, error)` | Hex(C) |
+| `EncryptEcb` | `func EncryptEcb(key []byte, plain []byte) (string, error)` | Hex(C) |
+| `DecryptEcbString` | `func DecryptEcbString(keyHex, cipherHex string) (string, error)` | UTF-8 明文 |
+| `DecryptEcb` | `func DecryptEcb(key []byte, cipherHex string) ([]byte, error)` | 明文字节 |
+
+#### 11.5.7 Rust
+
+模块 `crossmool::sm4`；CBC/ECB 的 11 个加解密入口带 `#[deprecated(note = "...")]`，库内部转发处用
+`#[allow(deprecated)]`；`generate_cbc_iv` **不弃用**。
+
+| 函数 | 签名 | 返回 |
+|------|------|------|
+| `generate_cbc_iv` | `pub fn generate_cbc_iv() -> [u8; SM4_BLOCK_LEN]` | 16 字节随机 IV |
+| `encrypt_cbc` | `pub fn encrypt_cbc(key: &[u8], plain: &[u8]) -> Result<String, String>` | Hex(IV‖C)，随机 IV |
+| `encrypt_cbc_with_iv` | `pub fn encrypt_cbc_with_iv(key: &[u8], plain: &[u8], iv: &[u8]) -> Result<String, String>` | Hex(IV‖C)；`iv` 长度非 16 → `Err` |
+| `encrypt_cbc_hex` | `pub fn encrypt_cbc_hex(key: &[u8], plain: &[u8], iv: &[u8]) -> Result<String, String>` | Hex(IV‖C)（等价别名） |
+| `encrypt_cbc_string` | `pub fn encrypt_cbc_string(key: &[u8], plain: &str) -> Result<String, String>` | Hex(IV‖C)，随机 IV |
+| `decrypt_cbc` | `pub fn decrypt_cbc(key: &[u8], cipher_hex: &str) -> Result<Vec<u8>, String>` | 明文字节（严格 Hex，非法/Base64 → `Err`） |
+| `decrypt_cbc_to_string` | `pub fn decrypt_cbc_to_string(key: &[u8], cipher_hex: &str) -> Result<String, String>` | UTF-8 明文 |
+| `encrypt_ecb` | `pub fn encrypt_ecb(key: &[u8], plain: &[u8]) -> Result<String, String>` | Hex(C) |
+| `encrypt_ecb_hex` | `pub fn encrypt_ecb_hex(key: &[u8], plain: &[u8]) -> Result<String, String>` | Hex(C)（等价别名） |
+| `encrypt_ecb_string` | `pub fn encrypt_ecb_string(key: &[u8], plain: &str) -> Result<String, String>` | Hex(C) |
+| `decrypt_ecb` | `pub fn decrypt_ecb(key: &[u8], cipher_hex: &str) -> Result<Vec<u8>, String>` | 明文字节（严格 Hex） |
+| `decrypt_ecb_to_string` | `pub fn decrypt_ecb_to_string(key: &[u8], cipher_hex: &str) -> Result<String, String>` | UTF-8 明文 |
+
+#### 11.5.8 JavaScript / TypeScript
+
+`SM4Util` 的 `static` 方法与包顶层导出的同名函数签名一致；均带 JSDoc `@deprecated`。
+
+| 方法 | 签名 | 返回 |
+|------|------|------|
+| `generateCbcIv` | `static generateCbcIv(): Uint8Array` | 16 字节随机 IV |
+| `encryptCbc` | `static encryptCbc(key: Uint8Array \| string, plain: string \| Uint8Array, iv?: Uint8Array \| string): string` | Hex(IV[16]‖密文)，省略 iv 时随机 |
+| `encryptCbcHex` | `static encryptCbcHex(key: Uint8Array \| string, plain: string \| Uint8Array, iv: Uint8Array \| string): string` | Hex(IV[16]‖密文) |
+| `decryptCbc` | `static decryptCbc(key: Uint8Array \| string, cipherHex: string): string` | UTF-8 明文 |
+| `decryptCbcToBytes` | `static decryptCbcToBytes(key: Uint8Array \| string, cipherHex: string): Uint8Array` | 明文字节 |
+| `encryptEcb` | `static encryptEcb(key: Uint8Array \| string, plain: string \| Uint8Array): string` | Hex(密文) |
+| `encryptEcbHex` | `static encryptEcbHex(key: Uint8Array \| string, plain: string \| Uint8Array): string` | Hex(密文) |
+| `decryptEcb` | `static decryptEcb(key: Uint8Array \| string, cipherHex: string): string` | UTF-8 明文 |
+| `decryptEcbToBytes` | `static decryptEcbToBytes(key: Uint8Array \| string, cipherHex: string): Uint8Array` | 明文字节 |
+
+### 11.6 弃用机制（逐语言，可机器检查）
+
+| 语言 | 标注方式 | 关闭方式 |
+|------|----------|----------|
+| C | `CROSSMOOL_DEPRECATED(msg)`：MSVC → `__declspec(deprecated(msg))`，GCC/Clang → `__attribute__((deprecated(msg)))`，其他编译器展开为空；声明形如 `CROSSMOOL_API CROSSMOOL_DEPRECATED("...") int f(...)` | 定义 `CROSSMOOL_ALLOW_DEPRECATED` 后宏展开为空（库内 `sm4.c` 与测试即用此方式） |
+| C++ | `[[deprecated("...")]]` | 无宏开关 |
+| C# | `[Obsolete(CbcEcbObsoleteMessage)]`（默认 CS0618 警告） | `#pragma warning disable CS0618` |
+| Java | `@Deprecated` | `@SuppressWarnings("deprecation")` |
+| Go | 文档注释首行 `// Deprecated: ...` | 无（godoc / linter 提示） |
+| JavaScript/TypeScript | JSDoc `@deprecated` | 无（IDE 删除线提示） |
+| Python | 仅 docstring 标注 `Deprecated since 1.6.0`，**刻意不发 `DeprecationWarning`**（8 语言手段保持一致，避免运行时行为差异） | 无需关闭 |
+| Rust | `#[deprecated(note = "...")]` | `#[allow(deprecated)]` |
+
+### 11.7 固定向量（照抄 `testcase/sm4-modes/vectors.json`）
+
+标准向量（GB/T 32907-2016 附录 A，8 语言都必须优先断言，不依赖任何实现产物）：
+
+```
+key         = 0123456789abcdeffedcba9876543210
+plainBlock  = 0123456789abcdeffedcba9876543210
+cipherBlock = 681edf34d206965e86b3e94f536e4246
+```
+
+正向向量：
+
+| id | 模式 | key | iv | 明文 | 输出 |
+|----|------|-----|----|------|------|
+| `ecb_16b` | ECB | `0123456789abcdeffedcba9876543210` | — | `0123456789abcdeffedcba9876543210` | `681edf34d206965e86b3e94f536e4246002a8a4efa863ccad024ac0300bb40d2` |
+| `cbc_16b` | CBC | `0123456789abcdeffedcba9876543210` | `000102030405060708090a0b0c0d0e0f` | `0123456789abcdeffedcba9876543210` | `000102030405060708090a0b0c0d0e0fa9a268883a336315bac0c9c9ff350ab1e004a8baddb756f693cbc3f96c4baeae` |
+| `cbc_utf8` | CBC | `0123456789abcdeffedcba9876543210` | `000102030405060708090a0b0c0d0e0f` | `hello 国密 CBC`（`68656c6c6f20e59bbde5af8620434243`，16 字节对齐） | `000102030405060708090a0b0c0d0e0f76ecdde6f43afff08cc19ea34c72aa1d97af151bba0fbf619d2b7f09a20b6299` |
+| `ecb_empty` | ECB | `0123456789abcdeffedcba9876543210` | — | 空（`""`） | `002a8a4efa863ccad024ac0300bb40d2` |
+
+- `ecb_16b` 的首块等于 GB/T 标准向量；16 字节对齐明文会再追加一整块 `0x10×16`，故密文为 2 块。
+- `cbc_utf8` 的明文恰好 16 字节，同样追加整块，记录为 IV + 2 块；非对齐明文的逐字节一致性由互通矩阵覆盖
+  （矩阵共享报文不是块对齐的）。
+- `ecb_empty` 证明空明文合法，且产生恰好一个填充块。
+
+否定用例（必须报错、不得返回明文）：
+
+| id | 模式 | key | 输入 | 期望 |
+|----|------|-----|------|------|
+| `ecb_bad_padding` | ECB | `0123456789abcdeffedcba9876543210` | 密文 `681edf34d206965e86b3e94f536e4246002a8a4efa863ccad024ac0300bb40d3` | 解密报错，不返回明文 |
+| `cbc_short` | CBC | `0123456789abcdeffedcba9876543210` | 密文 `00112233`（短于 IV + 一个块） | 解密报错 |
+| `key_bad_hex` | ECB | `zz` | 明文 `0123456789abcdeffedcba9876543210` | 密钥错误 |
+| `key_short` | ECB | `00112233` | 明文 `0123456789abcdeffedcba9876543210` | 密钥错误（不得静默补齐或截断） |
+
+### 11.8 验收条件
+
+1. 8 个语言的单元测试都必须内嵌并断言 §11.7 的 4 条正向向量与 4 条否定用例，输出逐字节相等（含 IV 前缀）。
+2. 8 个语言都必须优先断言 GB/T 32907 附录 A 单块向量 `681edf34d206965e86b3e94f536e4246`。
+3. 填充相关断言必须覆盖：16 字节对齐明文补整块、空明文产生一个填充块、非法填充报错且无输出。
+4. 互通矩阵 `testcase/interop-150` 的检查点从 7 个扩展到 9 个，新增 `sm4_cbc_dec_ok` 与 `sm4_ecb_dec_ok`
+   （生产者用固定 key + 固定 IV 加密，消费者解密后逐字节比对），矩阵共 8 生产者 × 8 消费者 = 64 格必须全过；
+   任一语言的线格式或填充与规范不符，对应行立即失败。
+5. 弃用标注可机器检查：C 编译需能在调用点产生 deprecated 告警（可用 `CROSSMOOL_ALLOW_DEPRECATED` 关闭），
+   C++/C#/Java/Rust 分别出现 `[[deprecated]]`/`[Obsolete]`/`@Deprecated`/`#[deprecated]` 诊断，
+   Go 的 `// Deprecated:` 首行注释、JS 的 `@deprecated`、Python docstring 标注需能被 grep 命中。
 
 ---
 

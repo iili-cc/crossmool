@@ -41,7 +41,17 @@ function hasBuffer(): boolean {
 }
 
 export function base64ToBytes(base64: string): Bytes {
-  const s = base64.trim();
+  const raw = base64.trim();
+  if (raw.length === 0) throw new Error('Invalid base64 string: empty input');
+  // 1.7.0: validate before delegating. `Buffer.from(s, 'base64')` silently skips
+  // illegal characters, so garbage decoded to a short buffer instead of an error —
+  // the other seven languages reject it. Padding stays optional (RFC 4648 §3.2).
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) {
+    throw new Error('Invalid base64 string: illegal character or misplaced padding');
+  }
+  const body = raw.replace(/=+$/, '');
+  if (body.length % 4 === 1) throw new Error('Invalid base64 string: impossible length');
+  const s = body + '='.repeat((4 - (body.length % 4)) % 4);
   if (hasBuffer()) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const B = (globalThis as any).Buffer as typeof Buffer;

@@ -40,8 +40,8 @@ def test_key_generation_uses_csprng():
     assert first['publicKey'].startswith('04') and len(first['publicKey']) == 130
 
     # A distinct nonce per signature is the observable part of the same fix.
-    signature1 = SM2Util.sign_to_hex(MESSAGE, first['privateKey'])
-    signature2 = SM2Util.sign_to_hex(MESSAGE, first['privateKey'])
+    signature1 = SM2Util.sign_to_hex(first['privateKey'], MESSAGE)
+    signature2 = SM2Util.sign_to_hex(first['privateKey'], MESSAGE)
     assert signature1 != signature2
 
 
@@ -51,37 +51,37 @@ def test_generated_private_scalar_in_range():
         priv_hex, pub_hex = SM2Util.generate_keypair_raw()
         d = int(priv_hex, 16)
         assert 1 <= d <= n - 2
-        assert SM2Util.verify(MESSAGE, pub_hex, SM2Util.sign_to_hex(MESSAGE, priv_hex))
+        assert SM2Util.verify(pub_hex, MESSAGE, SM2Util.sign_to_hex(priv_hex, MESSAGE))
 
 
 # ────────────────── C3 / wrong key / off-curve ──────────────────
 
 def test_decrypt_rejects_tampered_c3():
     priv_hex, pub_hex = SM2Util.generate_keypair_raw()
-    cipher_hex = SM2Util.encrypt_to_hex(MESSAGE, pub_hex)
+    cipher_hex = SM2Util.encrypt_to_hex(pub_hex, MESSAGE)
     cipher = bytearray.fromhex(cipher_hex)
     # 04(1) || X(32) || Y(32) || C3(32) || C2(...): C3 occupies bytes 65..97.
     for offset in (65, 80, 96):
         tampered = bytearray(cipher)
         tampered[offset] ^= 0xFF
         with pytest.raises(ValueError):
-            SM2Util.decrypt_from_hex(tampered.hex(), priv_hex)
+            SM2Util.decrypt_from_hex(priv_hex, tampered.hex())
 
 
 def test_decrypt_rejects_wrong_private_key():
     priv_hex, pub_hex = SM2Util.generate_keypair_raw()
     other_priv_hex, _ = SM2Util.generate_keypair_raw()
-    cipher_hex = SM2Util.encrypt_to_hex(MESSAGE, pub_hex)
+    cipher_hex = SM2Util.encrypt_to_hex(pub_hex, MESSAGE)
     with pytest.raises(ValueError):
-        SM2Util.decrypt_from_hex(cipher_hex, other_priv_hex)
+        SM2Util.decrypt_from_hex(other_priv_hex, cipher_hex)
 
 
 def test_decrypt_rejects_tampered_c2():
     priv_hex, pub_hex = SM2Util.generate_keypair_raw()
-    cipher = bytearray.fromhex(SM2Util.encrypt_to_hex(MESSAGE, pub_hex))
+    cipher = bytearray.fromhex(SM2Util.encrypt_to_hex(pub_hex, MESSAGE))
     cipher[-1] ^= 0xFF
     with pytest.raises(ValueError):
-        SM2Util.decrypt_from_hex(cipher.hex(), priv_hex)
+        SM2Util.decrypt_from_hex(priv_hex, cipher.hex())
 
 
 def test_off_curve_public_key_rejected():
@@ -90,11 +90,11 @@ def test_off_curve_public_key_rejected():
     with pytest.raises(ValueError):
         sm2_public_key_to_raw_hex(off_curve)
     with pytest.raises(ValueError):
-        SM2Util.encrypt_to_hex(MESSAGE, off_curve)
+        SM2Util.encrypt_to_hex(off_curve, MESSAGE)
     with pytest.raises(ValueError):
-        SM2Util.verify(MESSAGE, off_curve, '00' * 64)
+        SM2Util.verify(off_curve, MESSAGE, '00' * 64)
     with pytest.raises(ValueError):
-        SM2Util.encrypt_to_hex(MESSAGE, off_curve[2:])  # 64-byte X||Y form
+        SM2Util.encrypt_to_hex(off_curve[2:], MESSAGE)  # 64-byte X||Y form
     assert priv_hex
 
 
@@ -103,24 +103,24 @@ def test_off_curve_c1_rejected():
     # Structurally valid raw C1C3C2 whose C1 is not a curve point.
     bad = '04' + '11' * 32 + '22' * 32 + '00' * 32 + '41' * 16
     with pytest.raises(ValueError):
-        SM2Util.decrypt_from_hex(bad, priv_hex)
+        SM2Util.decrypt_from_hex(priv_hex, bad)
 
 
 # ────────────────── ciphertext layout dispatch ──────────────────
 
 def test_both_raw_layouts_decrypt():
     priv_hex, pub_hex = SM2Util.generate_keypair_raw()
-    cipher_hex = SM2Util.encrypt_to_hex(MESSAGE, pub_hex)
-    assert SM2Util.decrypt_from_hex(cipher_hex, priv_hex) == MESSAGE
+    cipher_hex = SM2Util.encrypt_to_hex(pub_hex, MESSAGE)
+    assert SM2Util.decrypt_from_hex(priv_hex, cipher_hex) == MESSAGE
     # gmssl 64-byte-header form: same ciphertext without the 0x04 marker.
-    assert SM2Util.decrypt_from_hex(cipher_hex[2:], priv_hex) == MESSAGE
+    assert SM2Util.decrypt_from_hex(priv_hex, cipher_hex[2:]) == MESSAGE
 
 
 def test_invalid_ciphertext_layouts_rejected():
     priv_hex, _ = SM2Util.generate_keypair_raw()
     for bad in ('', '04', '04' + '00' * 96, 'ff' * 200, '04' + '11' * 64):
         with pytest.raises(ValueError):
-            SM2Util.decrypt_from_hex(bad, priv_hex)
+            SM2Util.decrypt_from_hex(priv_hex, bad)
 
 
 # ────────────────── SM3 ──────────────────
@@ -140,17 +140,17 @@ def test_sm3_abc_string_kat():
 
 def test_hmac_verify_mismatch_uses_constant_time_compare():
     key_hex = SM3Util.generate_hmac_key_to_str()
-    expected = SM3Util.hmac_str("hello", key_hex)
-    assert SM3Util.hmac_verify("hello", key_hex, expected)
+    expected = SM3Util.hmac_str(key_hex, "hello")
+    assert SM3Util.hmac_verify(key_hex, "hello", expected)
     # Same length, first character differs: a naive == short-circuit would
     # still be wrong, but the point is that it must return False.
-    assert not SM3Util.hmac_verify("hello", key_hex, ('0' if expected[0] != '0' else '1') + expected[1:])
+    assert not SM3Util.hmac_verify(key_hex, "hello", ('0' if expected[0] != '0' else '1') + expected[1:])
     # Same length, last character differs.
-    assert not SM3Util.hmac_verify("hello", key_hex, expected[:-1] + ('0' if expected[-1] != '0' else '1'))
+    assert not SM3Util.hmac_verify(key_hex, "hello", expected[:-1] + ('0' if expected[-1] != '0' else '1'))
     # Truncated and garbage inputs must be rejected, not raise.
-    assert not SM3Util.hmac_verify("hello", key_hex, expected[:32])
-    assert not SM3Util.hmac_verify("hello", key_hex, '')
-    assert not SM3Util.hmac_verify("hello", key_hex, 'zzzz')
+    assert not SM3Util.hmac_verify(key_hex, "hello", expected[:32])
+    assert not SM3Util.hmac_verify(key_hex, "hello", '')
+    assert not SM3Util.hmac_verify(key_hex, "hello", 'zzzz')
 
 
 # ────────────────── encoding helpers ──────────────────

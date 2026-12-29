@@ -19,6 +19,15 @@ import cc.iili.tools.crossmool.util.HexUtil;
 
 public class SM3Util {
 
+	/**
+	 * Process-wide CSPRNG shared by every random value this class produces (currently the
+	 * HMAC key generator). {@link SecureRandom} is thread-safe, so one instance serves all
+	 * callers; a fresh {@code new SecureRandom()} per call only adds seeding overhead and
+	 * mixes several independent randomness sources into one process. No caller-supplied or
+	 * time-based seed is ever used.
+	 */
+	private static final SecureRandom RNG = new SecureRandom();
+
 	static {
 		// register Bouncy Castle Provider（avoid duplicate）
         if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
@@ -167,9 +176,8 @@ public class SM3Util {
 		if(keyLengthInBytes < 32) {
 			throw new IllegalArgumentException("keyLengthInBytes must be bigger than or equal to 32.");
 		}
-        SecureRandom secureRandom = new SecureRandom();
         byte[] key = new byte[keyLengthInBytes];
-        secureRandom.nextBytes(key);
+        RNG.nextBytes(key);
         return key;
     }
 	
@@ -211,10 +219,10 @@ public class SM3Util {
 	/**
 	 * HMAC-SM3 implementation.
 	 * 
-	 * Parameter order convention: the 1st parameter is the data (plaintext),
-	 * the 2nd parameter is the key (password), remaining parameters follow at 3, 4, 5...
+	 * Parameter order convention: the 1st parameter is the key, the 2nd parameter is the
+	 * data (plaintext), remaining parameters follow at 3, 4, 5...
 	 */
-	public static byte[] hmac(byte[] data, byte[] key) {
+	public static byte[] hmac(byte[] key, byte[] data) {
 		if(data == null) {
 			throw new IllegalArgumentException("data for HMAC-SM3 cannot be null");
 		}
@@ -236,11 +244,15 @@ public class SM3Util {
 	}
 	/**
 	 * 
-	 * @param data, could be Hex string, Base64 string or utf-8 string
+	 * <p>跨语言契约（1.7.0 起，8 种语言一致）：data 一律按 UTF-8 原样取字节，
+	 * 不做 Hex/Base64 探测，空字符串合法；key 必须是 Hex 或标准 Base64，
+	 * 绝不会退化为 UTF-8。</p>
+	 *
 	 * @param key, must be Hex string or Base64 string
+	 * @param data, taken as UTF-8 bytes verbatim (empty allowed)
 	 * @return
 	 */
-	public static byte[] hmac(String data, String key) {
+	public static byte[] hmac(String key, String data) {
 		// An empty message is a legitimate HMAC input; only null / blank key and null data are rejected.
 		if(key == null || key.isBlank() || data == null) {
 			throw new IllegalArgumentException("Key or data for HMAC-SM3 cannot be null");
@@ -254,23 +266,18 @@ public class SM3Util {
 		}else {
 			throw new IllegalArgumentException("Key for HMAC-SM3 must be Hex string or Base64 string");
 		}
-		if (HexUtil.isHexString(data)) {// both key and data are base64 string
-			dataBytes = HexUtil.decodeHexStr(data);
-		}else if(Base64Util.isBase64String(data)) {
-			dataBytes = Base64Util.decodeBase64Str(data);
-		}else {
-			dataBytes = data.getBytes(StandardCharsets.UTF_8);
-		}
+		// data 一律按 UTF-8 原样取字节（不做编码探测）
+		dataBytes = data.getBytes(StandardCharsets.UTF_8);
 		// generate HMAC-SM3
-		byte[] hmac = hmac(dataBytes, keyBytes);
+		byte[] hmac = hmac(keyBytes, dataBytes);
 		return hmac;
 	}
 	
 	/**
 	 * HMAC-SM3, output as Hex string(default) or Base64 string
 	 */
-	public static String hmacToStr(byte[] data, byte[] key, boolean toBase64) {
-		byte[] hmac = hmac(data, key);
+	public static String hmacToStr(byte[] key, byte[] data, boolean toBase64) {
+		byte[] hmac = hmac(key, data);
 		if (toBase64) {
 			return Base64.getEncoder().encodeToString(hmac);
 		}
@@ -279,19 +286,19 @@ public class SM3Util {
 	/**
 	 * HMAC-SM3, output as Hex string
 	 */
-	public static String hmacToStr(byte[] data, byte[] key) {
-		byte[] hmac = hmac(data, key);
+	public static String hmacToStr(byte[] key, byte[] data) {
+		byte[] hmac = hmac(key, data);
 		return HexUtil.encodeHexStr(hmac);
 	}
 	/**
 	 * 
-	 * @param data, should be Hex string or Base64 string
 	 * @param key, should be Hex string or Base64 string
+	 * @param data, should be Hex string or Base64 string
 	 * @param toBase64, output as Base64 string if true, otherwise as Hex string
 	 * @return, HMAC-SM3 as Hex string or Base64 string
 	 */
-	public static String hmacToStr(String data, String key, boolean toBase64) {
-		byte[] hmac = hmac(data, key);
+	public static String hmacToStr(String key, String data, boolean toBase64) {
+		byte[] hmac = hmac(key, data);
 		if (toBase64) {
 			return Base64.getEncoder().encodeToString(hmac);
 		}
@@ -299,21 +306,21 @@ public class SM3Util {
 	}
 	/**
 	 * 
-	 * @param data, should be Hex string or Base64 string
 	 * @param key, should be Hex string or Base64 string
+	 * @param data, should be Hex string or Base64 string
 	 * @return, HMAC-SM3 as Hex string
 	 */
-	public static String hmacToStr(String data, String key) {
-		return hmacToStr(data, key, false);
+	public static String hmacToStr(String key, String data) {
+		return hmacToStr(key, data, false);
 	}
 	/**
 	 * key and data must be both Hex string or both Base64 string
-	 * @param data
-	 * @param key 
+	 * @param key
+	 * @param data 
 	 * @param toBase64, output as Base64 string if true, otherwise as Hex string
 	 * @return
 	 */
-	public static String hmacToStrWithSameFormatParams(String data, String key, boolean toBase64) {
+	public static String hmacToStrWithSameFormatParams(String key, String data, boolean toBase64) {
 		if(key == null || key.isBlank() || data == null || data.isBlank()) {
 			throw new IllegalArgumentException("Key or data for HMAC-SM3 cannot be null");
 		}
@@ -328,7 +335,7 @@ public class SM3Util {
 		}else {
 			throw new IllegalArgumentException("Key and data for HMAC-SM3 must be both Hex string or both Base64 string");
 		}
-		byte[] hmac = hmac(dataBytes, keyBytes);
+		byte[] hmac = hmac(keyBytes, dataBytes);
 		if (toBase64) {
 			return Base64.getEncoder().encodeToString(hmac);
 		}
@@ -336,19 +343,19 @@ public class SM3Util {
 	}
 	/**
 	 * 
-	 * @param data, key and data must be both Hex string or both Base64 string
 	 * @param key, key and data must be both Hex string or both Base64 string
+	 * @param data, key and data must be both Hex string or both Base64 string
 	 * @return, HMAC-SM3 as Hex string
 	 */
-	public static String hmacToStrWithSameFormatParams(String data, String key) {
-		return hmacToStrWithSameFormatParams(data, key, false);
+	public static String hmacToStrWithSameFormatParams(String key, String data) {
+		return hmacToStrWithSameFormatParams(key, data, false);
 	}
 	
-	public static boolean hmacVerify(String data, String key, String receivedHmac) {
+	public static boolean hmacVerify(String key, String data, String receivedHmac) {
 		if(receivedHmac == null) {
 			throw new IllegalArgumentException("receivedHmac must not be null");
 		}
-		byte[] hmacBytes = hmac(data, key);
+		byte[] hmacBytes = hmac(key, data);
 		byte[] receivedHmacBytes = null;
 		if(HexUtil.isHexString(receivedHmac)) {
 			receivedHmacBytes = HexUtil.decodeHexStr(receivedHmac);

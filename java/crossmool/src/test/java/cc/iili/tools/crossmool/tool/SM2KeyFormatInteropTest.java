@@ -36,10 +36,10 @@ class SM2KeyFormatInteropTest {
         assertTrue(kp.getPublicKey().startsWith("04"), "raw public key must be uncompressed SEC1");
         assertEquals(64, kp.getPrivateKey().length(), "raw private key must be 64 hex chars (32-byte scalar)");
 
-        String sig = SM2Util.signToHex(MSG, kp.getPrivateKey());
-        assertTrue(SM2Util.verify(MSG, kp.getPublicKey(), sig), "raw keygen -> signToHex -> verify closed loop");
-        String ct = SM2Util.encrypt(MSG, kp.getPublicKey());
-        assertEquals(MSG, SM2Util.decrypt(ct, kp.getPrivateKey()), "raw keygen -> encrypt -> decrypt closed loop");
+        String sig = SM2Util.signToHex(kp.getPrivateKey(), MSG);
+        assertTrue(SM2Util.verify(kp.getPublicKey(), MSG, sig), "raw keygen -> signToHex -> verify closed loop");
+        String ct = SM2Util.encrypt(kp.getPublicKey(), MSG);
+        assertEquals(MSG, SM2Util.decrypt(kp.getPrivateKey(), ct), "raw keygen -> encrypt -> decrypt closed loop");
     }
 
     @Test
@@ -48,10 +48,10 @@ class SM2KeyFormatInteropTest {
         assertEquals(65, Base64.getDecoder().decode(kp.getPublicKey()).length);
         assertEquals(32, Base64.getDecoder().decode(kp.getPrivateKey()).length);
 
-        String sig = SM2Util.signToBase64(MSG, kp.getPrivateKey());
-        assertTrue(SM2Util.verify(MSG, kp.getPublicKey(), sig));
-        String ct = SM2Util.encryptToBase64(MSG, kp.getPublicKey());
-        assertEquals(MSG, SM2Util.decrypt(ct, kp.getPrivateKey()));
+        String sig = SM2Util.signToBase64(kp.getPrivateKey(), MSG);
+        assertTrue(SM2Util.verify(kp.getPublicKey(), MSG, sig));
+        String ct = SM2Util.encryptToBase64(kp.getPublicKey(), MSG);
+        assertEquals(MSG, SM2Util.decrypt(kp.getPrivateKey(), ct));
     }
 
     @Test
@@ -60,13 +60,13 @@ class SM2KeyFormatInteropTest {
         assertTrue(der.getPublicKey().startsWith("3059"), "DER X.509 public key prefix");
         assertTrue(der.getPrivateKey().startsWith("30"), "DER PKCS#8 private key prefix");
 
-        String sig = SM2Util.signToHex(MSG, der.getPrivateKey());
-        assertTrue(SM2Util.verify(MSG, der.getPublicKey(), sig), "DER keygen -> signToHex -> verify closed loop");
-        String ct = SM2Util.encrypt(MSG, der.getPublicKey());
-        assertEquals(MSG, SM2Util.decrypt(ct, der.getPrivateKey()), "DER keygen -> encrypt -> decrypt closed loop");
+        String sig = SM2Util.signToHex(der.getPrivateKey(), MSG);
+        assertTrue(SM2Util.verify(der.getPublicKey(), MSG, sig), "DER keygen -> signToHex -> verify closed loop");
+        String ct = SM2Util.encrypt(der.getPublicKey(), MSG);
+        assertEquals(MSG, SM2Util.decrypt(der.getPrivateKey(), ct), "DER keygen -> encrypt -> decrypt closed loop");
 
         SerialKeyPair derB64 = SM2Util.generateKeyPairDerBase64();
-        assertTrue(SM2Util.verify(MSG, derB64.getPublicKey(), SM2Util.signToBase64(MSG, derB64.getPrivateKey())));
+        assertTrue(SM2Util.verify(derB64.getPublicKey(), MSG, SM2Util.signToBase64(derB64.getPrivateKey(), MSG)));
     }
 
     @Test
@@ -82,25 +82,25 @@ class SM2KeyFormatInteropTest {
         assertEquals(32, derPrivRaw.length);
 
         // Sign with DER private key, verify with raw public key of the same pair
-        String sigDerPriv = SM2Util.signToHex(MSG, der.getPrivateKey());
-        assertTrue(SM2Util.verify(MSG, HexUtil.encodeHexStr(derPubRaw), sigDerPriv));
+        String sigDerPriv = SM2Util.signToHex(der.getPrivateKey(), MSG);
+        assertTrue(SM2Util.verify(HexUtil.encodeHexStr(derPubRaw), MSG, sigDerPriv));
         // Sign with raw private key, verify with DER public key of the same pair
-        String sigRawPriv = SM2Util.signToHex(MSG, HexUtil.encodeHexStr(derPrivRaw));
-        assertTrue(SM2Util.verify(MSG, der.getPublicKey(), sigRawPriv));
+        String sigRawPriv = SM2Util.signToHex(HexUtil.encodeHexStr(derPrivRaw), MSG);
+        assertTrue(SM2Util.verify(der.getPublicKey(), MSG, sigRawPriv));
         // Cross-pair negative check
-        assertFalse(SM2Util.verify(MSG, raw.getPublicKey(), sigDerPriv));
+        assertFalse(SM2Util.verify(raw.getPublicKey(), MSG, sigDerPriv));
     }
 
     @Test
     void testAuthoritativeInteropRawVectorsFullLoop() {
-        String cipher = SM2Util.encrypt(MSG, ENC_PUB);
-        assertEquals(MSG, SM2Util.decrypt(cipher, ENC_PRIV), "raw interop vector encrypt/decrypt");
+        String cipher = SM2Util.encrypt(ENC_PUB, MSG);
+        assertEquals(MSG, SM2Util.decrypt(ENC_PRIV, cipher), "raw interop vector encrypt/decrypt");
 
-        String sig = SM2Util.signToHex(MSG, SIGN_PRIV);
-        assertTrue(SM2Util.verify(MSG, SIGN_PUB, sig), "raw interop vector sign/verify");
+        String sig = SM2Util.signToHex(SIGN_PRIV, MSG);
+        assertTrue(SM2Util.verify(SIGN_PUB, MSG, sig), "raw interop vector sign/verify");
 
-        CiphertextSignaturePair pair = SM2Util.encryptSign(MSG, ENC_PUB, SIGN_PRIV);
-        assertEquals(MSG, SM2Util.verifyDecrypt(pair, SIGN_PUB, ENC_PRIV), "raw interop vector encryptSign/verifyDecrypt");
+        CiphertextSignaturePair pair = SM2Util.encryptSign(ENC_PUB, SIGN_PRIV, MSG);
+        assertEquals(MSG, SM2Util.verifyDecrypt(SIGN_PUB, ENC_PRIV, pair), "raw interop vector encryptSign/verifyDecrypt");
     }
 
     @Test
@@ -108,18 +108,18 @@ class SM2KeyFormatInteropTest {
         SerialKeyPair der = SM2Util.generateKeyPairDerHex();
         String pubPem = SM2Util.exportPublicKeyPem(HexUtil.decodeHexStr(der.getPublicKey()));
         String privPem = SM2Util.exportPrivateKeyPem(HexUtil.decodeHexStr(der.getPrivateKey()));
-        String sig = SM2Util.signToHex(MSG, privPem);
-        assertTrue(SM2Util.verify(MSG, pubPem, sig), "PEM private key -> PEM public key closed loop");
+        String sig = SM2Util.signToHex(privPem, MSG);
+        assertTrue(SM2Util.verify(pubPem, MSG, sig), "PEM private key -> PEM public key closed loop");
     }
 
     @Test
     void testInvalidKeyFormatsRejected() {
-        assertThrows(RuntimeException.class, () -> SM2Util.signToHex(MSG, "0011"));
-        assertThrows(RuntimeException.class, () -> SM2Util.verify(MSG, "00", "00"));
-        assertThrows(RuntimeException.class, () -> SM2Util.signToHex(MSG,
-                "0000000000000000000000000000000000000000000000000000000000000000"), "zero scalar must be rejected");
-        assertThrows(RuntimeException.class, () -> SM2Util.encrypt(MSG,
-                "04" + "00".repeat(64)), "off-curve point must be rejected");
+        assertThrows(RuntimeException.class, () -> SM2Util.signToHex("0011", MSG));
+        assertThrows(RuntimeException.class, () -> SM2Util.verify("00", MSG, "00"));
+        assertThrows(RuntimeException.class, () -> SM2Util.signToHex(
+                "0000000000000000000000000000000000000000000000000000000000000000", MSG), "zero scalar must be rejected");
+        assertThrows(RuntimeException.class, () -> SM2Util.encrypt(
+                "04" + "00".repeat(64), MSG), "off-curve point must be rejected");
     }
 
     @Test
@@ -129,19 +129,19 @@ class SM2KeyFormatInteropTest {
         byte[] compressed = SM2KeyUtil.convertX509BytesToECPublicKeyParameters(rawPub)
                 .getQ().normalize().getEncoded(true);
         assertEquals(33, compressed.length);
-        String sig = SM2Util.signToHex(MSG, kp.getPrivateKey());
-        assertTrue(SM2Util.verify(MSG, HexUtil.encodeHexStr(compressed), sig), "compressed SEC1 public key verification");
+        String sig = SM2Util.signToHex(kp.getPrivateKey(), MSG);
+        assertTrue(SM2Util.verify(HexUtil.encodeHexStr(compressed), MSG, sig), "compressed SEC1 public key verification");
     }
 
     @Test
     void testHmacAndGcmClosedLoopForAppUsage() {
         byte[] hmacKey = HexUtil.decodeHexStr("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20");
-        byte[] tag = SM3Util.hmac(MSG.getBytes(StandardCharsets.UTF_8), hmacKey);
+        byte[] tag = SM3Util.hmac(hmacKey, MSG.getBytes(StandardCharsets.UTF_8));
         assertEquals(32, tag.length);
-        assertTrue(SM3Util.hmacVerify(MSG, HexUtil.encodeHexStr(hmacKey), HexUtil.encodeHexStr(tag)));
+        assertTrue(SM3Util.hmacVerify(HexUtil.encodeHexStr(hmacKey), MSG, HexUtil.encodeHexStr(tag)));
 
         byte[] sm4Key = HexUtil.decodeHexStr("0123456789abcdeffedcba9876543210");
-        String ct = SM4Util.encryptGcmJca(MSG, sm4Key);
-        assertEquals(MSG, SM4Util.decryptGcmJca(ct, sm4Key), "SM4-GCM JCA closed loop");
+        String ct = SM4Util.encryptGcmJca(sm4Key, MSG);
+        assertEquals(MSG, SM4Util.decryptGcmJca(sm4Key, ct), "SM4-GCM JCA closed loop");
     }
 }

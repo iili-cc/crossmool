@@ -107,6 +107,18 @@ CROSSMOOL_API int crossmool_bytes_to_string(
 CROSSMOOL_API void crossmool_secure_zero(void* ptr, size_t len);
 
 /**
+ * 复制一个以 NUL 结尾的字符串（可移植的 strdup，1.5.1 新增）
+ *
+ * 内部用于给 keypair 的 `_hex` / `_base64` 视图建立独立副本。
+ * `_strdup()` 只在 MSVC 存在，MinGW/GCC/Clang/Linux 下没有这个符号，
+ * 因此对外提供一个自己的实现。返回的内存需用 crossmool_free() 释放。
+ *
+ * @param s 源字符串（NULL 时返回 NULL）
+ * @return 新分配的副本，失败返回 NULL
+ */
+CROSSMOOL_API char* crossmool_strdup(const char* s);
+
+/**
  * 清理全局资源（可选调用）
  */
 CROSSMOOL_API void crossmool_cleanup(void);

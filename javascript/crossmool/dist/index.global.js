@@ -45,6 +45,15 @@ var CrossmoolCrypto = (() => {
     bytesToHex: () => bytesToHex4,
     bytesToUtf8: () => bytesToUtf82,
     decodeHexOrBase64ToBytes: () => decodeHexOrBase64ToBytes,
+    decryptCbc: () => decryptCbc,
+    decryptCbcToBytes: () => decryptCbcToBytes,
+    decryptEcb: () => decryptEcb,
+    decryptEcbToBytes: () => decryptEcbToBytes,
+    encryptCbc: () => encryptCbc,
+    encryptCbcHex: () => encryptCbcHex,
+    encryptEcb: () => encryptEcb,
+    encryptEcbHex: () => encryptEcbHex,
+    generateCbcIv: () => generateCbcIv,
     hexToBytes: () => hexToBytes2,
     isBase64String: () => isBase64String,
     isHexString: () => isHexString,
@@ -3886,7 +3895,14 @@ var CrossmoolCrypto = (() => {
     return typeof globalThis.Buffer !== "undefined";
   }
   function base64ToBytes(base64) {
-    const s = base64.trim();
+    const raw = base64.trim();
+    if (raw.length === 0) throw new Error("Invalid base64 string: empty input");
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) {
+      throw new Error("Invalid base64 string: illegal character or misplaced padding");
+    }
+    const body = raw.replace(/=+$/, "");
+    if (body.length % 4 === 1) throw new Error("Invalid base64 string: impossible length");
+    const s = body + "=".repeat((4 - body.length % 4) % 4);
     if (hasBuffer()) {
       const B = globalThis.Buffer;
       return new Uint8Array(B.from(s, "base64"));
@@ -4130,8 +4146,15 @@ var CrossmoolCrypto = (() => {
     if (typeof input !== "string") return input;
     return decodeHexOrBase64ToBytes(input);
   }
-  function looksLikeDer(bytes) {
-    return bytes.length > 2 && bytes[0] === 48;
+  var RAW_PUBLIC_KEY_BYTES = 64;
+  var UNCOMPRESSED_POINT_TAG = 4;
+  var UNCOMPRESSED_POINT_BYTES = 65;
+  var RAW_PRIVATE_SCALAR_BYTES = 32;
+  function isRawPublicKeyBytes(bytes) {
+    return bytes.length === RAW_PUBLIC_KEY_BYTES;
+  }
+  function isUncompressedPointBytes(bytes) {
+    return bytes.length === UNCOMPRESSED_POINT_BYTES && bytes[0] === UNCOMPRESSED_POINT_TAG;
   }
   function ensureUncompressedPublicKeyHex(pubHex) {
     const s = pubHex.trim().toLowerCase();
@@ -4188,38 +4211,78 @@ var CrossmoolCrypto = (() => {
   }
   function sm2PublicKeyToRawHex(publicKey) {
     const bytes = toBytes4(publicKey);
-    if (!looksLikeDer(bytes)) {
-      return ensureUncompressedPublicKeyHex(typeof publicKey === "string" ? publicKey : bytesToHex4(bytes));
+    if (isRawPublicKeyBytes(bytes) || isUncompressedPointBytes(bytes)) {
+      return ensureUncompressedPublicKeyHex(bytesToHex4(bytes));
     }
-    const spki = new DerReader(bytes).readSequence();
+    const top = new DerReader(bytes);
+    const spki = top.readSequence();
+    if (!top.eof()) {
+      throw new Error("Invalid SM2 public key DER: trailing bytes after SubjectPublicKeyInfo");
+    }
     const alg = spki.readSequence();
     readSpkiCurveOid(alg);
+    if (!alg.eof()) {
+      throw new Error("Invalid SM2 public key DER: trailing bytes in AlgorithmIdentifier");
+    }
     const { unusedBits, data } = spki.readBitString();
     if (unusedBits !== 0) throw new Error("Unsupported BIT STRING with unused bits");
+    if (!spki.eof()) {
+      throw new Error("Invalid SM2 public key DER: trailing bytes after subjectPublicKey");
+    }
     const raw = bytesToHex4(data);
     return ensureUncompressedPublicKeyHex(raw);
   }
-  function sm2PrivateKeyToRawHex(privateKey) {
-    const bytes = toBytes4(privateKey);
-    if (!looksLikeDer(bytes)) {
-      const hex = typeof privateKey === "string" ? privateKey.trim().toLowerCase() : bytesToHex4(bytes);
-      if (isHexString(hex)) {
-        if (hex.length === 64) return hex;
-        if (hex.length < 64) return bytesToHex4(leftPadHexToBytes(hex, 32));
-        if (hex.startsWith("30")) return sm2PrivateKeyToRawHex(hexToBytes2(hex));
-      }
-      throw new Error("Unsupported SM2 private key format");
+  var SM2_ORDER_N_HEX = "fffffffeffffffffffffffffffffffff7203df6b21c6052b53bbf40939d54123";
+  var SM2_ORDER_N_MINUS_1_HEX = "fffffffeffffffffffffffffffffffff7203df6b21c6052b53bbf40939d54122";
+  var PRIVATE_SCALAR_RANGE_ERROR = "Invalid SM2 private key: scalar out of range [1, n-2]";
+  function assertPrivateScalarInRange(rawHex) {
+    const hex = rawHex.toLowerCase();
+    if (hex.length !== 64 || !/^[0-9a-f]+$/.test(hex)) {
+      throw new Error("SM2 private scalar must be 32 bytes of hex");
     }
-    const pki = new DerReader(bytes).readSequence();
+    if (hex === "0".repeat(64) || hex >= SM2_ORDER_N_MINUS_1_HEX) {
+      throw new Error(PRIVATE_SCALAR_RANGE_ERROR);
+    }
+    return hex;
+  }
+  function sm2PrivateKeyToRawHexUnchecked(privateKey) {
+    const bytes = toBytes4(privateKey);
+    if (typeof privateKey === "string") {
+      const hex = privateKey.trim().toLowerCase();
+      if (isHexString(hex) && hex.length > 0 && hex.length < 64) {
+        return bytesToHex4(leftPadHexToBytes(hex, 32));
+      }
+    }
+    if (bytes.length === RAW_PRIVATE_SCALAR_BYTES) {
+      return bytesToHex4(bytes);
+    }
+    const top = new DerReader(bytes);
+    const pki = top.readSequence();
+    if (!top.eof()) {
+      throw new Error("Invalid SM2 private key DER: trailing bytes after PrivateKeyInfo");
+    }
     pki.readIntegerBytes();
     const alg = pki.readSequence();
     readPkcs8CurveOid(alg);
+    if (!alg.eof()) {
+      throw new Error("Invalid SM2 private key DER: trailing bytes in AlgorithmIdentifier");
+    }
     const privateKeyOctets = pki.readOctetString();
-    const ec = new DerReader(privateKeyOctets).readSequence();
+    if (!pki.eof()) {
+      throw new Error("Invalid SM2 private key DER: trailing bytes after privateKey");
+    }
+    const ecTop = new DerReader(privateKeyOctets);
+    const ec = ecTop.readSequence();
+    if (!ecTop.eof()) {
+      throw new Error("Invalid SM2 private key DER: trailing bytes after ECPrivateKey");
+    }
     ec.readIntegerBytes();
     const dOctets = ec.readOctetString();
     const dHex = bytesToHex4(dOctets);
     return bytesToHex4(leftPadHexToBytes(dHex, 32));
+  }
+  function sm2PrivateKeyToRawHex(privateKey) {
+    return assertPrivateScalarInRange(sm2PrivateKeyToRawHexUnchecked(privateKey));
   }
 
   // src/SM2Util.ts
@@ -4229,8 +4292,9 @@ var CrossmoolCrypto = (() => {
   var C1_COORDINATES_HEX_LEN = 128;
   var C3_HEX_LEN = 64;
   var MIN_CIPHERTEXT_HEX_LEN = C1_COORDINATES_HEX_LEN + C3_HEX_LEN;
-  var DECRYPT_INTEGRITY_ERROR = "SM2 \u89E3\u5BC6\u5931\u8D25\uFF1A\u5B8C\u6574\u6027\u6821\u9A8C\u672A\u901A\u8FC7";
-  var DECRYPT_FORMAT_ERROR = "SM2 \u89E3\u5BC6\u5931\u8D25\uFF1A\u5BC6\u6587\u683C\u5F0F\u65E0\u6548\u6216 C1 \u4E0D\u5728 SM2 \u66F2\u7EBF\u4E0A";
+  var DECRYPT_FAILED_ERROR = "SM2 decrypt failed: invalid ciphertext or wrong key";
+  var DECRYPT_INTEGRITY_ERROR = "C3 integrity check failed";
+  var DECRYPT_FORMAT_ERROR = "C1 is not a valid SM2 curve point or the ciphertext is malformed";
   var EMPTY_PLAINTEXT_ERROR = "SM2 plaintext must not be empty";
   function isOnSm2Curve(pointHexWithTag) {
     try {
@@ -4270,7 +4334,12 @@ var CrossmoolCrypto = (() => {
       throw new Error(DECRYPT_INTEGRITY_ERROR);
     }
   }
-  function decryptCipherHexToBytes(cipherHex, privHex) {
+  function withCause(message, cause) {
+    const err = new Error(message);
+    err.cause = cause instanceof Error ? cause : new Error(String(cause));
+    return err;
+  }
+  function decryptCipherHexToBytesInternal(cipherHex, privHex) {
     const parsed = parseCiphertextHex(cipherHex);
     let plain;
     try {
@@ -4280,11 +4349,62 @@ var CrossmoolCrypto = (() => {
         CIPHER_MODE_C1C3C2,
         { output: "array", asn1: false }
       );
-    } catch {
-      throw new Error(DECRYPT_INTEGRITY_ERROR);
+    } catch (err) {
+      throw withCause(DECRYPT_INTEGRITY_ERROR, err);
     }
     if (plain.length === 0) assertEmptyPlaintextIntegrity(parsed, privHex);
     return plain;
+  }
+  function decryptionFailure(detail) {
+    return withCause(DECRYPT_FAILED_ERROR, detail);
+  }
+  function decryptCipherHexToBytes(cipherHex, privHex) {
+    try {
+      return decryptCipherHexToBytesInternal(cipherHex, privHex);
+    } catch (err) {
+      throw decryptionFailure(err);
+    }
+  }
+  var SM2_ORDER_N = BigInt("0x" + SM2_ORDER_N_HEX);
+  function bytesToBigInt(bytes) {
+    return bytes.length === 0 ? 0n : BigInt("0x" + bytesToHex4(bytes));
+  }
+  function readDerSignatureScalars(sigHex) {
+    try {
+      const top = new DerReader(hexToBytes2(sigHex));
+      const seq = top.readSequence();
+      if (!top.eof()) return null;
+      const r = bytesToBigInt(seq.readIntegerBytes());
+      const s = bytesToBigInt(seq.readIntegerBytes());
+      if (!seq.eof()) return null;
+      return { r, s };
+    } catch {
+      return null;
+    }
+  }
+  function isSignatureScalarInRange(value) {
+    return value >= 1n && value < SM2_ORDER_N;
+  }
+  function detectCsprng() {
+    const g = globalThis;
+    if (g.crypto && typeof g.crypto.getRandomValues === "function") return "globalThis.crypto";
+    if (g.wx && typeof g.wx.getRandomValues === "function") return "wx.getRandomValues";
+    if (typeof g.require === "function") {
+      try {
+        const nodeCrypto = g.require("node:crypto");
+        if (nodeCrypto?.webcrypto && typeof nodeCrypto.webcrypto.getRandomValues === "function") {
+          return "node:crypto.webcrypto";
+        }
+      } catch {
+      }
+    }
+    return null;
+  }
+  function assertCsprngAvailable() {
+    if (detectCsprng() !== null) return;
+    throw new Error(
+      "SM2 requires a cryptographically secure RNG, but no CSPRNG is available: globalThis.crypto.getRandomValues is missing. Refusing to generate keys or nonces."
+    );
   }
   function normalizeSignatureToHex(signature) {
     const enc = detectStringEncoding(signature);
@@ -4301,6 +4421,7 @@ var CrossmoolCrypto = (() => {
      * @returns KeyPair with publicKey (130 chars: 04+X+Y) and privateKey (64 chars).
      */
     static generateKeyPairHex() {
+      assertCsprngAvailable();
       return sm2_exports.generateKeyPairHex();
     }
     /**
@@ -4308,6 +4429,7 @@ var CrossmoolCrypto = (() => {
      * @returns KeyPair with publicKey and privateKey encoded as Base64.
      */
     static generateKeyPairBase64() {
+      assertCsprngAvailable();
       const kp = sm2_exports.generateKeyPairHex();
       return {
         publicKey: bytesToBase64(hexToBytes2(kp.publicKey)),
@@ -4320,6 +4442,7 @@ var CrossmoolCrypto = (() => {
      * Private key: Hex of PKCS#8 PrivateKeyInfo DER.
      */
     static generateKeyPairRaw() {
+      assertCsprngAvailable();
       const kp = sm2_exports.generateKeyPairHex();
       return {
         publicKey: encodePublicKeyToDer(kp.publicKey),
@@ -4330,87 +4453,94 @@ var CrossmoolCrypto = (() => {
      * Encrypt to raw bytes of the canonical wire format
      * 04 || C1(X||Y) || C3 || C2, i.e. the same bytes as `encryptToHex`.
      */
-    static encryptToBytes(content, publicKey) {
-      return hexToBytes2(this.encryptToHex(content, publicKey));
+    static encryptToBytes(publicKey, content) {
+      return hexToBytes2(this.encryptToHex(publicKey, content));
     }
-    static encryptToHex(content, publicKey) {
+    static encryptToHex(publicKey, content) {
       assertEncryptPlaintextNotEmpty(content);
+      assertCsprngAvailable();
       const pubHex = sm2PublicKeyToRawHex(publicKey);
       if (!isOnSm2Curve(pubHex)) throw new Error("SM2 \u52A0\u5BC6\u5931\u8D25\uFF1A\u516C\u94A5\u4E0D\u5728 SM2 \u66F2\u7EBF\u4E0A");
       const cipherHex = sm2_exports.doEncrypt(typeof content === "string" ? utf8ToBytes3(content) : content, pubHex, CIPHER_MODE_C1C3C2);
       return SEC1_UNCOMPRESSED_TAG + cipherHex;
     }
-    static encryptToBase64(content, publicKey) {
-      const hex = this.encryptToHex(content, publicKey);
+    static encryptToBase64(publicKey, content) {
+      const hex = this.encryptToHex(publicKey, content);
       return bytesToBase64(hexToBytes2(hex));
     }
-    static encrypt(content, publicKey, toBase64 = false) {
-      return toBase64 ? this.encryptToBase64(content, publicKey) : this.encryptToHex(content, publicKey);
+    static encrypt(publicKey, content, toBase64 = false) {
+      return toBase64 ? this.encryptToBase64(publicKey, content) : this.encryptToHex(publicKey, content);
     }
-    static decryptToBytes(cipherBytes, privateKey) {
+    static decryptToBytes(privateKey, cipherBytes) {
       const privHex = sm2PrivateKeyToRawHex(privateKey);
       return decryptCipherHexToBytes(bytesToHex4(cipherBytes), privHex);
     }
-    static decryptToUtf8(cipherHexOrBase64, privateKey) {
+    static decryptToUtf8(privateKey, cipherHexOrBase64) {
       const privHex = sm2PrivateKeyToRawHex(privateKey);
       return bytesToUtf82(decryptCipherHexToBytes(ciphertextToStringHex(cipherHexOrBase64), privHex));
     }
-    static decryptToBytesFromString(cipherHexOrBase64, privateKey) {
+    static decryptToBytesFromString(privateKey, cipherHexOrBase64) {
       const privHex = sm2PrivateKeyToRawHex(privateKey);
       return decryptCipherHexToBytes(ciphertextToStringHex(cipherHexOrBase64), privHex);
     }
-    static decrypt(cipherHexOrBase64, privateKey) {
-      return this.decryptToUtf8(cipherHexOrBase64, privateKey);
+    static decrypt(privateKey, cipherHexOrBase64) {
+      return this.decryptToUtf8(privateKey, cipherHexOrBase64);
     }
-    static signToBytes(content, privateKey) {
+    static signToBytes(privateKey, content) {
       const privHex = sm2PrivateKeyToRawHex(privateKey);
+      assertCsprngAvailable();
       const sigHex = sm2_exports.doSignature(content, privHex, { der: true, hash: true, userId: USER_ID });
       return hexToBytes2(sigHex);
     }
-    static signToHex(content, privateKey) {
+    static signToHex(privateKey, content) {
       const privHex = sm2PrivateKeyToRawHex(privateKey);
+      assertCsprngAvailable();
       return sm2_exports.doSignature(typeof content === "string" ? utf8ToBytes3(content) : content, privHex, {
         der: true,
         hash: true,
         userId: USER_ID
       });
     }
-    static signToBase64(content, privateKey) {
-      const sigHex = this.signToHex(content, privateKey);
+    static signToBase64(privateKey, content) {
+      const sigHex = this.signToHex(privateKey, content);
       return bytesToBase64(hexToBytes2(sigHex));
     }
-    static sign(content, privateKey, toBase64 = false) {
-      return toBase64 ? this.signToBase64(content, privateKey) : this.signToHex(content, privateKey);
+    static sign(privateKey, content, toBase64 = false) {
+      return toBase64 ? this.signToBase64(privateKey, content) : this.signToHex(privateKey, content);
     }
-    static verify(content, publicKey, signatureHexOrBase64) {
+    static verify(publicKey, content, signatureHexOrBase64) {
       const pubHex = sm2PublicKeyToRawHex(publicKey);
       const sigHex = normalizeSignatureToHex(signatureHexOrBase64);
+      const scalars = readDerSignatureScalars(sigHex);
+      if (scalars && (!isSignatureScalarInRange(scalars.r) || !isSignatureScalarInRange(scalars.s))) {
+        return false;
+      }
       return sm2_exports.doVerifySignature(typeof content === "string" ? utf8ToBytes3(content) : content, sigHex, pubHex, {
         der: true,
         hash: true,
         userId: USER_ID
       });
     }
-    static encryptSign(content, encPublicKey, signPrivateKey, toBase64 = false) {
+    static encryptSign(encPublicKey, signPrivateKey, content, toBase64 = false) {
       assertEncryptPlaintextNotEmpty(content);
-      const ciphertext = this.encrypt(content, encPublicKey, toBase64);
-      const signature = this.sign(ciphertext, signPrivateKey, toBase64);
+      const ciphertext = this.encrypt(encPublicKey, content, toBase64);
+      const signature = this.sign(signPrivateKey, ciphertext, toBase64);
       return { ciphertext, signature };
     }
-    static encryptSignWithSameFormatKeys(content, encPublicKey, signPrivateKey) {
+    static encryptSignWithSameFormatKeys(encPublicKey, signPrivateKey, content) {
       const enc = detectStringEncoding(encPublicKey);
       const sigEnc = detectStringEncoding(signPrivateKey);
-      if (enc === "hex" && sigEnc === "hex") return this.encryptSign(content, encPublicKey, signPrivateKey, false);
-      if (enc === "base64" && sigEnc === "base64") return this.encryptSign(content, encPublicKey, signPrivateKey, true);
+      if (enc === "hex" && sigEnc === "hex") return this.encryptSign(encPublicKey, signPrivateKey, content, false);
+      if (enc === "base64" && sigEnc === "base64") return this.encryptSign(encPublicKey, signPrivateKey, content, true);
       throw new Error("encPublicKey and signPrivateKey must be both hex or both base64");
     }
-    static verifyDecrypt(ciphertext, signature, signPublicKey, decPrivateKey) {
-      const ok = this.verify(ciphertext, signPublicKey, signature);
+    static verifyDecrypt(signPublicKey, decPrivateKey, ciphertext, signature) {
+      const ok = this.verify(signPublicKey, ciphertext, signature);
       if (!ok) throw new Error(`SM2 verify failed: ${ciphertext}`);
-      return this.decrypt(ciphertext, decPrivateKey);
+      return this.decrypt(decPrivateKey, ciphertext);
     }
-    static verifyDecryptPair(pair, signPublicKey, decPrivateKey) {
-      return this.verifyDecrypt(pair.ciphertext, pair.signature, signPublicKey, decPrivateKey);
+    static verifyDecryptPair(signPublicKey, decPrivateKey, pair) {
+      return this.verifyDecrypt(signPublicKey, decPrivateKey, pair.ciphertext, pair.signature);
     }
     /**
      * Encode DER public key bytes to PEM format.
@@ -4485,7 +4615,7 @@ var CrossmoolCrypto = (() => {
     static digest(input, toBase64 = false) {
       return toBase64 ? this.digestToBase64(input) : this.digestToHex(input);
     }
-    static hmacBytes(data, key) {
+    static hmacBytes(key, data) {
       const blockSize = 64;
       let k = key;
       if (k.length > blockSize) {
@@ -4511,18 +4641,18 @@ var CrossmoolCrypto = (() => {
       outerData.set(innerHash, blockSize);
       return this.digestToBytes(outerData);
     }
-    static hmacToHex(data, key) {
+    static hmacToHex(key, data) {
       const keyBytes = typeof key === "string" ? decodeHexOrBase64ToBytes(key) : key;
       const dataBytes = typeof data === "string" ? utf8ToBytes3(data) : data;
-      return bytesToHex4(this.hmacBytes(dataBytes, keyBytes));
+      return bytesToHex4(this.hmacBytes(keyBytes, dataBytes));
     }
-    static hmacToBase64(data, key) {
+    static hmacToBase64(key, data) {
       const keyBytes = typeof key === "string" ? decodeHexOrBase64ToBytes(key) : key;
       const dataBytes = typeof data === "string" ? utf8ToBytes3(data) : data;
-      return bytesToBase64(this.hmacBytes(dataBytes, keyBytes));
+      return bytesToBase64(this.hmacBytes(keyBytes, dataBytes));
     }
-    static hmac(data, key, toBase64 = false) {
-      return toBase64 ? this.hmacToBase64(data, key) : this.hmacToHex(data, key);
+    static hmac(key, data, toBase64 = false) {
+      return toBase64 ? this.hmacToBase64(key, data) : this.hmacToHex(key, data);
     }
     static generateHmacKeyBytes(keyLength = HMAC_KEY_MIN_LENGTH) {
       if (keyLength < HMAC_KEY_MIN_LENGTH) {
@@ -4548,10 +4678,10 @@ var CrossmoolCrypto = (() => {
       const keyBytes = this.generateHmacKeyBytes(keyLength);
       return toBase64 ? bytesToBase64(keyBytes) : bytesToHex4(keyBytes);
     }
-    static hmacVerify(data, key, receivedHmac) {
+    static hmacVerify(key, data, receivedHmac) {
       const computed = this.hmacBytes(
-        typeof data === "string" ? utf8ToBytes3(data) : data,
-        typeof key === "string" ? decodeHexOrBase64ToBytes(key) : key
+        typeof key === "string" ? decodeHexOrBase64ToBytes(key) : key,
+        typeof data === "string" ? utf8ToBytes3(data) : data
       );
       const enc = detectStringEncoding(receivedHmac);
       let receivedBytes;
@@ -4581,7 +4711,11 @@ var CrossmoolCrypto = (() => {
     return keyBytes;
   }
   function normalizeAad(aad) {
-    return aad ?? EMPTY_AAD;
+    if (aad === void 0 || aad === null) return EMPTY_AAD;
+    if (!(aad instanceof Uint8Array)) {
+      throw new TypeError("GCM AAD must be a Uint8Array");
+    }
+    return aad;
   }
   function xorBytes(a, b) {
     const len = Math.min(a.length, b.length);
@@ -4738,17 +4872,21 @@ var CrossmoolCrypto = (() => {
     /**
      * SM4 GCM encryption.
      *
-     * Parameter order is (key, plaintext) since 1.5.0, matching every other
-     * crossmool language implementation.
+     * Parameter order is `(key, plaintext, iv?, aad?, toBase64)` per the 1.8.0
+     * canonical contract: keys first, then data, then iv, then aad, and the
+     * output-encoding switch always last.
      *
      * Returns Hex(IV[12] + ciphertext + Tag[16]) by default, or Base64 if toBase64=true.
      * @param key 16-byte key, or its Hex/Base64 string form
      * @param plaintext plaintext bytes
      * @param iv optional 12-byte IV; a random IV is generated when omitted
+     * @param aad optional additional authenticated data, authenticated but not encrypted.
+     *            Omitting it, passing `undefined` and passing `null` are all the same
+     *            "no AAD" call path: the shared GCM core receives the canonical empty
+     *            AAD (`new Uint8Array(0)`), so the output is byte-identical.
      * @param toBase64 return Base64 instead of Hex
-     * @param aad optional additional authenticated data, authenticated but not encrypted
      */
-    static encryptGcm(key, plaintext, iv, toBase64 = false, aad) {
+    static encryptGcm(key, plaintext, iv, aad, toBase64 = false) {
       const k = normalizeKeyBytes(key);
       const actualIv = iv ?? _SM4Util.generateGcmIV();
       if (actualIv.length !== GCM_IV_SIZE) {
@@ -4758,27 +4896,30 @@ var CrossmoolCrypto = (() => {
       return toBase64 ? bytesToBase64(combined) : bytesToHex4(combined);
     }
     /**
-     * SM4 GCM encryption with an explicit IV, always returns Hex.
+     * SM4 GCM encryption with an explicit IV.
      * Deterministic for a fixed (key, IV, plaintext) triple; useful for
      * cross-language test vectors. Never reuse an IV with the same key.
+     *
+     * Argument order follows the 1.8.0 canonical contract:
+     * `(key, plaintext, iv, aad, toBase64)` — aad before the encoding switch.
      */
-    static encryptGcmWithIv(key, plaintext, iv, aad) {
+    static encryptGcmWithIv(key, plaintext, iv, aad, toBase64 = false) {
       if (!iv || iv.length !== GCM_IV_SIZE) {
         throw new Error(`GCM IV must be ${GCM_IV_SIZE} bytes`);
       }
-      return this.encryptGcm(key, plaintext, iv, false, aad);
+      return this.encryptGcm(key, plaintext, iv, aad, toBase64);
     }
     /**
      * SM4 GCM encryption, always returns Hex.
      */
     static encryptGcmHex(key, plaintext, iv, aad) {
-      return this.encryptGcm(key, plaintext, iv, false, aad);
+      return this.encryptGcm(key, plaintext, iv, aad, false);
     }
     /**
      * SM4 GCM encryption, always returns Base64.
      */
     static encryptGcmBase64(key, plaintext, iv, aad) {
-      return this.encryptGcm(key, plaintext, iv, true, aad);
+      return this.encryptGcm(key, plaintext, iv, aad, true);
     }
     /**
      * SM4 GCM decryption.
@@ -4786,7 +4927,8 @@ var CrossmoolCrypto = (() => {
      * Parameter order is (key, ciphertext) since 1.5.0.
      * @param key 16-byte key, or its Hex/Base64 string form
      * @param ciphertextHexOrBase64 IV||ciphertext||Tag as Hex or Base64
-     * @param aad optional additional authenticated data; must match the value used for encryption
+     * @param aad optional additional authenticated data; must match the value used for encryption.
+     *            Omitting it / `undefined` / `null` all mean the canonical empty AAD.
      * @returns plaintext bytes
      */
     static decryptGcm(key, ciphertextHexOrBase64, aad) {
@@ -4811,10 +4953,11 @@ var CrossmoolCrypto = (() => {
       return gcmDecryptCore(data, k, normalizeAad(aad));
     }
     /**
-     * SM4 GCM encrypt a UTF-8 string, returns Hex by default or Base64 if toBase64=true
+     * SM4 GCM encrypt a UTF-8 string, returns Hex by default or Base64 if toBase64=true.
+     * Canonical order `(key, plainText, iv?, aad?, toBase64)`: the encoding switch is last.
      */
-    static encryptGcmString(key, plainText, iv, toBase64 = false, aad) {
-      return _SM4Util.encryptGcm(key, utf8ToBytes3(plainText), iv, toBase64, aad);
+    static encryptGcmString(key, plainText, iv, aad, toBase64 = false) {
+      return _SM4Util.encryptGcm(key, utf8ToBytes3(plainText), iv, aad, toBase64);
     }
     /**
      * SM4 GCM decrypt to UTF-8 string
@@ -4823,7 +4966,183 @@ var CrossmoolCrypto = (() => {
     static decryptGcmToString(key, ciphertextHexOrBase64, aad) {
       return bytesToUtf82(_SM4Util.decryptGcm(key, ciphertextHexOrBase64, aad));
     }
+    static encryptGcmWithAad(key, plaintext, iv, aad) {
+      return _SM4Util.encryptGcm(key, plaintext, iv, normalizeAad(aad), false);
+    }
+    static encryptGcmWithAadHex(key, plaintext, iv, aad) {
+      return _SM4Util.encryptGcmWithAad(key, plaintext, iv, aad);
+    }
+    static encryptGcmWithAadBase64(key, plaintext, iv, aad) {
+      return _SM4Util.encryptGcm(key, plaintext, iv, normalizeAad(aad), true);
+    }
+    static decryptGcmWithAad(key, ciphertextHexOrBase64, aad) {
+      return _SM4Util.decryptGcm(key, ciphertextHexOrBase64, normalizeAad(aad));
+    }
+    static decryptGcmWithAadFromHex(key, ciphertextHex, aad) {
+      return _SM4Util.decryptGcmFromHex(key, ciphertextHex, normalizeAad(aad));
+    }
+    static decryptGcmWithAadFromBase64(key, ciphertextBase64, aad) {
+      return _SM4Util.decryptGcmFromBase64(key, ciphertextBase64, normalizeAad(aad));
+    }
+    static encryptGcmStringWithAad(key, plainText, iv, aad) {
+      return _SM4Util.encryptGcm(key, utf8ToBytes3(plainText), iv, normalizeAad(aad), false);
+    }
+    static encryptGcmStringWithAadBase64(key, plainText, iv, aad) {
+      return _SM4Util.encryptGcm(key, utf8ToBytes3(plainText), iv, normalizeAad(aad), true);
+    }
+    static decryptGcmToStringWithAad(key, ciphertextHexOrBase64, aad) {
+      return bytesToUtf82(_SM4Util.decryptGcmWithAad(key, ciphertextHexOrBase64, aad));
+    }
+    // ---- CBC / ECB 兼容模式（DEPRECATED）----
+    // 类上的静态方法与模块级函数是同一套实现的两张脸：老代码习惯
+    // SM4Util.xxx(...)，新代码可以直接 import 具名函数。行为完全一致。
+    /** 生成 16 字节随机 CBC IV。CBC 已废弃，新项目请用 SM4-GCM。 */
+    static generateCbcIv() {
+      return generateCbcIv();
+    }
+    /** @deprecated 无完整性保护，仅用于与既有老系统互通；新项目必须使用 SM4-GCM。 */
+    static encryptCbc(key, plain, iv) {
+      return encryptCbc(key, plain, iv);
+    }
+    /** @deprecated 无完整性保护，仅用于与既有老系统互通；新项目必须使用 SM4-GCM。 */
+    static encryptCbcHex(key, plain, iv) {
+      return encryptCbcHex(key, plain, iv);
+    }
+    /** @deprecated 无完整性保护，仅用于与既有老系统互通；新项目必须使用 SM4-GCM。 */
+    static decryptCbc(key, cipherHex) {
+      return decryptCbc(key, cipherHex);
+    }
+    /** @deprecated 无完整性保护，仅用于与既有老系统互通；新项目必须使用 SM4-GCM。 */
+    static decryptCbcToBytes(key, cipherHex) {
+      return decryptCbcToBytes(key, cipherHex);
+    }
+    /** @deprecated 无完整性保护，明文结构在密文中暴露；新项目必须使用 SM4-GCM。 */
+    static encryptEcb(key, plain) {
+      return encryptEcb(key, plain);
+    }
+    /** @deprecated 无完整性保护，明文结构在密文中暴露；新项目必须使用 SM4-GCM。 */
+    static encryptEcbHex(key, plain) {
+      return encryptEcbHex(key, plain);
+    }
+    /** @deprecated 无完整性保护，明文结构在密文中暴露；新项目必须使用 SM4-GCM。 */
+    static decryptEcb(key, cipherHex) {
+      return decryptEcb(key, cipherHex);
+    }
+    /** @deprecated 无完整性保护，明文结构在密文中暴露；新项目必须使用 SM4-GCM。 */
+    static decryptEcbToBytes(key, cipherHex) {
+      return decryptEcbToBytes(key, cipherHex);
+    }
   };
+  function normalizePlainBytes(plain) {
+    return typeof plain === "string" ? utf8ToBytes3(plain) : plain;
+  }
+  function normalizeIvBytes(iv) {
+    const ivBytes = typeof iv === "string" ? decodeHexOrBase64ToBytes(iv) : iv;
+    if (ivBytes.length !== BLOCK_SIZE2) throw new Error(`SM4 CBC IV must be ${BLOCK_SIZE2} bytes`);
+    return ivBytes;
+  }
+  function pkcs7Pad(data) {
+    const pad = BLOCK_SIZE2 - data.length % BLOCK_SIZE2;
+    const out = new Uint8Array(data.length + pad);
+    out.set(data);
+    out.fill(pad, data.length);
+    return out;
+  }
+  function pkcs7Unpad(data) {
+    if (data.length === 0 || data.length % BLOCK_SIZE2 !== 0) {
+      throw new Error("SM4 PKCS#7 padding is invalid");
+    }
+    const pad = data[data.length - 1];
+    let bad = pad < 1 || pad > BLOCK_SIZE2 ? 1 : 0;
+    for (let i = 0; i < BLOCK_SIZE2; i++) {
+      const inPad = i < pad ? 1 : 0;
+      const actual = data[data.length - 1 - i];
+      bad |= inPad & ((actual ^ pad) === 0 ? 0 : 1);
+    }
+    if (bad !== 0) throw new Error("SM4 PKCS#7 padding is invalid");
+    return data.slice(0, data.length - pad);
+  }
+  function cbcEncryptCore(plain, key, iv) {
+    const ciphertext = sm4_exports.encrypt(pkcs7Pad(plain), key, {
+      mode: "cbc",
+      iv,
+      padding: "none",
+      output: "array"
+    });
+    const out = new Uint8Array(iv.length + ciphertext.length);
+    out.set(iv, 0);
+    out.set(ciphertext, iv.length);
+    return out;
+  }
+  function cbcDecryptCore(data, key) {
+    if (data.length < BLOCK_SIZE2 * 2 || (data.length - BLOCK_SIZE2) % BLOCK_SIZE2 !== 0) {
+      throw new Error("Invalid SM4 CBC ciphertext: a 16-byte IV must be followed by whole 16-byte blocks");
+    }
+    const iv = data.slice(0, BLOCK_SIZE2);
+    const ciphertext = data.subarray(BLOCK_SIZE2);
+    const raw = sm4_exports.decrypt(ciphertext, key, {
+      mode: "cbc",
+      iv,
+      padding: "none",
+      output: "array"
+    });
+    return pkcs7Unpad(new Uint8Array(raw));
+  }
+  function ecbEncryptCore(plain, key) {
+    const ciphertext = sm4_exports.encrypt(pkcs7Pad(plain), key, {
+      mode: "ecb",
+      padding: "none",
+      output: "array"
+    });
+    return new Uint8Array(ciphertext);
+  }
+  function ecbDecryptCore(data, key) {
+    if (data.length === 0 || data.length % BLOCK_SIZE2 !== 0) {
+      throw new Error("Invalid SM4 ECB ciphertext: length must be a non-zero multiple of 16 bytes");
+    }
+    const raw = sm4_exports.decrypt(data, key, {
+      mode: "ecb",
+      padding: "none",
+      output: "array"
+    });
+    return pkcs7Unpad(new Uint8Array(raw));
+  }
+  function generateCbcIv() {
+    const iv = new Uint8Array(BLOCK_SIZE2);
+    if (globalThis.crypto?.getRandomValues) {
+      globalThis.crypto.getRandomValues(iv);
+      return iv;
+    }
+    throw new Error("No secure RNG available: globalThis.crypto.getRandomValues is missing");
+  }
+  function encryptCbc(key, plain, iv) {
+    const keyBytes = normalizeKeyBytes(key);
+    const ivBytes = iv === void 0 ? generateCbcIv() : normalizeIvBytes(iv);
+    return bytesToHex4(cbcEncryptCore(normalizePlainBytes(plain), keyBytes, ivBytes));
+  }
+  function encryptCbcHex(key, plain, iv) {
+    return encryptCbc(key, plain, iv);
+  }
+  function decryptCbc(key, cipherHex) {
+    return bytesToUtf82(decryptCbcToBytes(key, cipherHex));
+  }
+  function decryptCbcToBytes(key, cipherHex) {
+    const keyBytes = normalizeKeyBytes(key);
+    return cbcDecryptCore(hexToBytes2(cipherHex), keyBytes);
+  }
+  function encryptEcb(key, plain) {
+    return bytesToHex4(ecbEncryptCore(normalizePlainBytes(plain), normalizeKeyBytes(key)));
+  }
+  function encryptEcbHex(key, plain) {
+    return encryptEcb(key, plain);
+  }
+  function decryptEcb(key, cipherHex) {
+    return bytesToUtf82(decryptEcbToBytes(key, cipherHex));
+  }
+  function decryptEcbToBytes(key, cipherHex) {
+    const keyBytes = normalizeKeyBytes(key);
+    return ecbDecryptCore(hexToBytes2(cipherHex), keyBytes);
+  }
   function tagEquals(a, b) {
     if (a.length !== b.length) return false;
     let diff = 0;

@@ -12,8 +12,8 @@ fn sm2_roundtrip_sign_encrypt() {
 
     // sign/verify
     let msg = b"hello crossmool";
-    let sig = sign_with_private_pem(msg, &private_pem).expect("sign");
-    let ok = verify_with_public_pem(msg, &sig, &public_pem).expect("verify");
+    let sig = sign_with_private_pem(&private_pem, msg).expect("sign");
+    let ok = verify_with_public_pem(&public_pem, msg, &sig).expect("verify");
     assert!(ok, "signature verification failed");
 
     // encrypt/decrypt

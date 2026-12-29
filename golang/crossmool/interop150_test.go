@@ -92,27 +92,27 @@ func TestInterop150EmptyPlaintextRejectedEverywhere(t *testing.T) {
 		name string
 		call func() error
 	}{
-		{"EncryptBytes", func() error { _, err := EncryptBytes([]byte{}, pubRaw); return err }},
-		{"Encrypt", func() error { _, err := Encrypt("", interopEncPubHex, false); return err }},
-		{"EncryptDefault", func() error { _, err := EncryptDefault("", interopEncPubHex); return err }},
+		{"EncryptBytes", func() error { _, err := EncryptBytes(pubRaw, []byte{}); return err }},
+		{"Encrypt", func() error { _, err := Encrypt(interopEncPubHex, "", false); return err }},
+		{"EncryptDefault", func() error { _, err := EncryptDefault(interopEncPubHex, ""); return err }},
 		{"EncryptSign", func() error {
-			_, err := EncryptSign("", interopEncPubHex, interopSigPrivHex, false)
+			_, err := EncryptSign(interopEncPubHex, interopSigPrivHex, "", false)
 			return err
 		}},
 		{"EncryptSignDefault", func() error {
-			_, err := EncryptSignDefault("", interopEncPubHex, interopSigPrivHex)
+			_, err := EncryptSignDefault(interopEncPubHex, interopSigPrivHex, "")
 			return err
 		}},
 		{"EncryptSignWithHexKeys", func() error {
-			_, err := EncryptSignWithHexKeys("", interopEncPubHex, interopSigPrivHex)
+			_, err := EncryptSignWithHexKeys(interopEncPubHex, interopSigPrivHex, "")
 			return err
 		}},
 		{"EncryptSignWithBase64Keys", func() error {
-			_, err := EncryptSignWithBase64Keys("", pubB64, privB64)
+			_, err := EncryptSignWithBase64Keys(pubB64, privB64, "")
 			return err
 		}},
 		{"EncryptSignWithSameFormatKeys", func() error {
-			_, err := EncryptSignWithSameFormatKeys("", interopEncPubHex, interopSigPrivHex)
+			_, err := EncryptSignWithSameFormatKeys(interopEncPubHex, interopSigPrivHex, "")
 			return err
 		}},
 	}
@@ -167,8 +167,8 @@ func TestSM4_GCMAuthTypedError(t *testing.T) {
 
 // TestVersionReports150 keeps the probe's meta.version derivable from the
 // library constant so the vector stamp cannot drift from the release.
-func TestVersionReports150(t *testing.T) {
-	if Version != "1.5.0" {
-		t.Fatalf("Version = %q, want 1.5.0", Version)
+func TestVersionReports180(t *testing.T) {
+	if Version != "1.8.0" {
+		t.Fatalf("Version = %q, want 1.8.0", Version)
 	}
 }

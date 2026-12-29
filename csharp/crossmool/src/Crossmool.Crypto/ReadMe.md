@@ -1,20 +1,184 @@
-下游使用方式：
-<!-- .csproj 中引用 -->
-<PackageReference Include="Crossmool.Crypto" Version="1.5.0" />
-或发布到 NuGet.org / 私有 feed 后：
-dotnet add package Crossmool.Crypto
+# Crossmool.Crypto
 
-## 安全边界（1.5.0）
+跨语言国密工具箱的 .NET 实现：SM2 / SM3 / SM4（GCM），与 Java、Go、Python、JS、C、C++、Rust 七个实现**逐字节互通**。
 
-本节显式声明本库**不能**提供的安全保证，属于使用契约的一部分。库的定位是"算法正确 + 格式互通"，不是"密钥驻留合规"的密码机。
+- 密钥/密文/签名/摘要全部是**可直接存库、可直接跨服务传输**的字符串（HEX 默认，Base64 可选）
+- 没有"选哪个格式""要不要 DER""Padding 怎么填"这类决定：默认值就是互通值
+- 目标框架 `net8.0`；唯一依赖 `BouncyCastle.Cryptography` 2.6.2（`dotnet add package` 时自动还原，无需手动引用）
 
-- **托管堆上的密钥无法保证擦除。** 私钥、SM4 密钥、HMAC 密钥都以 `byte[]` 形式存在于 .NET 托管堆中；即使显式清零，GC 也可能在此前完成过一次堆压缩/复制，或在清除后仍有历史副本残留在未回收的代际空间、LOH、`Pinned` 缓冲区、JIT 栈帧以及进程转储/核心转储中。`SecureString`、`ArrayPool` 归还、`CryptographicOperations.ZeroMemory` 只能缩小窗口，**不能证明**密钥已从进程内存中消失。
-- **`string` 不可变，明文与密钥可能长期驻留。** 所有接收/返回 `string` 的重载（`encrypt(string, ...)`、`decrypt(...)`、`sign(string, ...)`、`EncryptGcmString`、各 `*ToHex`/`*ToBase64` 等）都会让明文、私钥或导出密钥以不可变字符串形式停留在托管堆上，其生命周期由 GC 决定，调用方**无法主动清零**；字符串还会被 intern 池、调试器快照、序列化缓冲与日志管线二次复制。
-- **建议的用法.** 对密钥与敏感明文优先使用 `byte[]` / `Span<byte>` 重载，并在使用后立刻 `CryptographicOperations.ZeroMemory(buffer)` 或 `Array.Clear` 清零；不要把私钥/明文放进 `string`、异常消息、日志或序列化对象；解密结果尽量以 `byte[]` 处理，避免 `decryptToString` 这类入口处理高敏感数据。进程侧仍应依赖操作系统级保护（最小权限、禁用转储、内存加密、硬件密钥库/KMS/HSM）。
-- **适用性结论.** 本库**不适用于**要求"密钥最小驻留 / 密钥不可恢复擦除"的强合规场景（例如需要 FIPS 140-3 或国内商用密码检测中关于密钥生命周期的明确条款）。此类场景请把密钥保存在 HSM、TEE、智能卡或操作系统密钥库中，本库只承担报文加解密与签名验签的算法与格式职责。
+## 1.8.0 参数顺序变更（破坏性：只改顺序）
 
-1.5.0 同时收紧了三条行为契约：
+1.8.0 把 8 种语言的全部公开函数统一成同一套参数顺序：**密钥最前，数据其次，IV / 签名 / AAD 居中，编码开关垫底**。C# 此前那批"数据在前、密钥在后"的重载全部改成密钥在前——其它语言同样是本版拉齐的。方法名、返回类型、异常类型与线格式一律不变。
 
-- **空明文一律拒绝**：`encrypt` / `encryptSign` 遇到空明文抛 `ArgumentException("plaintext must not be empty", paramName)`；签名空消息仍然允许（签名不涉及明文封装）。
-- **格式判别显式化**：新增 `TextFormat { Auto, Hex, Base64 }`；`verifyDecrypt` / `decrypt` / SM4 `DecryptGcm` 均提供显式格式重载，显式指定时不做启发式，编码不符抛 `FormatException`（或认证失败抛 `SM2AuthenticationException`），不会静默返回错误明文。原有重载保持签名不变、内部走 `Auto`，`Auto` 的判定规则见 `TextFormat` 的 XML 文档。
-- **密钥解析异常收窄**：非法公钥/私钥按真实异常类型收窄并抛出带上下文的 `InvalidSM2PublicKeyException` / `InvalidSM2PrivateKeyException`（均继承 `ArgumentException`），不再用宽 `catch (Exception)` 把 `OutOfMemoryException` 等致命异常一并吞掉。
+| 旧调用（1.7.x） | 新调用（1.8.0） |
+|---|---|
+| `SM2Util.encrypt("hello", publicKey)` | `SM2Util.encrypt(publicKey, "hello")` |
+| `SM2Util.decrypt(cipher, privateKey)` | `SM2Util.decrypt(privateKey, cipher)` |
+| `SM2Util.signToHex("hello", privateKey)` | `SM2Util.signToHex(privateKey, "hello")` |
+| `SM2Util.verify("hello", signature, publicKey)` | `SM2Util.verify(publicKey, "hello", signature)` |
+| `SM2Util.encryptSign("hello", publicKey, privateKey)` | `SM2Util.encryptSign(publicKey, privateKey, "hello")` |
+| `SM2Util.verifyDecrypt(cipher, sig, signPublicKey, decPrivateKey)` | `SM2Util.verifyDecrypt(signPublicKey, decPrivateKey, cipher, sig)` |
+| `SM3Util.hmac("abc", hmacKey)` / `hmacToStr("abc", hmacKey)` | `SM3Util.hmac(hmacKey, "abc")` / `hmacToStr(hmacKey, "abc")` |
+| `SM3Util.hmacVerify("abc", hmacKey, mac)` | `SM3Util.hmacVerify(hmacKey, "abc", mac)` |
+| `SM4Util.EncryptGcm(key, plain, toBase64, aad)` | `SM4Util.EncryptGcm(key, plain, aad, toBase64)` |
+| `SM4Util.EncryptGcmWithIV(key, plain, iv, toBase64, aad)` | `SM4Util.EncryptGcmWithIV(key, plain, iv, aad, toBase64)` |
+| `SM4Util.EncryptGcmString(key, text, toBase64, aad)` | `SM4Util.EncryptGcmString(key, text, aad, toBase64)` |
+
+`SM4Util` 的 SM4-CBC / SM4-ECB 成员**本来就是 key 在前**（1.6.0 起），本版不变。
+
+> ⚠️ **同类型相邻参数换序，编译器不会报错**：`string,string`、`byte[],byte[]`、`bool,bool`
+> 换来换去完全能编译，`dotnet build` 一行警告都没有（现在连 CS0618 都只在弃用成员上出现），
+> 结果只是静默产出错误数据或抛 `CryptographicException`。必须逐个核对调用点。
+>
+> 完整迁移表见 [userdoc/1.8.0-release-notes.md](../../../../userdoc/1.8.0-release-notes.md)，
+> 规范原文见 [userdoc/1.8.0-canonical-api.md](../../../../userdoc/1.8.0-canonical-api.md)。
+
+## 安装
+
+```bash
+dotnet add package Crossmool.Crypto --version 1.8.0
+```
+
+或在 `.csproj` 里：
+
+```xml
+<ItemGroup>
+  <PackageReference Include="Crossmool.Crypto" Version="1.8.0" />
+</ItemGroup>
+```
+
+## 60 秒快速开始
+
+```csharp
+using Crossmool.Crypto;
+
+// 1. 生成密钥对（HEX：公钥 130 字符 04||X||Y，私钥 64 字符）
+var (publicKey, privateKey) = SM2Util.generateKeyPairHex();
+
+// 2. 加密 / 解密（key 在前）
+string cipher = SM2Util.encryptToHex(publicKey, "hello 国密");   // C1C3C2
+string plain  = SM2Util.decrypt(privateKey, cipher);             // "hello 国密"
+
+// 3. 签名 / 验签（签名是 DER 编码的 HEX；key 在前、签名在原文之后）
+string signature = SM2Util.signToHex(privateKey, "hello 国密");
+bool ok = SM2Util.verify(publicKey, "hello 国密", signature);     // true
+```
+
+> ⚠️ `verify` 是 **`(公钥, 原文, 签名)`**，8 种语言一致（1.8.0 起）。1.7.x 的 `(原文, 签名, 公钥)` 已作废；从旧文档或别的语言的老代码复制时，第一件事就是核对这三个参数顺序。
+
+## 常用操作
+
+```csharp
+// 加密并签名（一次调用，签名对象是"输出的密文串"，与其它 7 种语言完全一致）
+var (cipher2, sig) = SM2Util.encryptSign(publicKey, privateKey, "order=42");
+string back = SM2Util.verifyDecrypt(publicKey, privateKey, cipher2, sig);  // "order=42"
+
+// SM3 摘要（HEX，64 字符）与 HMAC-SM3（key 在前）
+string digest = SM3Util.digest("abc");
+string hmacKey = SM3Util.generateHmacKeyToStr();          // 32 字节 → 64 字符 HEX
+string mac = SM3Util.hmacToStr(hmacKey, "abc");
+bool macOk = SM3Util.hmacVerify(hmacKey, "abc", mac);     // true
+
+// SM4-GCM（只支持 GCM：12 字节 IV + 128 位 tag，输出 Hex(IV||CT||Tag)）
+byte[] key = SM4Util.ParseHexKey(SM4Util.GenerateKeyAsHex());
+string sm4Cipher = SM4Util.EncryptGcmString(key, "hello 国密");
+string sm4Plain  = SM4Util.DecryptGcmToString(key, sm4Cipher);
+```
+
+## SM4-GCM 可选 AAD（1.7.0 新增；`aad` 在 `iv` 之后、`toBase64` 之前）
+
+`aad`（附加认证数据）在 8 种语言里都是**居中可选参数**：位置在 `iv` 之后、`toBase64`
+之前（不传 IV 的变体就是明文之后）；不传 / `null` / 空数组 = 无 AAD，输出与不带 AAD 的
+旧接口**逐字节相同**；线格式不变，仍是 `Hex(IV[12]‖密文‖Tag[16])`，AAD 只进 Tag、不进密文，
+所以**不能随密文传给对端，必须由业务协议另行约定**（例如报文头里的 `orderId`）。
+AAD 不一致抛 `CryptographicException`，不会静默当成空 AAD，也不会解出错误明文。
+CBC / ECB **不支持** AAD。
+
+| 成员 | 用途 |
+|------|------|
+| `SM4Util.EncryptGcm(key, plaintext, aad, toBase64)` | 随机 IV 加密（`byte[]? aad`） |
+| `SM4Util.EncryptGcmWithIV(key, plaintext, iv, aad, toBase64)` | 固定 IV 加密 |
+| `SM4Util.EncryptGcmHex(key, plaintext, aad)` | 随机 IV、Hex 输出 |
+| `SM4Util.EncryptGcmString(key, plainText, aad, toBase64)` | 字符串明文；`aad` 亦可是 `string?`（按 UTF-8 取字节） |
+| `SM4Util.DecryptGcm(key, ciphertextEncoded, aad)` | 解密字节；亦有 `(…, aad, TextFormat)` |
+| `SM4Util.DecryptGcmFromHex(key, ciphertextHex, aad)` | 只吃 Hex 记录 |
+| `SM4Util.DecryptGcmToString(key, ciphertextEncoded, aad)` | 解密为字符串；亦有 `string? aad` / `(…, aad, TextFormat)` |
+
+```csharp
+byte[] aad = Encoding.UTF8.GetBytes("orderId=20261228");
+string sealedCipher = SM4Util.EncryptGcmString(key, "hello 国密", aad, false);
+string openedPlain  = SM4Util.DecryptGcmToString(key, sealedCipher, aad);
+```
+
+> `byte[] aad` 是**原始字节**，`string aad` 是**UTF-8 字面量**，两者不要混用。完整契约见
+> [userdoc/public_function_specification.md](../../../../userdoc/public_function_specification.md) §2.5。
+
+## 老系统兼容模式（SM4-CBC / SM4-ECB，1.6.0 新增）
+
+### SM4-CBC / SM4-ECB（⚠️ DEPRECATED，仅用于兼容老系统）
+
+**新项目禁止使用这两个模式，一律用 SM4-GCM；它们唯一的用途是对接十年前就固化 `SM4/CBC/PKCS7`、`SM4/ECB/PKCS7` 报文的老系统。** 弃用原因：没有完整性保护（无 MAC/认证标签），ECB 泄漏明文结构，CBC 存在填充预言与块重排风险；PKCS#7 的定长全量校验只是降低伤害，不构成安全认证。`SM4Util` 的 11 个 CBC/ECB 成员都带 `[Obsolete]`，调用处会产生 **CS0618 警告**——只在兼容入口用 `#pragma warning disable CS0618` / `#pragma warning restore CS0618` 局部消警，消警不等于安全。
+
+契约（以源码为准）：key 是 16 字节 `byte[]`（32 hex 字符先过 `SM4Util.ParseHexKey`）；填充固定 PKCS#7、块长 16，无选项；CBC 输出 `Hex(IV[16]‖密文)`、解密只吃一个字符串；ECB 输出 `Hex(密文)`、无 IV 且确定性；填充非法抛 `System.Security.Cryptography.CryptographicException`（inner 是 BouncyCastle 的 `InvalidCipherTextException`），**不返回部分明文**；长度或 hex 非法抛 `ArgumentException`。**CBC/ECB 只有 Hex 一条编码路径，与另外 7 种语言一致；Base64 只存在于 SM4-GCM。** 唯一**不带** `[Obsolete]` 的 CBC 相关成员是 `SM4Util.GenerateCbcIv()`（16 字节随机 IV，随机数生成不决定模式；GCM 的 12 字节 IV 不能用于 CBC）。完整成员表与示例见仓库根 [ReadMe.md](../../ReadMe.md)，契约权威版本见 [userdoc/sm4-cbc-ecb-spec.md](../../../../userdoc/sm4-cbc-ecb-spec.md)，向量见 [testcase/sm4-modes/vectors.json](../../../../testcase/sm4-modes/vectors.json)。
+
+```csharp
+using System.Text;
+using Crossmool.Crypto;
+
+byte[] key = SM4Util.ParseHexKey("0123456789abcdeffedcba9876543210");
+
+#pragma warning disable CS0618   // 仅兼容老系统
+string cbc  = SM4Util.EncryptCbc(key, Encoding.UTF8.GetBytes("hello 国密 CBC")); // 随机 IV，Hex(IV‖C)
+byte[] back = SM4Util.DecryptCbc(key, cbc);                                      // 只吃 Hex 字符串
+string text = SM4Util.DecryptCbcToString(key, cbc);
+string ecb  = SM4Util.EncryptEcb(key, Encoding.UTF8.GetBytes("hello 国密 CBC")); // 确定性，Hex(C)
+byte[] ecbBack = SM4Util.DecryptEcb(key, ecb);
+#pragma warning restore CS0618
+
+// 固定 IV 只用于复现向量（生产用随机 IV）：
+byte[] iv  = SM4Util.ParseHexKey("000102030405060708090a0b0c0d0e0f");
+#pragma warning disable CS0618
+string kat = SM4Util.EncryptCbcHex(key, Encoding.UTF8.GetBytes("hello 国密 CBC"), iv);
+#pragma warning restore CS0618
+
+System.Console.WriteLine($"{text} | {Encoding.UTF8.GetString(back)} | {ecb} | {ecbBack.Length} | {kat}");
+```
+
+## 格式约定（与其它语言一致，不需要自己决定）
+
+| 项目 | 约定 |
+| --- | --- |
+| SM2 公钥 | 非压缩点 `04‖X‖Y`，HEX 130 字符（也接受 DER/Base64 输入） |
+| SM2 私钥 | 裸标量 64 字符 HEX（也接受 PKCS#8 输入） |
+| 密文顺序 | **C1C3C2**（`C1‖C3‖C2`，非 SM2 旧标准的 C1C2C3） |
+| 签名 | DER 编码后转 HEX（8 种语言一致） |
+| USER_ID | `1234567812345678`（固定，签名/验签两端必须相同） |
+| SM4 | 默认且推荐 GCM：12 字节随机 IV、128 位 tag，`Hex(IV‖CT‖Tag)`；CBC/ECB 仅兼容老系统（已弃用，见上节） |
+| 字符集 | 默认 UTF-8；输出默认 HEX，可选 Base64 |
+
+## 安全边界（1.5.0 起显式声明，属于使用契约）
+
+- **托管堆上的密钥无法保证擦除。** 私钥、SM4 密钥、HMAC 密钥都以 `byte[]` 形式存在于托管堆；GC 可能已复制、或清除后仍有历史副本残留在各代空间、LOH、栈帧与进程转储中。`CryptographicOperations.ZeroMemory` 只能缩小窗口，**不能证明**密钥已从进程内存消失。
+- **`string` 不可变，明文与密钥可能长期驻留。** 所有接受/返回 `string` 的重载都会让明文或密钥以不可变字符串停留在托管堆，生命周期由 GC 决定，调用方**无法主动清零**。
+- **建议用法：** 密钥与敏感明文优先用 `byte[]` 重载，用完立刻 `CryptographicOperations.ZeroMemory(...)`；不要把私钥/明文写进 `string`、异常消息、日志或序列化对象。
+- **适用性结论：** 本库**不适用于**要求"密钥最小驻留 / 不可恢复擦除"的强合规场景（如 FIPS 140-3 或商用密码检测中的密钥生命周期条款）。此类场景请把密钥放在 HSM / TEE / 智能卡 / 操作系统密钥库，本库只承担算法与格式职责。
+
+## 1.5.0 起的三条行为契约
+
+- **空明文一律拒绝**：`encrypt` / `encryptSign` 遇到空明文抛 `ArgumentException("plaintext must not be empty", paramName)`；签名空消息仍然允许。
+- **格式判别显式化**：`TextFormat { Auto, Hex, Base64 }`；显式指定时不做启发式，编码不符抛 `FormatException`（认证失败抛 `SM2AuthenticationException`），不会静默返回错误明文。
+- **密钥解析异常收窄**：非法公钥/私钥抛 `InvalidSM2PublicKeyException` / `InvalidSM2PrivateKeyException`（均继承 `ArgumentException`），不再用宽 `catch (Exception)` 吞掉致命异常。
+
+## 常见坑
+
+- `SM4Util` 的方法名是 **PascalCase**（`EncryptGcmString`），而 `SM2Util` / `SM3Util` 是 camelCase —— 这是历史命名，1.5.1 未改名以免破坏已有代码。
+- SM4 不接受 `string` 密钥：先 `SM4Util.ParseHexKey(hex)` 得到 `byte[16]`（长度不是 16 字节会直接抛异常，不会静默截断）。
+- 解密跨语言数据时，若对方用 C1C2C3 顺序，本库不会自动识别，会以解密失败告终——请让对方改成 C1C3C2。
+
+## 变更记录
+
+- **1.8.0**：**破坏性：仅参数顺序。** 全部 SM2/SM3 公开成员改为**密钥在前、数据在后、签名在原文之后**；SM4-GCM 的 AAD 重载改为 `(key, plaintext[, iv], aad, toBase64)`（1.7.0 里 `aad` 排在 `toBase64` 之后）。方法名、重载数量、返回类型、异常类型与全部线格式不变；1.7.x 与 1.8.0 的密文/签名逐字节一致。迁移表见 [userdoc/1.8.0-release-notes.md](../../../../userdoc/1.8.0-release-notes.md)，规范见 [userdoc/1.8.0-canonical-api.md](../../../../userdoc/1.8.0-canonical-api.md)。
+- **1.7.0**：SM4-GCM 新增**可选 AAD**。AAD 只进 Tag、不进线格式（仍是 `Hex(IV‖CT‖Tag)`），不带 AAD 的输出与旧接口逐字节相同。
+- **1.6.0**：新增 SM4-CBC / SM4-ECB，均标 `[Obsolete]`（CS0618 警告），仅用于兼容固化 `SM4/CBC/PKCS7`、`SM4/ECB/PKCS7` 的老系统；新项目一律用 SM4-GCM。GCM 行为与线格式不变。
+- **1.5.1**：`SM4Util` 保持 PascalCase 命名，未改名以免破坏已有代码。
+- **1.5.0**：显式声明安全边界与三条行为契约（空明文拒绝、`TextFormat` 显式判别、密钥解析异常收窄）。

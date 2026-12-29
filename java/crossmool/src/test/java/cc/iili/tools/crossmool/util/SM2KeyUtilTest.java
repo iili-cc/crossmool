@@ -174,4 +174,46 @@ class SM2KeyUtilTest {
         assertArrayEquals(scalar, SM2KeyUtil.privateKeyToRawBytes(params));
     }
 
+    /**
+     * 合法私钥标量范围是 1 <= d <= n-2。上限有密码学原因：SM2 签名要用 (1+d)^-1 mod n，
+     * d = n-1 时 1+d ≡ 0 (mod n) 没有逆元，密钥根本签不了名，必须在入口拒绝
+     * （而不是在签名计算里抛 ArithmeticException: BigInteger not invertible）。
+     */
+    @Test
+    void privateScalarNMinusOneIsRejected() {
+        BigInteger n = SM2KeyUtil.getECDomainParameters().getN();
+        byte[] nMinusOne = toFixed32(n.subtract(BigInteger.TWO).add(BigInteger.ONE));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> SM2KeyUtil.convertRawBytesToECPrivateKeyParameters(nMinusOne));
+        assertTrue(error.getMessage().contains("[1, n-2]"), error.getMessage());
+
+        IllegalArgumentException nError = assertThrows(IllegalArgumentException.class,
+                () -> SM2KeyUtil.convertRawBytesToECPrivateKeyParameters(toFixed32(n)));
+        assertTrue(nError.getMessage().contains("[1, n-2]"), nError.getMessage());
+
+        IllegalArgumentException zeroError = assertThrows(IllegalArgumentException.class,
+                () -> SM2KeyUtil.convertRawBytesToECPrivateKeyParameters(new byte[32]));
+        assertTrue(zeroError.getMessage().contains("[1, n-2]"), zeroError.getMessage());
+    }
+
+    /** d = 1 与 d = n-2 是合法端点，必须照常接受。 */
+    @Test
+    void privateScalarEndpointsAreAccepted() {
+        BigInteger n = SM2KeyUtil.getECDomainParameters().getN();
+        assertEquals(BigInteger.ONE,
+                SM2KeyUtil.convertRawBytesToECPrivateKeyParameters(toFixed32(BigInteger.ONE)).getD());
+        assertEquals(n.subtract(BigInteger.TWO),
+                SM2KeyUtil.convertRawBytesToECPrivateKeyParameters(
+                        toFixed32(n.subtract(BigInteger.TWO))).getD());
+    }
+
+    private static byte[] toFixed32(BigInteger value) {
+        byte[] raw = value.toByteArray();
+        byte[] out = new byte[32];
+        int copy = Math.min(raw.length, 32);
+        System.arraycopy(raw, raw.length - copy, out, 32 - copy, copy);
+        return out;
+    }
+
 }

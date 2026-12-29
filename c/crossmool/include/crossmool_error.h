@@ -16,6 +16,26 @@
   #define CROSSMOOL_API
 #endif
 
+/* 弃用标注（1.6.0）
+ *
+ * 用于标记"仅为兼容老系统而保留"的接口：SM4-CBC / SM4-ECB。
+ * 这两种模式没有完整性保护，新项目禁止使用；编译器会在调用点直接告警，
+ * 让接手的人一眼看到风险，而不是去翻文档。
+ * 需要在本库内部或测试里使用（逐项验证历史向量）时，可定义
+ * CROSSMOOL_ALLOW_DEPRECATED 关闭告警。
+ */
+#ifndef CROSSMOOL_ALLOW_DEPRECATED
+  #if defined(_MSC_VER)
+    #define CROSSMOOL_DEPRECATED(msg) __declspec(deprecated(msg))
+  #elif defined(__GNUC__) || defined(__clang__)
+    #define CROSSMOOL_DEPRECATED(msg) __attribute__((deprecated(msg)))
+  #else
+    #define CROSSMOOL_DEPRECATED(msg)
+  #endif
+#else
+  #define CROSSMOOL_DEPRECATED(msg)
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

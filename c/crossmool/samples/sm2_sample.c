@@ -63,9 +63,9 @@ int main(void)
     printf(">>> 2. 加密并签名 → 验签并解密（先加密再签名，先验签再解密）\n");
 
     crossmool_sm2_cipher_sig_pair_t *pair = NULL;
-    ret = crossmool_sm2_encrypt_sign(original_content, NULL,
-                                      keypair1->public_key_hex,
-                                      keypair2->private_key_hex, &pair);
+    ret = crossmool_sm2_encrypt_sign(keypair1->public_key_hex,
+                                      keypair2->private_key_hex,
+                                      original_content, NULL, &pair);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
         goto cleanup_pair;
@@ -75,9 +75,10 @@ int main(void)
     printf("  Signature  ::: %s\n\n", pair->signature_hex);
 
     char *verify_decrypt = NULL;
-    ret = crossmool_sm2_verify_decrypt(pair->ciphertext_hex, pair->signature_hex,
-                                        keypair2->public_key_hex,
+    ret = crossmool_sm2_verify_decrypt(keypair2->public_key_hex,
                                         keypair1->private_key_hex,
+                                        pair->ciphertext_hex,
+                                        pair->signature_hex,
                                         NULL, &verify_decrypt);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
@@ -94,8 +95,8 @@ int main(void)
     printf(">>> 3. 公钥加密 → 私钥解密\n");
 
     char *ciphertext = NULL;
-    ret = crossmool_sm2_encrypt(original_content, NULL,
-                                 keypair1->public_key_hex, &ciphertext);
+    ret = crossmool_sm2_encrypt(keypair1->public_key_hex, original_content, NULL,
+                                 &ciphertext);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
         goto cleanup_pair;
@@ -104,7 +105,7 @@ int main(void)
     printf("  EncryptedContent ::: %.150s...\n", ciphertext);
 
     char *decrypted = NULL;
-    ret = crossmool_sm2_decrypt(ciphertext, keypair1->private_key_hex,
+    ret = crossmool_sm2_decrypt(keypair1->private_key_hex, ciphertext,
                                  NULL, &decrypted);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
@@ -123,8 +124,8 @@ int main(void)
     printf(">>> 4. 私钥签名 → 公钥验签\n");
 
     char *signature_hex = NULL;
-    ret = crossmool_sm2_sign(original_content, NULL,
-                              keypair2->private_key_hex, &signature_hex);
+    ret = crossmool_sm2_sign(keypair2->private_key_hex, original_content, NULL,
+                              &signature_hex);
     if (ret != CROSSMOOL_SUCCESS) {
         printf("Error: %s\n", crossmool_error_string(ret));
         goto cleanup_pair;
@@ -132,9 +133,9 @@ int main(void)
 
     printf("  ContentSignature ::: %s\n", signature_hex);
 
-    int verify_result = crossmool_sm2_verify(original_content, NULL,
-                                              signature_hex,
-                                              keypair2->public_key_hex);
+    int verify_result = crossmool_sm2_verify(keypair2->public_key_hex,
+                                              original_content, NULL,
+                                              signature_hex);
     printf("  WhetherVerifyEqualsOriginalContent ::: %s\n\n",
            verify_result == 1 ? "true" : "false");
 

@@ -157,7 +157,10 @@ public class SM2KeyUtil {
 
     /**
      * Convert a raw 32-byte SM2 private scalar to BC parameters.
-     * Validates that the scalar lies in [1, n-1].
+     * Validates that the scalar lies in [1, n-2] (GB/T 32918.1). The upper bound is not
+     * cosmetic: SM2 signing needs the inverse of (1 + d) mod n, and d = n-1 gives
+     * (1 + d) ≡ 0 mod n, so such a key can never sign. It is rejected here, with a clear
+     * message, instead of failing later inside the signature computation.
      */
     public static ECPrivateKeyParameters convertRawBytesToECPrivateKeyParameters(byte[] rawPrivateKey) {
         if (!isRawPrivateKey(rawPrivateKey)) {
@@ -165,8 +168,9 @@ public class SM2KeyUtil {
         }
         BigInteger d = new BigInteger(1, rawPrivateKey);
         BigInteger n = getECDomainParameters().getN();
-        if (d.signum() <= 0 || d.compareTo(n) >= 0) {
-            throw new IllegalArgumentException("Invalid SM2 private scalar: out of range [1, n-1]");
+        if (d.signum() <= 0 || d.compareTo(n.subtract(java.math.BigInteger.ONE)) >= 0) {
+            throw new IllegalArgumentException(
+                    "Invalid SM2 private scalar: out of range [1, n-2] (d = n-1 cannot produce the SM2 signature inverse of 1+d)");
         }
         return new ECPrivateKeyParameters(d, getECDomainParameters());
     }
@@ -577,8 +581,9 @@ public class SM2KeyUtil {
         ECPrivateKey ecPrivateKey = (ECPrivateKey) privateKey;
         BigInteger d = ecPrivateKey.getD();
         BigInteger n = getECDomainParameters().getN();
-        if (d == null || d.signum() <= 0 || d.compareTo(n) >= 0) {
-            throw new IllegalArgumentException("Invalid SM2 private scalar in PKCS#8 DER");
+        if (d == null || d.signum() <= 0 || d.compareTo(n.subtract(java.math.BigInteger.ONE)) >= 0) {
+            throw new IllegalArgumentException(
+                    "Invalid SM2 private scalar in PKCS#8 DER: out of range [1, n-2]");
         }
         return new ECPrivateKeyParameters(d, getECDomainParameters());
     }

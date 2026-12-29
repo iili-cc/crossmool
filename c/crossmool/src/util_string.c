@@ -61,7 +61,22 @@ int crossmool_string_to_bytes(const char* str, const char* charset, unsigned cha
     }
     
     size_t str_len = strlen(str);
-    
+
+    /* 空输入必须走成功路径：malloc(0) 允许返回 NULL（C 标准实现自由），
+     * 旧代码把那个 NULL 当成 MEMORY_ALLOC，导致空串无法处理（SM3 空摘要、
+     * SM2 空消息签名/验签都会在空输入上失败）。这里统一返回一块 1 字节的
+     * "零长度"结果：*data_len == 0，*data 非 NULL 且内容为 '\0'，调用方
+     * free() 合法。所有字符集在空输入下语义相同，故在 switch 之前处理。 */
+    if (str_len == 0) {
+        *data = (unsigned char*)malloc(1);
+        if (*data == NULL) {
+            return CROSSMOOL_ERR_MEMORY_ALLOC;
+        }
+        (*data)[0] = 0;
+        *data_len = 0;
+        return CROSSMOOL_SUCCESS;
+    }
+
     switch (type) {
         case CHARSET_UTF8:
         case CHARSET_ISO88591:
@@ -209,4 +224,17 @@ int crossmool_bytes_to_string(const unsigned char* data, size_t data_len,
 void crossmool_cleanup(void) {
     // 当前版本无需清理全局资源
     (void)0;
+}
+
+/**
+ * Portable strdup: _strdup() only exists on MSVC, so the keypair views used it
+ * would not compile with MinGW/GCC/Clang.
+ */
+char* crossmool_strdup(const char* s) {
+    if (s == NULL) return NULL;
+    size_t len = strlen(s);
+    char* copy = (char*)malloc(len + 1);
+    if (copy == NULL) return NULL;
+    memcpy(copy, s, len + 1);
+    return copy;
 }

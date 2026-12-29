@@ -46,7 +46,7 @@ namespace Crossmool.Crypto
 
         #region HMAC
 
-        public static byte[] hmac(byte[] data, byte[] key)
+        public static byte[] hmac(byte[] key, byte[] data)
         {
             if (key == null) throw new ArgumentNullException(nameof(key));
             if (data == null) throw new ArgumentNullException(nameof(data));
@@ -59,40 +59,41 @@ namespace Crossmool.Crypto
             return output;
         }
 
-        public static byte[] hmac(string data, string key)
+        /// <summary>
+        /// HMAC-SM3（字符串重载）。跨语言契约（1.7.0 起，8 种语言一致）：
+        /// data 一律按 UTF-8 原样取字节，不做 Hex/Base64 探测（"deadbeef"
+        /// 就是 8 个字符，不是 4 个字节）；空字符串合法。
+        /// key 先按 Hex 解码，不是合法 Hex 时按标准 Base64 解码，
+        /// 两者都不是则抛 ArgumentException，绝不退化为 UTF-8。
+        /// </summary>
+        public static byte[] hmac(string key, string data)
         {
-            if (string.IsNullOrWhiteSpace(key)) throw new ArgumentException("Key cannot be empty", nameof(key));
-            if (string.IsNullOrWhiteSpace(data)) throw new ArgumentException("Data cannot be empty", nameof(data));
+            if (data == null) throw new ArgumentNullException(nameof(data));
+            if (string.IsNullOrEmpty(key)) throw new ArgumentException("Key cannot be empty", nameof(key));
 
-            byte[] keyBytes = EncodingUtils.ParseBase64OrHex(key);
-            byte[] dataBytes;
-            if (EncodingUtils.LooksLikeHex(data))
+            byte[] keyBytes;
+            try
             {
-                dataBytes = EncodingUtils.FromHex(data);
+                keyBytes = EncodingUtils.ParseBase64OrHex(key);
             }
-            else
+            catch (FormatException)
             {
-                try
-                {
-                    dataBytes = EncodingUtils.FromBase64(data);
-                }
-                catch (FormatException)
-                {
-                    dataBytes = EncodingUtils.Utf8GetBytes(data);
-                }
+                // 契约：key 既不是 Hex 也不是 Base64 时报错，绝不退化为 UTF-8。
+                throw new ArgumentException("Key for HMAC-SM3 must be Hex string or Base64 string", nameof(key));
             }
-            return hmac(dataBytes, keyBytes);
+            byte[] dataBytes = EncodingUtils.Utf8GetBytes(data);
+            return hmac(keyBytes, dataBytes);
         }
 
-        public static string hmacToStr(byte[] data, byte[] key, bool toBase64 = false)
+        public static string hmacToStr(byte[] key, byte[] data, bool toBase64 = false)
         {
-            var result = hmac(data, key);
+            var result = hmac(key, data);
             return toBase64 ? EncodingUtils.ToBase64(result) : EncodingUtils.ToHex(result);
         }
 
-        public static string hmacToStr(string data, string key, bool toBase64 = false)
+        public static string hmacToStr(string key, string data, bool toBase64 = false)
         {
-            var result = hmac(data, key);
+            var result = hmac(key, data);
             return toBase64 ? EncodingUtils.ToBase64(result) : EncodingUtils.ToHex(result);
         }
 
@@ -125,11 +126,11 @@ namespace Crossmool.Crypto
         /// both are decoded to bytes and compared with <see cref="CryptographicOperations.FixedTimeEquals"/>,
         /// so the comparison does not leak timing information about the MAC.
         /// </summary>
-        public static bool hmacVerify(string data, string key, string receivedHmac)
+        public static bool hmacVerify(string key, string data, string receivedHmac)
         {
             if (receivedHmac == null) return false;
 
-            var expected = hmac(data, key);
+            var expected = hmac(key, data);
             if (!TryDecodeMac(receivedHmac, out var provided)) return false;
 
             // FixedTimeEquals returns false for length mismatches without early-exiting

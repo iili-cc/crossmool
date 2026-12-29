@@ -40,9 +40,15 @@ Please read the /userdoc/public_function_split_by_functions.md
 HMAC-SM3输出原始32字节
 
 对称算法SM4:
-1.根据官方建议，分组密码的工作模式只支持GCM(Galois/Counter Mode)；
-2.GCM-IV为12字节；
-3.
+1.工作模式默认且唯一推荐 GCM(Galois/Counter Mode)，新项目只允许用 GCM；
+2.GCM-IV为12字节，输出 Hex(IV‖密文‖Tag)；
+3.额外提供 SM4-CBC / SM4-ECB 两种**已弃用（⚠️ DEPRECATED）**的兼容模式：它们存在的唯一理由是
+  对接十年前把 `SM4/CBC/PKCS5Padding`、`SM4/ECB/PKCS5Padding` 模式固化进报文、且控制权不在你这边的
+  老系统。两种模式都没有完整性保护，ECB 还会泄漏明文结构，CBC 存在填充预言风险，**禁止在新项目中使用**。
+  线格式固定（8 种语言完全一致）：CBC 输出 `Hex(IV[16]‖密文)`、ECB 输出 `Hex(密文)`，填充固定 PKCS#7，
+  **只认 Hex，没有 Base64 开关**（Base64 只在 SM4-GCM 上提供）；跨语言加解密不需要再协商任何编码参数。
+  线格式契约、填充规则、8 语言函数名与固定测试向量见 `userdoc/sm4-cbc-ecb-spec.md` 与
+  `testcase/sm4-modes/vectors.json`。
 
 #### 参与贡献
 just accepts issues & suggestions. (It means does not accept CODE right now, because It will change the LICENSE in the future.)

@@ -5,6 +5,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* 测试套件必须能调用 CBC/ECB 来验证历史向量；库内/测试内显式关闭弃用告警，
+ * 生产调用方不会定义这个宏，因此他们仍会收到编译器告警。 */
+#define CROSSMOOL_ALLOW_DEPRECATED
 #include "crossmool.h"
 
 static int total = 0;
@@ -69,6 +73,37 @@ static void test_util(void) {
     TEST("string_to_bytes len", sb_len == 4 && sb_data != NULL);
     free(sb_data);
 
+    /* REGRESSION P2-2: 空串必须成功。旧代码 malloc(0) 可能返回 NULL 并被当成
+     * MEMORY_ALLOC，空串在 UTF-8 / UTF-16LE / GB2312 等所有字符集上都失败。 */
+    {
+        const char* empty_charsets[] = {NULL, "UTF-8", "UTF-16LE", "UTF-16BE", "GB2312"};
+        for (size_t k = 0; k < sizeof(empty_charsets) / sizeof(empty_charsets[0]); k++) {
+            unsigned char* e_data = NULL;
+            size_t e_len = 123;
+            char label[96];
+            snprintf(label, sizeof(label), "string_to_bytes empty (%s)",
+                     empty_charsets[k] ? empty_charsets[k] : "default");
+            TEST(label, crossmool_string_to_bytes("", empty_charsets[k], &e_data, &e_len)
+                             == CROSSMOOL_SUCCESS);
+            snprintf(label, sizeof(label), "string_to_bytes empty len (%s)",
+                     empty_charsets[k] ? empty_charsets[k] : "default");
+            TEST(label, e_len == 0);
+            snprintf(label, sizeof(label), "string_to_bytes empty data (%s)",
+                     empty_charsets[k] ? empty_charsets[k] : "default");
+            TEST(label, e_data != NULL);
+            free(e_data);
+        }
+
+        unsigned char* e_rt = NULL;
+        size_t e_rt_len = 0;
+        char* e_str = NULL;
+        TEST("empty bytes -> empty string",
+             crossmool_bytes_to_string((const unsigned char*)"", 0, NULL, &e_str)
+                 == CROSSMOOL_SUCCESS && e_str != NULL && e_str[0] == '\0');
+        free(e_str);
+        (void)e_rt; (void)e_rt_len;
+    }
+
     /* version */
     const char* ver = crossmool_version();
     TEST("version not null", ver != NULL);
@@ -113,6 +148,71 @@ static void test_util(void) {
     TEST("base64_decode empty", crossmool_base64_decode("", &empty, &empty_len) == CROSSMOOL_SUCCESS);
     TEST("base64_decode empty len", empty_len == 0);
     free(empty);
+
+    /* ----------------------------------------------------------------
+     * RFC 4648 hardening (P2-3): padding optional, URL-safe alphabet,
+     * edge whitespace allowed, illegal/internal characters rejected.
+     * ---------------------------------------------------------------- */
+    struct { const char* in; const char* out; size_t out_len; } b64_lenient[] = {
+        /* 填充可选（§3.2） */
+        {"SGVsbG8",  "Hello", 5},
+        {"TWE",      "Ma",    2},
+        {"TQ",       "M",     1},
+        {"TWFuTWE",  "ManMa", 5},
+        /* URL-safe 字母表（§5）：- = 62, _ = 63；与标准 "+/+/" 等价 */
+        {"-_-_",     "\xfb\xff\xbf", 3},
+        {"+/+/",     "\xfb\xff\xbf", 3},
+        /* 首尾空白/制表符允许出现 */
+        {"  SGVsbG8=\t\r\n", "Hello", 5},
+        {"\n\tTWFuTWE=\n",   "ManMa", 5},
+    };
+    for (size_t k = 0; k < sizeof(b64_lenient) / sizeof(b64_lenient[0]); k++) {
+        unsigned char* d = NULL;
+        size_t dl = 0;
+        char label[96];
+        snprintf(label, sizeof(label), "base64_decode lenient %s", b64_lenient[k].in);
+        TEST(label, crossmool_base64_decode(b64_lenient[k].in, &d, &dl) == CROSSMOOL_SUCCESS);
+        snprintf(label, sizeof(label), "base64_decode lenient %s len", b64_lenient[k].in);
+        TEST(label, dl == b64_lenient[k].out_len);
+        snprintf(label, sizeof(label), "base64_decode lenient %s data", b64_lenient[k].in);
+        TEST(label, d != NULL && memcmp(d, b64_lenient[k].out, b64_lenient[k].out_len) == 0);
+        free(d);
+    }
+
+    /* 负向：非法字符与内部空白必须报错，不能被静默丢弃 */
+    struct { const char* in; const char* why; } b64_bad[] = {
+        {"SGVs bG8=",      "internal space"},
+        {"SGVs\tbG8=",     "internal tab"},
+        {"SGVs\nbG8=",     "internal newline"},
+        {"SGVsbG8*",       "illegal symbol"},
+        {"SGVsbG8-_@",     "illegal symbol after url-safe"},
+        {"=====",          "more than two pad chars"},
+        {"SGV=sbG8",       "padding not at tail"},
+        {"\x80\x81\x82\x83", "non-ascii bytes"},
+        {"TWFuT",          "1-char remainder"},
+    };
+    for (size_t k = 0; k < sizeof(b64_bad) / sizeof(b64_bad[0]); k++) {
+        unsigned char* d = NULL;
+        size_t dl = 0;
+        char label[96];
+        snprintf(label, sizeof(label), "base64_decode rejects %s", b64_bad[k].why);
+        TEST(label, crossmool_base64_decode(b64_bad[k].in, &d, &dl)
+                         == CROSSMOOL_ERR_FORMAT_CONVERSION);
+        free(d);
+    }
+
+    /* URL-safe 与标准字母表必须解出同一份字节 */
+    {
+        unsigned char* std_out = NULL;
+        unsigned char* url_out = NULL;
+        size_t std_len = 0, url_len = 0;
+        int std_ok = crossmool_base64_decode("+/+/", &std_out, &std_len) == CROSSMOOL_SUCCESS;
+        int url_ok = crossmool_base64_decode("-_-_", &url_out, &url_len) == CROSSMOOL_SUCCESS;
+        TEST("base64 url-safe == standard",
+             std_ok && url_ok && std_len == url_len && std_len == 3 &&
+             memcmp(std_out, url_out, 3) == 0);
+        free(std_out); free(url_out);
+    }
 }
 
 /* ================================================================
@@ -145,7 +245,18 @@ static void test_sm2_keypair(void) {
     TEST("generate_keypair_hex", crossmool_sm2_generate_keypair_hex(&kh) == CROSSMOOL_SUCCESS);
     TEST("kp_hex private", kh.private_key != NULL && strlen(kh.private_key) == 64);
     TEST("kp_hex public",  kh.public_key  != NULL && strlen(kh.public_key) == 130);
-    free(kh.private_key); free(kh.public_key);
+    /* 1.5.1: the `_hex` view must be populated by the `_hex` generator too */
+    TEST("generate_keypair_hex fills private_key_hex",
+         kh.private_key_hex != NULL && strlen(kh.private_key_hex) == 64);
+    TEST("generate_keypair_hex fills public_key_hex",
+         kh.public_key_hex != NULL && strlen(kh.public_key_hex) == 130);
+    TEST("generate_keypair_hex views match payload",
+         kh.private_key_hex && kh.private_key && strcmp(kh.private_key_hex, kh.private_key) == 0);
+    crossmool_sm2_keypair_cleanup(&kh);
+    TEST("keypair_cleanup clears members",
+         kh.private_key == NULL && kh.public_key == NULL &&
+         kh.private_key_hex == NULL && kh.public_key_hex == NULL);
+    crossmool_sm2_keypair_cleanup(&kh);   /* must be idempotent */
 
     /* struct 直传版本 -- Base64 */
     crossmool_sm2_keypair_t kb;
@@ -153,7 +264,35 @@ static void test_sm2_keypair(void) {
     TEST("generate_keypair_base64", crossmool_sm2_generate_keypair_base64(&kb) == CROSSMOOL_SUCCESS);
     TEST("kp_b64 private", kb.private_key != NULL);
     TEST("kp_b64 public",  kb.public_key  != NULL);
-    free(kb.private_key); free(kb.public_key);
+    TEST("generate_keypair_base64 fills views",
+         kb.private_key_base64 != NULL && kb.public_key_base64 != NULL);
+    crossmool_sm2_keypair_cleanup(&kb);
+
+    /* 私钥标量范围 1 <= d <= n-2：d = n-1 时 1+d ≡ 0 (mod n) 无逆元，签不了名；
+     * d = n、d = 0 也非法。必须在入口以 KEY_INVALID 拒掉。 */
+    {
+        static const char* invalid_scalars[] = {
+            "FFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFF7203DF6B21C6052B53BBF40939D54122", /* n-1 */
+            "FFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFF7203DF6B21C6052B53BBF40939D54123", /* n   */
+            "0000000000000000000000000000000000000000000000000000000000000000", /* 0   */
+        };
+        static const char* valid_scalars[] = {
+            "0000000000000000000000000000000000000000000000000000000000000001", /* 1    */
+            "FFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFF7203DF6B21C6052B53BBF40939D54121", /* n-2  */
+        };
+        char* sig_out = NULL;
+        size_t i;
+        for (i = 0; i < sizeof(invalid_scalars) / sizeof(invalid_scalars[0]); i++) {
+            int rc = crossmool_sm2_sign(invalid_scalars[i], "scalar range", "UTF-8", &sig_out);
+            TEST("private scalar out of range rejected", rc == CROSSMOOL_ERR_KEY_INVALID);
+            if (sig_out) { free(sig_out); sig_out = NULL; }
+        }
+        for (i = 0; i < sizeof(valid_scalars) / sizeof(valid_scalars[0]); i++) {
+            int rc = crossmool_sm2_sign(valid_scalars[i], "scalar range", "UTF-8", &sig_out);
+            TEST("private scalar in range accepted", rc == CROSSMOOL_SUCCESS);
+            if (sig_out) { free(sig_out); sig_out = NULL; }
+        }
+    }
 }
 
 static void test_sm2_encrypt_decrypt(void) {
@@ -164,43 +303,104 @@ static void test_sm2_encrypt_decrypt(void) {
 
     /* 字符串接口 */
     char* ct_hex = NULL;
-    TEST("encrypt string", crossmool_sm2_encrypt("Hello SM2!", NULL, kp->public_key_hex, &ct_hex) == CROSSMOOL_SUCCESS);
+    TEST("encrypt string", crossmool_sm2_encrypt(kp->public_key_hex, "Hello SM2!", NULL, &ct_hex) == CROSSMOOL_SUCCESS);
     TEST("ct_hex not null", ct_hex != NULL);
 
     char* pt_str = NULL;
-    TEST("decrypt string", crossmool_sm2_decrypt(ct_hex, kp->private_key_hex, NULL, &pt_str) == CROSSMOOL_SUCCESS);
+    TEST("decrypt string", crossmool_sm2_decrypt(kp->private_key_hex, ct_hex, NULL, &pt_str) == CROSSMOOL_SUCCESS);
     TEST("decrypt match", pt_str != NULL && strcmp(pt_str, "Hello SM2!") == 0);
     free(pt_str);
 
     /* bytes 接口 */
     unsigned char* ct_bytes = NULL;
     size_t ct_len = 0;
-    TEST("encrypt_bytes", crossmool_sm2_encrypt_bytes((const unsigned char*)"Bytes", 5,
-                          kp->public_key_hex, &ct_bytes, &ct_len) == CROSSMOOL_SUCCESS);
+    TEST("encrypt_bytes", crossmool_sm2_encrypt_bytes(kp->public_key_hex, (const unsigned char*)"Bytes", 5,
+                          &ct_bytes, &ct_len) == CROSSMOOL_SUCCESS);
 
     unsigned char* pt_bytes = NULL;
     size_t pt_len = 0;
-    TEST("decrypt_bytes", crossmool_sm2_decrypt_bytes(ct_hex, kp->private_key_hex,
+    TEST("decrypt_bytes", crossmool_sm2_decrypt_bytes(kp->private_key_hex, ct_hex,
                           &pt_bytes, &pt_len) == CROSSMOOL_SUCCESS);
     TEST("decrypt_bytes match", pt_bytes != NULL && pt_len == 10 && memcmp(pt_bytes, "Hello SM2!", 10) == 0);
     free(pt_bytes);
 
     /* to_hex / to_base64 加密 */
     char* ct_hex2 = NULL;
-    TEST("encrypt_to_hex", crossmool_sm2_encrypt_to_hex((const unsigned char*)"X", 1,
-                           NULL, kp->public_key_hex, &ct_hex2) == CROSSMOOL_SUCCESS);
+    TEST("encrypt_to_hex", crossmool_sm2_encrypt_to_hex(kp->public_key_hex, (const unsigned char*)"X", 1,
+                           NULL, &ct_hex2) == CROSSMOOL_SUCCESS);
     free(ct_hex2);
 
     char* ct_b64 = NULL;
-    TEST("encrypt_to_base64", crossmool_sm2_encrypt_to_base64((const unsigned char*)"Y", 1,
-                             NULL, kp->public_key_hex, &ct_b64) == CROSSMOOL_SUCCESS);
+    TEST("encrypt_to_base64", crossmool_sm2_encrypt_to_base64(kp->public_key_hex, (const unsigned char*)"Y", 1,
+                             NULL, &ct_b64) == CROSSMOOL_SUCCESS);
     free(ct_b64);
 
     /* decrypt_to_string */
     char* pts2 = NULL;
-    TEST("decrypt_to_string", crossmool_sm2_decrypt_to_string(ct_hex, kp->private_key_hex,
+    TEST("decrypt_to_string", crossmool_sm2_decrypt_to_string(kp->private_key_hex, ct_hex,
                               NULL, &pts2) == CROSSMOOL_SUCCESS);
     free(pts2);
+
+    /* 边界 1：历史 C 侧上限（GmSSL SM2_MAX_PLAINTEXT_SIZE = 255）。
+     * 1.7.0 起 C 改用自研 SM2 加解密，不再受该上限约束，
+     * 255 / 1 KiB / 100 KiB 都必须能往返（100 KiB 同时跨过 64 KiB
+     * DER 长度分界，历史上正是这里触发过堆越界写）。 */
+    {
+        static const size_t sizes[] = { 255, 1024, 100 * 1024 };
+        for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
+            size_t cap = sizes[si];
+            unsigned char* big = (unsigned char*)malloc(cap);
+            for (size_t i = 0; i < cap; i++) big[i] = (unsigned char)((i * 7 + 3) % 251);
+
+            char* ct_big = NULL;
+            char label[96];
+            snprintf(label, sizeof(label), "encrypt %zu bytes", cap);
+            TEST(label, crossmool_sm2_encrypt_to_hex(kp->public_key_hex, big, cap, NULL, &ct_big) == CROSSMOOL_SUCCESS);
+
+            unsigned char* pt_big = NULL;
+            size_t pt_big_len = 0;
+            snprintf(label, sizeof(label), "decrypt %zu bytes", cap);
+            TEST(label, crossmool_sm2_decrypt_bytes(kp->private_key_hex, ct_big, &pt_big, &pt_big_len) == CROSSMOOL_SUCCESS);
+            snprintf(label, sizeof(label), "%zu-byte roundtrip match", cap);
+            TEST(label, pt_big != NULL && pt_big_len == cap && memcmp(pt_big, big, cap) == 0);
+
+            free(pt_big);
+            free(ct_big);
+            free(big);
+        }
+    }
+
+    /* 边界 2：非法 C1（不在曲线上的点）必须在解密前被拒。
+     * 历史实现把 RAW 转成 DER 交给 GmSSL，先分配、后校验；现在先
+     * sm2_point_is_on_curve() 判点，直接返回 ENCRYPT_DECRYPT(-3)。 */
+    {
+        size_t raw_len = 1 + 32 + 32 + 32 + 16;
+        unsigned char* raw = (unsigned char*)calloc(1, raw_len);
+        raw[0] = 0x04; /* X=Y=0 是无穷远点，不在曲线上 */
+        char* raw_hex = (char*)malloc(raw_len * 2 + 1);
+        static const char* hexd = "0123456789abcdef";
+        for (size_t i = 0; i < raw_len; i++) {
+            raw_hex[i * 2]     = hexd[(raw[i] >> 4) & 0xf];
+            raw_hex[i * 2 + 1] = hexd[raw[i] & 0xf];
+        }
+        raw_hex[raw_len * 2] = 0;
+        unsigned char* out = NULL;
+        size_t out_len = 0;
+        int rc = crossmool_sm2_decrypt_bytes(kp->private_key_hex, raw_hex, &out, &out_len);
+        TEST("ciphertext with off-curve C1 rejected", rc == CROSSMOOL_ERR_ENCRYPT_DECRYPT && out == NULL);
+        free(out);
+        free(raw_hex);
+        free(raw);
+    }
+
+    /* 边界 3：空明文加密必须被拒绝（跨语言契约） */
+    {
+        char* ct_empty = NULL;
+        TEST("encrypt empty plaintext rejected",
+             crossmool_sm2_encrypt_to_hex(kp->public_key_hex, (const unsigned char*)"", 0, NULL, &ct_empty)
+                 == CROSSMOOL_ERR_INVALID_PARAM && ct_empty == NULL);
+    }
+
 
     free(ct_hex); free(ct_bytes);
     crossmool_sm2_keypair_free(kp);
@@ -216,37 +416,55 @@ static void test_sm2_sign_verify(void) {
 
     /* 字符串签名验签 */
     char* sig_hex = NULL;
-    TEST("sign", crossmool_sm2_sign(msg, NULL, kp->private_key_hex, &sig_hex) == CROSSMOOL_SUCCESS);
+    TEST("sign", crossmool_sm2_sign(kp->private_key_hex, msg, NULL, &sig_hex) == CROSSMOOL_SUCCESS);
     TEST("sig not null", sig_hex != NULL);
 
-    int vr = crossmool_sm2_verify(msg, NULL, sig_hex, kp->public_key_hex);
+    int vr = crossmool_sm2_verify(kp->public_key_hex, msg, NULL, sig_hex);
     TEST("verify pass (correct)", vr == 1);
 
-    vr = crossmool_sm2_verify("Wrong message", NULL, sig_hex, kp->public_key_hex);
+    vr = crossmool_sm2_verify(kp->public_key_hex, "Wrong message", NULL, sig_hex);
     TEST("verify fail (wrong msg)", vr == 0);
 
     /* bytes 签名验签 */
     unsigned char* sig_bytes = NULL;
     size_t sig_len = 0;
-    TEST("sign_bytes", crossmool_sm2_sign_bytes((const unsigned char*)msg, strlen(msg),
-                       kp->private_key_hex, &sig_bytes, &sig_len) == CROSSMOOL_SUCCESS);
+    TEST("sign_bytes", crossmool_sm2_sign_bytes(kp->private_key_hex, (const unsigned char*)msg, strlen(msg),
+                       &sig_bytes, &sig_len) == CROSSMOOL_SUCCESS);
     free(sig_bytes);
 
     /* sign_to_hex */
     char* sig_hex2 = NULL;
-    TEST("sign_to_hex", crossmool_sm2_sign_to_hex((const unsigned char*)msg, strlen(msg),
-                         NULL, kp->private_key_hex, &sig_hex2) == CROSSMOOL_SUCCESS);
+    TEST("sign_to_hex", crossmool_sm2_sign_to_hex(kp->private_key_hex, (const unsigned char*)msg, strlen(msg),
+                         NULL, &sig_hex2) == CROSSMOOL_SUCCESS);
     free(sig_hex2);
 
     /* sign_to_base64 */
     char* sig_b64 = NULL;
-    TEST("sign_to_base64", crossmool_sm2_sign_to_base64((const unsigned char*)msg, strlen(msg),
-                           NULL, kp->private_key_hex, &sig_b64) == CROSSMOOL_SUCCESS);
+    TEST("sign_to_base64", crossmool_sm2_sign_to_base64(kp->private_key_hex, (const unsigned char*)msg, strlen(msg),
+                           NULL, &sig_b64) == CROSSMOOL_SUCCESS);
     free(sig_b64);
 
     /* verify_bytes */
-    vr = crossmool_sm2_verify_bytes((const unsigned char*)msg, strlen(msg), sig_hex, kp->public_key_hex);
+    vr = crossmool_sm2_verify_bytes(kp->public_key_hex, (const unsigned char*)msg, strlen(msg), sig_hex);
     TEST("verify_bytes pass", vr == 1);
+
+    /* verify_ex: 0 = ran, verdict in the out-parameter (1.5.1) */
+    int valid = -1;
+    TEST("verify_ex pass returns 0",
+         crossmool_sm2_verify_ex(kp->public_key_hex, msg, NULL, sig_hex, &valid) == CROSSMOOL_SUCCESS);
+    TEST("verify_ex pass sets 1", valid == 1);
+
+    valid = -1;
+    TEST("verify_ex wrong msg returns 0",
+         crossmool_sm2_verify_ex(kp->public_key_hex, "Wrong message", NULL, sig_hex, &valid) == CROSSMOOL_SUCCESS);
+    TEST("verify_ex wrong msg sets 0", valid == 0);
+
+    valid = 1;
+    TEST("verify_ex rejects NULL out-param",
+         crossmool_sm2_verify_ex(kp->public_key_hex, msg, NULL, sig_hex, NULL) == CROSSMOOL_ERR_INVALID_PARAM);
+    TEST("verify_ex bad key is an error, not a verdict",
+         crossmool_sm2_verify_ex("not-a-key", msg, NULL, sig_hex, &valid) < 0);
+    TEST("verify_ex bad key leaves verdict 0", valid == 0);
 
     free(sig_hex);
     crossmool_sm2_keypair_free(kp);
@@ -262,8 +480,8 @@ static void test_sm2_encrypt_sign_combo(void) {
     const char* content = "Combo test content";
     crossmool_sm2_cipher_sig_pair_t* pair = NULL;
 
-    TEST("encrypt_sign", crossmool_sm2_encrypt_sign(content, NULL,
-                          enc_kp->public_key_hex, sign_kp->private_key_hex,
+    TEST("encrypt_sign", crossmool_sm2_encrypt_sign(enc_kp->public_key_hex, sign_kp->private_key_hex,
+                          content, NULL,
                           &pair) == CROSSMOOL_SUCCESS);
     TEST("pair not null", pair != NULL);
     TEST("ciphertext not null", pair->ciphertext != NULL);
@@ -271,8 +489,8 @@ static void test_sm2_encrypt_sign_combo(void) {
 
     char* result = NULL;
     TEST("verify_decrypt", crossmool_sm2_verify_decrypt(
-                            pair->ciphertext_hex, pair->signature_hex,
                             sign_kp->public_key_hex, enc_kp->private_key_hex,
+                            pair->ciphertext_hex, pair->signature_hex,
                             NULL, &result) == CROSSMOOL_SUCCESS);
     TEST("combo content match", result != NULL && strcmp(result, content) == 0);
     free(result);
@@ -280,8 +498,8 @@ static void test_sm2_encrypt_sign_combo(void) {
     /* 错误签名应拒绝 */
     char* wrong_result = NULL;
     int ret = crossmool_sm2_verify_decrypt(
-        pair->ciphertext_hex, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
         sign_kp->public_key_hex, enc_kp->private_key_hex,
+        pair->ciphertext_hex, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
         NULL, &wrong_result);
     TEST("verify_decrypt fail (wrong sig)", ret != CROSSMOOL_SUCCESS);
 
@@ -336,42 +554,85 @@ static void test_sm3_hmac(void) {
                                0x18,0x19,0x1a,0x1b,0x1c,0x1d,0x1e,0x1f};
     unsigned char data_raw[] = "data";
     unsigned char mac[32];
-    TEST("hmac raw", crossmool_sm3_hmac(data_raw, 4, key_raw, 32, mac) == CROSSMOOL_SUCCESS);
+    TEST("hmac raw", crossmool_sm3_hmac(key_raw, 32, data_raw, 4, mac) == CROSSMOOL_SUCCESS);
 
     /* hmac_hex */
     char* key_hex = NULL;
     crossmool_hex_encode(key_raw, 32, &key_hex);
     char* hmac_hex = NULL;
-    TEST("hmac_hex", crossmool_sm3_hmac_hex(data_raw, 4, key_hex, &hmac_hex) == CROSSMOOL_SUCCESS);
+    TEST("hmac_hex", crossmool_sm3_hmac_hex(key_hex, data_raw, 4, &hmac_hex) == CROSSMOOL_SUCCESS);
     TEST("hmac_hex len 64", hmac_hex != NULL && strlen(hmac_hex) == 64);
     free(hmac_hex); free(key_hex);
 
     /* hmac_str */
     char* hs = NULL;
-    TEST("hmac_str", crossmool_sm3_hmac_str("mydata", NULL, "mykey", NULL, &hs) == CROSSMOOL_SUCCESS);
+    TEST("hmac_str", crossmool_sm3_hmac_str("mykey", NULL, "mydata", NULL, &hs) == CROSSMOOL_SUCCESS);
     TEST("hmac_str not null", hs != NULL);
     free(hs);
 
     /* hmac_to_hex / hmac_to_base64 */
     char* hh = NULL;
-    TEST("hmac_to_hex", crossmool_sm3_hmac_to_hex("data", "key", &hh) == CROSSMOOL_SUCCESS);
+    TEST("hmac_to_hex", crossmool_sm3_hmac_to_hex("key", "data", &hh) == CROSSMOOL_SUCCESS);
     free(hh);
 
     char* hb = NULL;
-    TEST("hmac_to_base64", crossmool_sm3_hmac_to_base64("data", "key", &hb) == CROSSMOOL_SUCCESS);
+    TEST("hmac_to_base64", crossmool_sm3_hmac_to_base64("key", "data", &hb) == CROSSMOOL_SUCCESS);
     free(hb);
+
+    /* ===== 1.7.0 跨语言 HMAC-SM3 契约向量（8 种语言共用同一组期望值） ===== */
+    {
+        static const char* KAT_KEY =
+            "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+        static const struct { const char* data; const char* expected; } kat[] = {
+            { "跨语言 HMAC-SM3 一致性向量 v1.7.0",
+              "fa87e619cf2727b371cd147ed31b3972757ed61e53a1a441a476d37a70ce289b" },
+            { "", "83dadf1641abcec1b8a7bf570af4d34a74f27ec4f7e7a5594c9e4c4cbeb1ca52" },
+            { "deadbeef",
+              "1b0eee3df49552f262f0391d95735ce07bb34c74f284a37440f483fc5f72ff30" },
+        };
+        for (size_t i = 0; i < sizeof(kat) / sizeof(kat[0]); i++) {
+            char* got = NULL;
+            char label[96];
+            snprintf(label, sizeof(label), "hmac KAT #%zu", i);
+            TEST(label,
+                 crossmool_sm3_hmac_hex(KAT_KEY, (const unsigned char*)kat[i].data, strlen(kat[i].data),
+                                        &got) == CROSSMOOL_SUCCESS &&
+                     got != NULL && strcmp(got, kat[i].expected) == 0);
+            free(got);
+        }
+
+        /* key 必须是 Hex/Base64：不能退化为 UTF-8 */
+        {
+            char* bad = NULL;
+            int rc = crossmool_sm3_hmac_hex("not-a-key", (const unsigned char*)"data", 4, &bad);
+            TEST("hmac rejects non-hex key", rc != CROSSMOOL_SUCCESS);
+            free(bad);
+        }
+    }
 
     /* hmac_verify */
     char* my_hmac = NULL;
-    crossmool_sm3_hmac_str("mydata", NULL, "mykey", NULL, &my_hmac);
-    TEST("hmac_verify pass", crossmool_sm3_hmac_verify("mydata", NULL, "mykey", NULL, my_hmac) == 1);
-    TEST("hmac_verify fail", crossmool_sm3_hmac_verify("mydata", NULL, "badkey", NULL, my_hmac) == 0);
+    crossmool_sm3_hmac_str("mykey", NULL, "mydata", NULL, &my_hmac);
+    TEST("hmac_verify pass", crossmool_sm3_hmac_verify("mykey", NULL, "mydata", NULL, my_hmac) == 1);
+    TEST("hmac_verify fail", crossmool_sm3_hmac_verify("badkey", NULL, "mydata", NULL, my_hmac) == 0);
     free(my_hmac);
 
     /* generate_hmac_key */
     unsigned char* gen_key = NULL;
     TEST("generate_hmac_key", crossmool_sm3_generate_hmac_key(32, &gen_key) == CROSSMOOL_SUCCESS);
-    free(gen_key);
+    crossmool_free(gen_key);
+
+    /* generate_hmac_key_hex (1.5.1): one call, no manual hex_encode */
+    char* gen_key_hex = NULL;
+    TEST("generate_hmac_key_hex",
+         crossmool_sm3_generate_hmac_key_hex(32, &gen_key_hex) == CROSSMOOL_SUCCESS);
+    TEST("generate_hmac_key_hex len 64", gen_key_hex != NULL && strlen(gen_key_hex) == 64);
+    TEST("generate_hmac_key_hex is hex",
+         gen_key_hex != NULL && crossmool_is_hex_string(gen_key_hex) == 1);
+    TEST("generate_hmac_key_hex key is usable",
+         gen_key_hex != NULL &&
+         crossmool_sm3_hmac_verify("mykey", NULL, "mydata", NULL, "00") >= 0);
+    crossmool_free(gen_key_hex);
 }
 
 /* ================================================================
@@ -441,6 +702,155 @@ static void test_sm4(void) {
     TEST("decrypt empty ciphertext", crossmool_sm4_decrypt_gcm_hex(key, ct_empty, &dec_empty, &dec_empty_len) == CROSSMOOL_SUCCESS);
     TEST("empty roundtrip len", dec_empty_len == 0);
     free(dec_empty); free(ct_empty);
+}
+
+/* ================================================================
+ * 1.6.0: SM4-CBC / SM4-ECB（DEPRECATED，仅兼容老系统）
+ * 向量来源：testcase/sm4-modes/vectors.json
+ * 标准单块：GB/T 32907-2016 附录 A
+ * ================================================================ */
+static void test_sm4_legacy_modes(void) {
+    printf("\n--- SM4 CBC/ECB (deprecated compat) Tests ---\n");
+
+    const char* key_hex = "0123456789abcdeffedcba9876543210";
+    const char* iv_hex  = "000102030405060708090a0b0c0d0e0f";
+    const char* std_block = "681edf34d206965e86b3e94f536e4246";
+    const char* plain_hex = "0123456789abcdeffedcba9876543210";
+    unsigned char plain[16];
+    size_t i;
+
+    for (i = 0; i < 16; i++) {
+        unsigned int hi = plain_hex[i * 2];
+        unsigned int lo = plain_hex[i * 2 + 1];
+        hi = (hi >= '0' && hi <= '9') ? hi - '0' : (hi | 0x20) - 'a' + 10;
+        lo = (lo >= '0' && lo <= '9') ? lo - '0' : (lo | 0x20) - 'a' + 10;
+        plain[i] = (unsigned char)((hi << 4) | lo);
+    }
+
+    /* ECB 固定向量 */
+    char* ecb = NULL;
+    unsigned char* out = NULL;
+    size_t out_len = 0;
+    TEST("ecb encrypt", crossmool_sm4_encrypt_ecb_hex(key_hex, plain, 16, &ecb) == CROSSMOOL_SUCCESS);
+    TEST("ecb vector", ecb != NULL && strcmp(ecb, "681edf34d206965e86b3e94f536e4246002a8a4efa863ccad024ac0300bb40d2") == 0);
+    TEST("ecb matches GB/T 32907 first block", ecb != NULL && strncmp(ecb, std_block, 32) == 0);
+    TEST("ecb roundtrip", crossmool_sm4_decrypt_ecb_hex(key_hex, ecb, &out, &out_len) == CROSSMOOL_SUCCESS);
+    TEST("ecb roundtrip bytes", out != NULL && out_len == 16 && memcmp(out, plain, 16) == 0);
+    free(out); out = NULL; out_len = 0;
+
+    /* CBC 固定向量（含 IV 前缀） */
+    char* cbc = NULL;
+    TEST("cbc encrypt iv", crossmool_sm4_encrypt_cbc_hex_iv(key_hex, plain, 16, iv_hex, &cbc) == CROSSMOOL_SUCCESS);
+    TEST("cbc vector", cbc != NULL && strcmp(cbc,
+        "000102030405060708090a0b0c0d0e0fa9a268883a336315bac0c9c9ff350ab1e004a8baddb756f693cbc3f96c4baeae") == 0);
+    TEST("cbc output starts with IV", cbc != NULL && strncmp(cbc, iv_hex, 32) == 0);
+    TEST("cbc roundtrip", crossmool_sm4_decrypt_cbc_hex(key_hex, cbc, &out, &out_len) == CROSSMOOL_SUCCESS);
+    TEST("cbc roundtrip bytes", out != NULL && out_len == 16 && memcmp(out, plain, 16) == 0);
+    free(out); out = NULL; out_len = 0;
+
+    /* UTF-8 明文（非 16 对齐） */
+    const char* msg = "hello 国密 CBC";
+    char* cbc_utf8 = NULL;
+    TEST("cbc utf8 encrypt", crossmool_sm4_encrypt_cbc_hex_iv(key_hex,
+                             (const unsigned char*)msg, strlen(msg), iv_hex, &cbc_utf8) == CROSSMOOL_SUCCESS);
+    TEST("cbc utf8 vector", cbc_utf8 != NULL && strcmp(cbc_utf8,
+        "000102030405060708090a0b0c0d0e0f76ecdde6f43afff08cc19ea34c72aa1d97af151bba0fbf619d2b7f09a20b6299") == 0);
+    TEST("cbc utf8 roundtrip", crossmool_sm4_decrypt_cbc_hex(key_hex, cbc_utf8, &out, &out_len) == CROSSMOOL_SUCCESS);
+    TEST("cbc utf8 bytes", out != NULL && out_len == strlen(msg) && memcmp(out, msg, out_len) == 0);
+    free(out); out = NULL; out_len = 0;
+
+    /* 随机 IV：两次密文不同，但都能解回 */
+    char* r1 = NULL;
+    char* r2 = NULL;
+    TEST("cbc random iv 1", crossmool_sm4_encrypt_cbc_hex(key_hex, plain, 16, &r1) == CROSSMOOL_SUCCESS);
+    TEST("cbc random iv 2", crossmool_sm4_encrypt_cbc_hex(key_hex, plain, 16, &r2) == CROSSMOOL_SUCCESS);
+    TEST("cbc random iv differs", r1 != NULL && r2 != NULL && strcmp(r1, r2) != 0);
+    TEST("cbc random iv roundtrip", crossmool_sm4_decrypt_cbc_hex(key_hex, r1, &out, &out_len) == CROSSMOOL_SUCCESS
+                                    && out_len == 16 && memcmp(out, plain, 16) == 0);
+    free(out); out = NULL; out_len = 0;
+    free(r1); free(r2);
+
+    /* CBC 专用 IV 助手：16 字节、两次不同、能直接喂给 CBC */
+    {
+        unsigned char iv1[CROSSMOOL_SM4_CBC_IV_SIZE];
+        unsigned char iv2[CROSSMOOL_SM4_CBC_IV_SIZE];
+        char iv1_hex[CROSSMOOL_SM4_CBC_IV_SIZE * 2 + 1];
+        size_t k;
+        static const char hexd[] = "0123456789abcdef";
+
+        TEST("cbc iv helper null", crossmool_sm4_generate_cbc_iv(NULL) == CROSSMOOL_ERR_INVALID_PARAM);
+        TEST("cbc iv helper ok", crossmool_sm4_generate_cbc_iv(iv1) == CROSSMOOL_SUCCESS);
+        TEST("cbc iv helper ok2", crossmool_sm4_generate_cbc_iv(iv2) == CROSSMOOL_SUCCESS);
+        TEST("cbc iv helper differs", memcmp(iv1, iv2, CROSSMOOL_SM4_CBC_IV_SIZE) != 0);
+        for (k = 0; k < CROSSMOOL_SM4_CBC_IV_SIZE; k++) {
+            iv1_hex[k * 2] = hexd[(iv1[k] >> 4) & 0x0F];
+            iv1_hex[k * 2 + 1] = hexd[iv1[k] & 0x0F];
+        }
+        iv1_hex[CROSSMOOL_SM4_CBC_IV_SIZE * 2] = '\0';
+
+        /* 助手的产物必须被 CBC 接受（GCM 的 12 字节 IV 则会被拒绝，这里顺带证明两者不通用） */
+        char* helper_cbc = NULL;
+        TEST("cbc iv helper feeds cbc",
+             crossmool_sm4_encrypt_cbc_hex_iv(key_hex, plain, 16, iv1_hex, &helper_cbc) == CROSSMOOL_SUCCESS);
+        TEST("cbc iv helper iv prefix",
+             helper_cbc != NULL && strncmp(helper_cbc, iv1_hex, CROSSMOOL_SM4_CBC_IV_SIZE * 2) == 0);
+        TEST("cbc iv helper roundtrip",
+             helper_cbc != NULL &&
+             crossmool_sm4_decrypt_cbc_hex(key_hex, helper_cbc, &out, &out_len) == CROSSMOOL_SUCCESS &&
+             out_len == 16 && memcmp(out, plain, 16) == 0);
+        free(out); out = NULL; out_len = 0;
+        free(helper_cbc);
+
+        unsigned char gcm_iv[CROSSMOOL_SM4_GCM_IV_SIZE];
+        char gcm_iv_hex[CROSSMOOL_SM4_GCM_IV_SIZE * 2 + 1];
+        char* junk_cbc = NULL;
+        crossmool_sm4_generate_iv(gcm_iv);
+        for (k = 0; k < CROSSMOOL_SM4_GCM_IV_SIZE; k++) {
+            gcm_iv_hex[k * 2] = hexd[(gcm_iv[k] >> 4) & 0x0F];
+            gcm_iv_hex[k * 2 + 1] = hexd[gcm_iv[k] & 0x0F];
+        }
+        gcm_iv_hex[CROSSMOOL_SM4_GCM_IV_SIZE * 2] = '\0';
+        TEST("cbc rejects gcm iv",
+             crossmool_sm4_encrypt_cbc_hex_iv(key_hex, plain, 16, gcm_iv_hex, &junk_cbc) != CROSSMOOL_SUCCESS);
+        free(junk_cbc);
+    }
+
+    /* 空明文：PKCS#7 产生一个整块 */
+    char* ecb_empty = NULL;
+    TEST("ecb empty encrypt", crossmool_sm4_encrypt_ecb_hex(key_hex, (const unsigned char*)"", 0, &ecb_empty) == CROSSMOOL_SUCCESS);
+    TEST("ecb empty vector", ecb_empty != NULL &&
+         strcmp(ecb_empty, "002a8a4efa863ccad024ac0300bb40d2") == 0);
+    TEST("ecb empty roundtrip", crossmool_sm4_decrypt_ecb_hex(key_hex, ecb_empty, &out, &out_len) == CROSSMOOL_SUCCESS
+                                && out_len == 0);
+    free(out); out = NULL; out_len = 0;
+    free(ecb_empty);
+
+    /* 填充校验：篡改末字节必须报错且不产出数据 */
+    if (ecb != NULL) {
+        size_t n = strlen(ecb);
+        char* bad = (char*)malloc(n + 1);
+        memcpy(bad, ecb, n + 1);
+        bad[n - 1] = (bad[n - 1] == '0') ? '1' : '0';
+        out = NULL;
+        out_len = 0;
+        TEST("ecb rejects bad padding", crossmool_sm4_decrypt_ecb_hex(key_hex, bad, &out, &out_len) != CROSSMOOL_SUCCESS);
+        TEST("ecb bad padding no output", out == NULL && out_len == 0);
+        free(bad);
+    }
+
+    /* 参数校验 */
+    char* junk = NULL;
+    TEST("cbc bad hex key", crossmool_sm4_encrypt_ecb_hex("zz", plain, 16, &junk) == CROSSMOOL_ERR_KEY_INVALID);
+    TEST("cbc short key", crossmool_sm4_encrypt_ecb_hex("00112233", plain, 16, &junk) == CROSSMOOL_ERR_KEY_INVALID);
+    out = NULL; out_len = 0;
+    TEST("cbc short ciphertext", crossmool_sm4_decrypt_cbc_hex(key_hex, "00112233", &out, &out_len) != CROSSMOOL_SUCCESS);
+    TEST("ecb empty ciphertext", crossmool_sm4_decrypt_ecb_hex(key_hex, "", &out, &out_len) != CROSSMOOL_SUCCESS);
+    out = NULL; out_len = 0;
+    TEST("cbc bad iv length", crossmool_sm4_encrypt_cbc_hex_iv(key_hex, plain, 16, "00112233", &junk) != CROSSMOOL_SUCCESS);
+
+    free(ecb);
+    free(cbc);
+    free(cbc_utf8);
 }
 
 /* ================================================================
@@ -534,21 +944,21 @@ static void test_hardening(void) {
     off_curve[130] = '\0';
     char* bad_ct = NULL;
     TEST("reject off-curve public key",
-         crossmool_sm2_encrypt("x", NULL, off_curve, &bad_ct) != CROSSMOOL_SUCCESS);
+         crossmool_sm2_encrypt(off_curve, "x", NULL, &bad_ct) != CROSSMOOL_SUCCESS);
     TEST("off-curve produced no ciphertext", bad_ct == NULL);
 
     /* --- HMAC-SM3 verify is constant time and accepts any hex case --- */
     char* mac = NULL;
-    TEST("hmac for verify", crossmool_sm3_hmac_to_hex("hello", "key", &mac) == CROSSMOOL_SUCCESS);
+    TEST("hmac for verify", crossmool_sm3_hmac_to_hex("key", "hello", &mac) == CROSSMOOL_SUCCESS);
     TEST("hmac verify ok", mac != NULL &&
-         crossmool_sm3_hmac_verify("hello", NULL, "key", NULL, mac) == 1);
+         crossmool_sm3_hmac_verify("key", NULL, "hello", NULL, mac) == 1);
     for (char* q = mac; q != NULL && *q; q++) {
         if (*q >= 'a' && *q <= 'f') *q = (char)(*q - 32);
     }
     TEST("hmac verify uppercase hex",
-         crossmool_sm3_hmac_verify("hello", NULL, "key", NULL, mac) == 1);
+         crossmool_sm3_hmac_verify("key", NULL, "hello", NULL, mac) == 1);
     mac[0] = (mac[0] == 'A') ? 'B' : 'A';
-    TEST("hmac verify tampered", crossmool_sm3_hmac_verify("hello", NULL, "key", NULL, mac) == 0);
+    TEST("hmac verify tampered", crossmool_sm3_hmac_verify("key", NULL, "hello", NULL, mac) == 0);
     free(mac);
 
     /* --- SM4-GCM must fail closed on tag tampering --- */
@@ -602,73 +1012,73 @@ static void test_security_150(void) {
     /* --- every encrypt entry point rejects an empty plaintext --- */
     char* empty_ct = NULL;
     TEST("encrypt rejects empty text",
-         crossmool_sm2_encrypt("", NULL, kp->public_key_hex, &empty_ct) == CROSSMOOL_ERR_INVALID_PARAM);
+         crossmool_sm2_encrypt(kp->public_key_hex, "", NULL, &empty_ct) == CROSSMOOL_ERR_INVALID_PARAM);
     TEST("encrypt empty produced no ciphertext", empty_ct == NULL);
 
     unsigned char zero_len_buf[1] = {0};
     unsigned char* empty_bytes_ct = NULL;
     size_t empty_bytes_ct_len = 0;
     TEST("encrypt_bytes rejects empty",
-         crossmool_sm2_encrypt_bytes(zero_len_buf, 0, kp->public_key_hex,
+         crossmool_sm2_encrypt_bytes(kp->public_key_hex, zero_len_buf, 0,
                                      &empty_bytes_ct, &empty_bytes_ct_len) == CROSSMOOL_ERR_INVALID_PARAM);
     TEST("encrypt_bytes empty produced no output",
          empty_bytes_ct == NULL && empty_bytes_ct_len == 0);
 
     char* empty_hex = NULL;
     TEST("encrypt_to_hex rejects empty",
-         crossmool_sm2_encrypt_to_hex(zero_len_buf, 0, NULL, kp->public_key_hex,
+         crossmool_sm2_encrypt_to_hex(kp->public_key_hex, zero_len_buf, 0, NULL,
                                       &empty_hex) == CROSSMOOL_ERR_INVALID_PARAM);
     TEST("encrypt_to_hex empty produced no output", empty_hex == NULL);
 
     char* empty_b64 = NULL;
     TEST("encrypt_to_base64 rejects empty",
-         crossmool_sm2_encrypt_to_base64(zero_len_buf, 0, NULL, kp->public_key_hex,
+         crossmool_sm2_encrypt_to_base64(kp->public_key_hex, zero_len_buf, 0, NULL,
                                          &empty_b64) == CROSSMOOL_ERR_INVALID_PARAM);
     TEST("encrypt_to_base64 empty produced no output", empty_b64 == NULL);
 
     crossmool_sm2_cipher_sig_pair_t* empty_pair = NULL;
     TEST("encrypt_sign rejects empty",
-         crossmool_sm2_encrypt_sign("", NULL, kp->public_key_hex, kp->private_key_hex,
-                                    &empty_pair) == CROSSMOOL_ERR_INVALID_PARAM);
+         crossmool_sm2_encrypt_sign(kp->public_key_hex, kp->private_key_hex,
+                                    "", NULL, &empty_pair) == CROSSMOOL_ERR_INVALID_PARAM);
     TEST("encrypt_sign empty produced no pair", empty_pair == NULL);
 
     crossmool_sm2_cipher_sig_pair_t empty_pair_obj;
     memset(&empty_pair_obj, 0, sizeof(empty_pair_obj));
     TEST("encrypt_sign_ex rejects empty",
-         crossmool_sm2_encrypt_sign_ex(zero_len_buf, 0, NULL, kp->public_key_hex,
-                                        kp->private_key_hex, 0,
+         crossmool_sm2_encrypt_sign_ex(kp->public_key_hex, kp->private_key_hex,
+                                        zero_len_buf, 0, NULL, 0,
                                         &empty_pair_obj) == CROSSMOOL_ERR_INVALID_PARAM);
     TEST("encrypt_sign_ex empty produced no ciphertext", empty_pair_obj.ciphertext == NULL);
 
     /* --- signing an empty message must stay legal (GB/T 32918.2) --- */
     char* empty_sig = NULL;
     TEST("sign empty message still allowed",
-         crossmool_sm2_sign("", NULL, kp->private_key_hex, &empty_sig) == CROSSMOOL_SUCCESS &&
+         crossmool_sm2_sign(kp->private_key_hex, "", NULL, &empty_sig) == CROSSMOOL_SUCCESS &&
          empty_sig != NULL);
     TEST("empty message signature verifies",
          empty_sig != NULL &&
-         crossmool_sm2_verify("", NULL, empty_sig, kp->public_key_hex) == 1);
+         crossmool_sm2_verify(kp->public_key_hex, "", NULL, empty_sig) == 1);
     free(empty_sig);
 
     /* --- zeroization must not break normal encrypt / decrypt / sign --- */
     const char* msg = "zeroization regression";
     char* ct = NULL;
     TEST("encrypt (non-empty) still works",
-         crossmool_sm2_encrypt(msg, NULL, kp->public_key_hex, &ct) == CROSSMOOL_SUCCESS &&
+         crossmool_sm2_encrypt(kp->public_key_hex, msg, NULL, &ct) == CROSSMOOL_SUCCESS &&
          ct != NULL);
 
     char* pt = NULL;
     TEST("decrypt still works",
          ct != NULL &&
-         crossmool_sm2_decrypt_to_string(ct, kp->private_key_hex, NULL, &pt) == CROSSMOOL_SUCCESS &&
+         crossmool_sm2_decrypt_to_string(kp->private_key_hex, ct, NULL, &pt) == CROSSMOOL_SUCCESS &&
          pt != NULL && strcmp(pt, msg) == 0);
 
     char* sig = NULL;
     TEST("sign still works",
-         crossmool_sm2_sign(msg, NULL, kp->private_key_hex, &sig) == CROSSMOOL_SUCCESS &&
+         crossmool_sm2_sign(kp->private_key_hex, msg, NULL, &sig) == CROSSMOOL_SUCCESS &&
          sig != NULL);
     TEST("verify still works",
-         sig != NULL && crossmool_sm2_verify(msg, NULL, sig, kp->public_key_hex) == 1);
+         sig != NULL && crossmool_sm2_verify(kp->public_key_hex, msg, NULL, sig) == 1);
     free(ct); free(pt); free(sig);
 
     /* --- a private scalar buffer is unrecoverable after the wipe --- */
@@ -697,11 +1107,11 @@ static void test_security_150(void) {
     char* iv_ct1 = NULL;
     char* iv_ct2 = NULL;
     TEST("sm4 encrypt_gcm_hex_iv #1",
-         crossmool_sm4_encrypt_gcm_hex_iv(sm4_key, sm4_iv, (const unsigned char*)msg,
-                                          msg_len, &iv_ct1) == CROSSMOOL_SUCCESS);
+         crossmool_sm4_encrypt_gcm_hex_iv(sm4_key, (const unsigned char*)msg,
+                                          msg_len, sm4_iv, &iv_ct1) == CROSSMOOL_SUCCESS);
     TEST("sm4 encrypt_gcm_hex_iv #2",
-         crossmool_sm4_encrypt_gcm_hex_iv(sm4_key, sm4_iv, (const unsigned char*)msg,
-                                          msg_len, &iv_ct2) == CROSSMOOL_SUCCESS);
+         crossmool_sm4_encrypt_gcm_hex_iv(sm4_key, (const unsigned char*)msg,
+                                          msg_len, sm4_iv, &iv_ct2) == CROSSMOOL_SUCCESS);
     TEST("sm4 fixed iv is deterministic",
          iv_ct1 != NULL && iv_ct2 != NULL && strcmp(iv_ct1, iv_ct2) == 0);
 
@@ -720,7 +1130,299 @@ static void test_security_150(void) {
          iv_pt_len == msg_len && iv_pt != NULL && memcmp(iv_pt, msg, msg_len) == 0);
     free(iv_ct1); free(iv_ct2); free(iv_pt);
 
+    /* Base64 出口必须与 Hex 出口对称：同一 (key, 明文, iv) 编码同一串字节 */
+    char* iv_ct_b64 = NULL;
+    TEST("sm4 encrypt_gcm_base64_iv",
+         crossmool_sm4_encrypt_gcm_base64_iv(sm4_key, (const unsigned char*)msg,
+                                             msg_len, sm4_iv, &iv_ct_b64) == CROSSMOOL_SUCCESS);
+
+    unsigned char* b64_pt = NULL;
+    size_t b64_pt_len = 0;
+    TEST("sm4 fixed iv base64 decrypts",
+         iv_ct_b64 != NULL &&
+         crossmool_sm4_decrypt_gcm_base64(sm4_key, iv_ct_b64, &b64_pt, &b64_pt_len) == CROSSMOOL_SUCCESS &&
+         b64_pt_len == msg_len && b64_pt != NULL && memcmp(b64_pt, msg, msg_len) == 0);
+    free(b64_pt);
+
+    /* Hex 与 Base64 必须是同一记录的两种编码（解 Base64 后转 Hex 应与 Hex 出口相等） */
+    unsigned char* b64_raw = NULL;
+    size_t b64_raw_len = 0;
+    char* b64_as_hex = NULL;
+    int hex_symmetry = 0;
+    if (iv_ct_b64 != NULL &&
+        crossmool_base64_decode(iv_ct_b64, &b64_raw, &b64_raw_len) == CROSSMOOL_SUCCESS &&
+        crossmool_hex_encode(b64_raw, b64_raw_len, &b64_as_hex) == CROSSMOOL_SUCCESS) {
+        char* hex_ref = NULL;
+        if (crossmool_sm4_encrypt_gcm_hex_iv(sm4_key, (const unsigned char*)msg,
+                                             msg_len, sm4_iv, &hex_ref) == CROSSMOOL_SUCCESS) {
+            hex_symmetry = hex_ref != NULL && b64_as_hex != NULL && strcmp(hex_ref, b64_as_hex) == 0;
+            free(hex_ref);
+        }
+    }
+    TEST("sm4 base64 and hex encode the same record", hex_symmetry);
+    free(b64_raw); free(b64_as_hex); free(iv_ct_b64);
+
     crossmool_sm2_keypair_free(kp);
+}
+
+/* ================================================================
+ * SM4-GCM AAD（附加认证数据）测试
+ *
+ * 契约（8 种语言一致）：
+ *   1) AAD 参与 Tag 计算但不进密文；加密端与解密端 AAD 不一致 → 解密失败；
+ *   2) aad 为空（NULL / 0）时密文与不带 AAD 的同名旧函数逐字节相同；
+ *   3) 固定 (key, 明文, iv, aad) 下，Hex 与 Base64 两个出口编码同一串字节。
+ * ================================================================ */
+static void test_sm4_gcm_aad(void) {
+    unsigned char key[16];
+    unsigned char iv[CROSSMOOL_SM4_GCM_IV_SIZE];
+    const unsigned char plain[] = "AAD matters: field=amount;seq=42";
+    const unsigned char aad[] = "field=amount;seq=42";
+    const unsigned char other_aad[] = "field=account;seq=42";
+    char* ct_hex = NULL;
+    char* ct_hex2 = NULL;
+    char* ct_b64 = NULL;
+    char* ct_no_aad = NULL;
+    char* ct_empty_aad = NULL;
+    unsigned char* out = NULL;
+    size_t out_len = 0;
+    int i;
+
+    printf("\n--- SM4-GCM AAD Tests ---\n");
+
+    for (i = 0; i < 16; i++) {
+        key[i] = (unsigned char)i;
+    }
+    for (i = 0; i < CROSSMOOL_SM4_GCM_IV_SIZE; i++) {
+        iv[i] = (unsigned char)(0xA0 + i);
+    }
+
+    /* 1) 带 AAD 往返 */
+    TEST("aad encrypt", crossmool_sm4_encrypt_gcm_hex_iv_aad(key, plain, sizeof(plain) - 1,
+            iv, aad, sizeof(aad) - 1, &ct_hex) == CROSSMOOL_SUCCESS);
+    TEST("aad decrypt", crossmool_sm4_decrypt_gcm_hex_aad(key, ct_hex, aad, sizeof(aad) - 1,
+            &out, &out_len) == CROSSMOOL_SUCCESS);
+    TEST("aad decrypt data", out != NULL && out_len == sizeof(plain) - 1 &&
+            memcmp(out, plain, out_len) == 0);
+    free(out);
+    out = NULL;
+    out_len = 0;
+
+    /* 2) AAD 不一致必须失败，且不产出明文 */
+    TEST("aad mismatch fails", crossmool_sm4_decrypt_gcm_hex_aad(key, ct_hex,
+            other_aad, sizeof(other_aad) - 1, &out, &out_len) == CROSSMOOL_ERR_ENCRYPT_DECRYPT);
+    TEST("aad mismatch no output", out == NULL);
+
+    /* 3) 解密端省略 AAD 也必须失败：证明 AAD 真的进了 Tag */
+    out = NULL;
+    out_len = 0;
+    TEST("aad omitted fails", crossmool_sm4_decrypt_gcm_hex(key, ct_hex, &out, &out_len)
+            == CROSSMOOL_ERR_ENCRYPT_DECRYPT);
+    TEST("aad omitted no output", out == NULL);
+
+    /* 4) 空 AAD 与不带 AAD 的旧接口逐字节相同（向后兼容锚点） */
+    TEST("no-aad encrypt", crossmool_sm4_encrypt_gcm_hex_iv(key, plain, sizeof(plain) - 1,
+            iv, &ct_no_aad) == CROSSMOOL_SUCCESS);
+    TEST("empty-aad encrypt", crossmool_sm4_encrypt_gcm_hex_iv_aad(key, plain,
+            sizeof(plain) - 1, iv, NULL, 0, &ct_empty_aad) == CROSSMOOL_SUCCESS);
+    TEST("empty aad equals no aad", ct_no_aad != NULL && ct_empty_aad != NULL &&
+            strcmp(ct_no_aad, ct_empty_aad) == 0);
+
+    /* 5) 旧接口能解空 AAD 的密文 */
+    out = NULL;
+    out_len = 0;
+    TEST("legacy decrypts empty-aad", crossmool_sm4_decrypt_gcm_hex(key, ct_empty_aad,
+            &out, &out_len) == CROSSMOOL_SUCCESS);
+    TEST("legacy decrypts empty-aad data", out != NULL && out_len == sizeof(plain) - 1 &&
+            memcmp(out, plain, out_len) == 0);
+    free(out);
+    out = NULL;
+    out_len = 0;
+
+    /* 6) Hex 与 Base64 出口编码同一串字节 */
+    TEST("aad encrypt base64", crossmool_sm4_encrypt_gcm_base64_iv_aad(key, plain,
+            sizeof(plain) - 1, iv, aad, sizeof(aad) - 1, &ct_b64) == CROSSMOOL_SUCCESS);
+    TEST("aad base64 decrypt", crossmool_sm4_decrypt_gcm_base64_aad(key, ct_b64,
+            aad, sizeof(aad) - 1, &out, &out_len) == CROSSMOOL_SUCCESS);
+    TEST("aad base64 data", out != NULL && out_len == sizeof(plain) - 1 &&
+            memcmp(out, plain, out_len) == 0);
+    free(out);
+    out = NULL;
+    out_len = 0;
+
+    /* 7) 随机 IV 版本自解自回 */
+    TEST("aad random-iv encrypt", crossmool_sm4_encrypt_gcm_hex_aad(key, plain,
+            sizeof(plain) - 1, aad, sizeof(aad) - 1, &ct_hex2) == CROSSMOOL_SUCCESS);
+    out = NULL;
+    out_len = 0;
+    TEST("aad random-iv decrypt", crossmool_sm4_decrypt_gcm_hex_aad(key, ct_hex2,
+            aad, sizeof(aad) - 1, &out, &out_len) == CROSSMOOL_SUCCESS);
+    TEST("aad random-iv data", out != NULL && out_len == sizeof(plain) - 1 &&
+            memcmp(out, plain, out_len) == 0);
+    free(out);
+    out = NULL;
+
+    /* 8) 参数校验：aad 为 NULL 但长度非 0 → 参数错误 */
+    TEST("aad null with len rejected", crossmool_sm4_encrypt_gcm_hex_iv_aad(key, plain,
+            sizeof(plain) - 1, iv, NULL, 4, &ct_hex2) == CROSSMOOL_ERR_INVALID_PARAM);
+
+    free(ct_hex);
+    free(ct_hex2);
+    free(ct_b64);
+    free(ct_no_aad);
+    free(ct_empty_aad);
+}
+
+/* ================================================================
+ * 1.8.0 易用层：每个带 aad 入参的入口都要有"不传 aad"的调用路径
+ *
+ * 契约：
+ *   1) 不带 _aad 的函数只是委托带 _aad 的函数并传 aad=NULL/0，不复制逻辑；
+ *   2) 固定 IV 下，不带 AAD 与空 AAD 的密文逐字节相同；
+ *   3) 非空 AAD 加密出的密文，不被不带 AAD 的入口解出（证明 AAD 进 Tag）；
+ *   4) 字符串便捷层与其 _aad 版本在空 AAD 下等价：
+ *      解密方向对同一密文输出逐字节相同；加密方向用随机 IV，改为互解验证。
+ * ================================================================ */
+static void test_sm4_gcm_aad_facade(void) {
+    unsigned char key[16];
+    unsigned char iv[CROSSMOOL_SM4_GCM_IV_SIZE];
+    const char plain_str[] = "AAD facade: field=amount;seq=42";
+    const unsigned char aad[] = "field=amount;seq=42";
+    const size_t plain_len = sizeof(plain_str) - 1;
+    const unsigned char* plain_bytes = (const unsigned char*)plain_str;
+
+    char* ct_hex_iv = NULL;
+    char* ct_hex_iv_aad = NULL;
+    char* ct_hex_aad = NULL;
+    char* ct_b64_iv = NULL;
+    char* ct_b64_iv_aad = NULL;
+
+    char* str_hex = NULL;
+    char* str_hex_aad = NULL;
+    char* str_b64 = NULL;
+    char* str_b64_aad = NULL;
+    char* s1 = NULL;
+    char* s2 = NULL;
+
+    unsigned char* out = NULL;
+    size_t out_len = 0;
+    int i;
+
+    printf("\n--- SM4-GCM AAD Facade Tests ---\n");
+
+    for (i = 0; i < 16; i++) {
+        key[i] = (unsigned char)i;
+    }
+    for (i = 0; i < CROSSMOOL_SM4_GCM_IV_SIZE; i++) {
+        iv[i] = (unsigned char)(0xA0 + i);
+    }
+
+    /* 3a) 固定 IV：不带 AAD 与空 AAD 密文逐字节相同（hex_iv / base64_iv 两族） */
+    TEST("hex_iv encrypt", crossmool_sm4_encrypt_gcm_hex_iv(key, plain_bytes, plain_len,
+            iv, &ct_hex_iv) == CROSSMOOL_SUCCESS);
+    TEST("hex_iv empty-aad encrypt", crossmool_sm4_encrypt_gcm_hex_iv_aad(key, plain_bytes,
+            plain_len, iv, NULL, 0, &ct_hex_iv_aad) == CROSSMOOL_SUCCESS);
+    TEST("hex_iv empty aad == no aad", ct_hex_iv != NULL && ct_hex_iv_aad != NULL &&
+            strcmp(ct_hex_iv, ct_hex_iv_aad) == 0);
+
+    TEST("base64_iv encrypt", crossmool_sm4_encrypt_gcm_base64_iv(key, plain_bytes, plain_len,
+            iv, &ct_b64_iv) == CROSSMOOL_SUCCESS);
+    TEST("base64_iv empty-aad encrypt", crossmool_sm4_encrypt_gcm_base64_iv_aad(key,
+            plain_bytes, plain_len, iv, NULL, 0, &ct_b64_iv_aad) == CROSSMOOL_SUCCESS);
+    TEST("base64_iv empty aad == no aad", ct_b64_iv != NULL && ct_b64_iv_aad != NULL &&
+            strcmp(ct_b64_iv, ct_b64_iv_aad) == 0);
+
+    /* 3b) 非空 AAD 的密文，用不带 AAD 的解密入口必须失败（Tag 校验失败） */
+    TEST("aad encrypt for negative case", crossmool_sm4_encrypt_gcm_hex_iv_aad(key,
+            plain_bytes, plain_len, iv, aad, sizeof(aad) - 1, &ct_hex_aad)
+            == CROSSMOOL_SUCCESS);
+    TEST("no-aad decrypt rejects aad ciphertext", crossmool_sm4_decrypt_gcm_hex(key,
+            ct_hex_aad, &out, &out_len) == CROSSMOOL_ERR_ENCRYPT_DECRYPT);
+    TEST("no-aad decrypt produced no plaintext", out == NULL);
+
+    /* 3c) 不带 AAD 加密 → 带空 AAD 解密成功且明文一致 */
+    out = NULL;
+    out_len = 0;
+    TEST("empty-aad decrypt", crossmool_sm4_decrypt_gcm_hex_aad(key, ct_hex_iv,
+            NULL, 0, &out, &out_len) == CROSSMOOL_SUCCESS);
+    TEST("empty-aad decrypt data", out != NULL && out_len == plain_len &&
+            memcmp(out, plain_bytes, out_len) == 0);
+    free(out);
+    out = NULL;
+    out_len = 0;
+
+    /* 3d-解密方向：同一密文，便捷版与 _aad 版输出逐字节相同 */
+    TEST("hex_str decrypt", crossmool_sm4_decrypt_gcm_hex_str(key, ct_hex_iv, &s1)
+            == CROSSMOOL_SUCCESS);
+    TEST("hex_str_aad empty decrypt", crossmool_sm4_decrypt_gcm_hex_str_aad(key,
+            ct_hex_iv, NULL, 0, &s2) == CROSSMOOL_SUCCESS);
+    TEST("hex_str pair byte-identical", s1 != NULL && s2 != NULL &&
+            strcmp(s1, plain_str) == 0 && strcmp(s1, s2) == 0);
+    free(s1); s1 = NULL;
+    free(s2); s2 = NULL;
+
+    TEST("base64_str decrypt", crossmool_sm4_decrypt_gcm_base64_str(key, ct_b64_iv, &s1)
+            == CROSSMOOL_SUCCESS);
+    TEST("base64_str_aad empty decrypt", crossmool_sm4_decrypt_gcm_base64_str_aad(key,
+            ct_b64_iv, NULL, 0, &s2) == CROSSMOOL_SUCCESS);
+    TEST("base64_str pair byte-identical", s1 != NULL && s2 != NULL &&
+            strcmp(s1, plain_str) == 0 && strcmp(s1, s2) == 0);
+    free(s1); s1 = NULL;
+    free(s2); s2 = NULL;
+
+    /* 3d-加密方向：随机 IV 决定密文不能直接比字节，用互解验证两版等价 */
+    TEST("str_hex encrypt", crossmool_sm4_encrypt_gcm_str_hex(key, plain_str, &str_hex)
+            == CROSSMOOL_SUCCESS);
+    TEST("str_hex_aad empty encrypt", crossmool_sm4_encrypt_gcm_str_hex_aad(key,
+            plain_str, NULL, 0, &str_hex_aad) == CROSSMOOL_SUCCESS);
+    TEST("str_hex_aad output via legacy decrypt", crossmool_sm4_decrypt_gcm_hex_str(
+            key, str_hex_aad, &s1) == CROSSMOOL_SUCCESS);
+    TEST("str_hex_aad output data", s1 != NULL && strcmp(s1, plain_str) == 0);
+    free(s1); s1 = NULL;
+    TEST("str_hex output via empty-aad decrypt", crossmool_sm4_decrypt_gcm_hex_str_aad(
+            key, str_hex, NULL, 0, &s2) == CROSSMOOL_SUCCESS);
+    TEST("str_hex output data", s2 != NULL && strcmp(s2, plain_str) == 0);
+    free(s2); s2 = NULL;
+
+    TEST("str_base64 encrypt", crossmool_sm4_encrypt_gcm_str_base64(key, plain_str, &str_b64)
+            == CROSSMOOL_SUCCESS);
+    TEST("str_base64_aad empty encrypt", crossmool_sm4_encrypt_gcm_str_base64_aad(key,
+            plain_str, NULL, 0, &str_b64_aad) == CROSSMOOL_SUCCESS);
+    TEST("str_base64_aad output via legacy decrypt", crossmool_sm4_decrypt_gcm_base64_str(
+            key, str_b64_aad, &s1) == CROSSMOOL_SUCCESS);
+    TEST("str_base64_aad output data", s1 != NULL && strcmp(s1, plain_str) == 0);
+    free(s1); s1 = NULL;
+    TEST("str_base64 output via empty-aad decrypt",
+            crossmool_sm4_decrypt_gcm_base64_str_aad(key, str_b64, NULL, 0, &s2)
+            == CROSSMOOL_SUCCESS);
+    TEST("str_base64 output data", s2 != NULL && strcmp(s2, plain_str) == 0);
+    free(s2); s2 = NULL;
+
+    /* 字符串层 AAD 是真逻辑：带 AAD 密文由字符串 _aad 版可解，由便捷版失败 */
+    TEST("str aad roundtrip", crossmool_sm4_decrypt_gcm_hex_str_aad(key, ct_hex_aad,
+            aad, sizeof(aad) - 1, &s1) == CROSSMOOL_SUCCESS);
+    TEST("str aad roundtrip data", s1 != NULL && strcmp(s1, plain_str) == 0);
+    free(s1); s1 = NULL;
+    TEST("str aad omitted fails", crossmool_sm4_decrypt_gcm_hex_str(key, ct_hex_aad, &s1)
+            == CROSSMOOL_ERR_ENCRYPT_DECRYPT);
+    TEST("str aad omitted no output", s1 == NULL);
+
+    /* 参数校验：aad 为 NULL 但 aad_len 非 0 → 参数错误（字符串层同样拦截） */
+    TEST("str_aad null with len rejected", crossmool_sm4_encrypt_gcm_str_hex_aad(key,
+            plain_str, NULL, 4, &str_hex_aad) == CROSSMOOL_ERR_INVALID_PARAM);
+    TEST("str decrypt_aad null with len rejected",
+            crossmool_sm4_decrypt_gcm_hex_str_aad(key, ct_hex_iv, NULL, 4, &s1)
+            == CROSSMOOL_ERR_INVALID_PARAM);
+
+    free(ct_hex_iv);
+    free(ct_hex_iv_aad);
+    free(ct_hex_aad);
+    free(ct_b64_iv);
+    free(ct_b64_iv_aad);
+    free(str_hex);
+    free(str_hex_aad);
+    free(str_b64);
+    free(str_b64_aad);
 }
 
 int main(void) {
@@ -738,9 +1440,12 @@ int main(void) {
     test_sm3_digest();
     test_sm3_hmac();
     test_sm4();
+    test_sm4_legacy_modes();
     test_cross_consistency();
     test_hardening();
     test_security_150();
+    test_sm4_gcm_aad();
+    test_sm4_gcm_aad_facade();
 
     printf("\n╔══════════════════════════════════════╗\n");
     printf("║  Results: %d / %d passed", passed, total);

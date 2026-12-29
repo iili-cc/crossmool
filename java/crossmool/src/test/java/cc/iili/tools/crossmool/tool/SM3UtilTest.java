@@ -41,15 +41,15 @@ class SM3UtilTest {
 		// SM3 digest is fixed 32 bytes -> 64 Hex characters
 		assertEquals(64, digestToStr.length());
 
-		String hmacToStr = SM3Util.hmacToStr(sm3TestString, hmacKeyBase64);
+		String hmacToStr = SM3Util.hmacToStr(hmacKeyBase64, sm3TestString);
 		assertEquals(64, hmacToStr.length());
 
-		boolean hmacVerify = SM3Util.hmacVerify(sm3TestString, hmacKeyBase64, hmacToStr);
+		boolean hmacVerify = SM3Util.hmacVerify(hmacKeyBase64, sm3TestString, hmacToStr);
 		assertTrue(hmacVerify);
 
 		// Verification should fail after tampering
 		String tampered = hmacToStr.substring(0, 62) + "ff";
-		assertFalse(SM3Util.hmacVerify(sm3TestString, hmacKeyBase64, tampered));
+		assertFalse(SM3Util.hmacVerify(hmacKeyBase64, sm3TestString, tampered));
 	}
 
 	/**
@@ -91,27 +91,76 @@ class SM3UtilTest {
 	@Test
 	void hmacVerifyAcceptsOnlyTheCorrectTag() {
 		String data = "HMAC-SM3 verification contract 国密校验";
-		String tag = SM3Util.hmacToStr(data, HMAC_KEY_HEX);
-		assertTrue(SM3Util.hmacVerify(data, HMAC_KEY_HEX, tag), "matching tag must verify");
+		String tag = SM3Util.hmacToStr(HMAC_KEY_HEX, data);
+		assertTrue(SM3Util.hmacVerify(HMAC_KEY_HEX, data, tag), "matching tag must verify");
 
-		assertFalse(SM3Util.hmacVerify(data + "x", HMAC_KEY_HEX, tag), "tampered data must not verify");
-		assertFalse(SM3Util.hmacVerify(data,
-				"1111111111111111111111111111111111111111111111111111111111111111", tag),
+		assertFalse(SM3Util.hmacVerify(HMAC_KEY_HEX, data + "x", tag), "tampered data must not verify");
+		assertFalse(SM3Util.hmacVerify(
+				"1111111111111111111111111111111111111111111111111111111111111111", data, tag),
 				"wrong key must not verify");
 
 		// Flip the last byte of the tag (C3-style integrity check on the MAC itself).
 		byte[] tagBytes = HexUtil.decodeHexStr(tag);
 		tagBytes[tagBytes.length - 1] ^= 0x01;
-		assertFalse(SM3Util.hmacVerify(data, HMAC_KEY_HEX, HexUtil.encodeHexStr(tagBytes)),
+		assertFalse(SM3Util.hmacVerify(HMAC_KEY_HEX, data, HexUtil.encodeHexStr(tagBytes)),
 				"single flipped tag byte must not verify");
 
 		// Truncated tag has a different length and must not verify.
-		assertFalse(SM3Util.hmacVerify(data, HMAC_KEY_HEX, tag.substring(0, 62)),
+		assertFalse(SM3Util.hmacVerify(HMAC_KEY_HEX, data, tag.substring(0, 62)),
 				"truncated tag must not verify");
 
 		// Base64 tag form is accepted as well.
-		String tagBase64 = SM3Util.hmacToStr(data, HMAC_KEY_HEX, true);
-		assertTrue(SM3Util.hmacVerify(data, HMAC_KEY_HEX, tagBase64));
+		String tagBase64 = SM3Util.hmacToStr(HMAC_KEY_HEX, data, true);
+		assertTrue(SM3Util.hmacVerify(HMAC_KEY_HEX, data, tagBase64));
 	}
 
+
+	/**
+	 * 1.7.0 跨语言 HMAC-SM3 契约：8 种语言共用同一组期望值的向量；
+	 * data 按 UTF-8 原样取字节（"deadbeef" 是 8 个字符），空消息合法；
+	 * key 既不是 Hex 也不是 Base64 时必须报错，不得退化为 UTF-8。
+	 */
+	@Test
+	void hmacMatchesCrossLanguageContractVectors() {
+		String key = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+		String[][] kat = {
+				{ "跨语言 HMAC-SM3 一致性向量 v1.7.0",
+						"fa87e619cf2727b371cd147ed31b3972757ed61e53a1a441a476d37a70ce289b" },
+				{ "", "83dadf1641abcec1b8a7bf570af4d34a74f27ec4f7e7a5594c9e4c4cbeb1ca52" },
+				{ "deadbeef", "1b0eee3df49552f262f0391d95735ce07bb34c74f284a37440f483fc5f72ff30" },
+		};
+		for (String[] c : kat) {
+			assertEquals(c[1], SM3Util.hmacToStr(key, c[0]), "KAT for data=" + c[0]);
+		}
+
+		String hexLookalike = SM3Util.hmacToStr(
+				HexUtil.decodeHexStr(key), HexUtil.decodeHexStr("deadbeef"));
+		assertFalse(SM3Util.hmacToStr(key, "deadbeef").equals(hexLookalike),
+				"string data must be taken as UTF-8, not decoded as Hex");
+
+		assertThrows(IllegalArgumentException.class, () -> SM3Util.hmacToStr("not-a-key", "data"),
+				"key must not fall back to UTF-8");
+	}
+
+	/**
+	 * 回归：hmacToStrWithSameFormatParams 必须把 key 当 key、data 当 data。
+	 * 1.8.0 前该实现内部写成 hmac(data, key)，与 hmacVerify / 其余 7 语言的
+	 * HMAC key-first 语义相反，且两者参数同为解码后的字节，编译与运行都不报错。
+	 */
+	@Test
+	void testHmacToStrWithSameFormatParamsKeepsKeyAndDataApart() {
+		String keyHex = HMAC_KEY_HEX;
+		String dataHex = "deadbeef";
+		byte[] keyBytes = HexUtil.decodeHexStr(keyHex);
+		byte[] dataBytes = HexUtil.decodeHexStr(dataHex);
+		String expected = HexUtil.encodeHexStr(SM3Util.hmac(keyBytes, dataBytes));
+		String swapped = HexUtil.encodeHexStr(SM3Util.hmac(dataBytes, keyBytes));
+
+		assertFalse(expected.equals(swapped), "KAT prerequisite: swapped roles must differ");
+		assertEquals(expected, SM3Util.hmacToStrWithSameFormatParams(keyHex, dataHex),
+				"key must stay key, data must stay data");
+		assertEquals(SM3Util.hmacToStrWithSameFormatParams(keyHex, dataHex),
+				SM3Util.hmacToStrWithSameFormatParams(keyHex, dataHex, false),
+				"two-arg overload must delegate with toBase64 = false");
+	}
 }

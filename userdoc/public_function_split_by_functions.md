@@ -12,6 +12,11 @@
 > - `hex` = HEX 编码字符串
 > - `base64` = Base64 编码字符串
 
+> ⚠️ **参数顺序口径（1.8.0 统一）**: 本文档**所有语言**的调用示例均按 **1.8.0 统一参数顺序**书写——「密钥组 → 数据组 → iv → sig → aad → flags/出参」，即**密钥永远在前、被处理的数据紧随其后**；可选参数按该顺序排列，`toBase64` 这类输出格式开关永远最后；C 的 `out` / `out_len` 永远最后，长度 `len` 紧跟它自己的数据。
+>
+> - 从 **1.7.x 升级**的用户请注意：**相邻的同类型参数互换位置不会产生编译错误**（例如 `encrypt(content, publicKey)` → `encrypt(publicKey, content)`，两个参数都是 `string`），照着 1.7.x 文档或老代码抄过来的调用可能**编译通过但运行结果错误**，请逐处人工核对。逐条迁移对照见 [`1.8.0-release-notes.md`](1.8.0-release-notes.md) 第 3 节。
+> - 唯一保留的语言差异见 [`1.8.0-canonical-api.md`](1.8.0-canonical-api.md) 第 3 节（C 出参在后、Rust 的 `to_base64` 在 `aad` 之前等）。
+
 ---
 
 ## 目录
@@ -30,7 +35,9 @@
 - [12. SM4 密钥管理](#12-sm4-密钥管理)
 - [13. SM4 GCM 加密](#13-sm4-gcm-加密)
 - [14. SM4 GCM 解密](#14-sm4-gcm-解密)
-- [15. 工具函数](#15-工具函数)
+- [15. SM4 CBC 兼容加密（DEPRECATED）](#15-sm4-cbc-兼容加密deprecated)
+- [16. SM4 ECB 兼容加密（DEPRECATED）](#16-sm4-ecb-兼容加密deprecated)
+- [17. 工具函数](#17-工具函数)
 - [附录: 快速查询表](#附录-快速查询表)
 
 ---
@@ -158,13 +165,13 @@
 
 | 语言 | 调用方式 | 参数说明 |
 |------|----------|----------|
-| **C** | `crossmool_sm2_encrypt(content, NULL, public_key, &ciphertext_hex)` | `content`: 明文字符串, `NULL`: UTF-8 字符集, `public_key`: HEX/Base64 公钥 |
-| **C++** | `SM2Util::encrypt(content, public_key)` 或 `SM2Util::encryptToHex(content, public_key)` | `content`: string, `public_key`: string |
-| **C#** | `SM2Util.encryptToHex(originalText, publicKeyString)` | `originalText`: string, `publicKeyString`: string |
-| **Java** | `SM2Util.encrypt(content, publicKey)` 或 `SM2Util.encryptToHex(content, publicKey)` | `content`: String, `publicKey`: String |
-| **Python** | `SM2Util.encrypt(content, public_key)` | `content`: str, `public_key`: str (HEX/Base64/bytes) |
-| **JavaScript** | `SM2Util.encrypt(content, publicKey)` 或 `SM2Util.encryptToHex(content, publicKey)` | `content`: string, `publicKey`: KeyInput |
-| **Go** | `Encrypt(content, encPublicKey, false)` 或 `EncryptDefault(content, encPublicKey)` | `content`: string, `encPublicKey`: string, `false`: HEX 输出 |
+| **C** | `crossmool_sm2_encrypt(public_key, content, NULL, &ciphertext_hex)` | `public_key`: HEX/Base64 公钥, `content`: 明文字符串, `NULL`: UTF-8 字符集 |
+| **C++** | `SM2Util::encrypt(public_key, content)` 或 `SM2Util::encryptToHex(public_key, content)` | `public_key`: string, `content`: string |
+| **C#** | `SM2Util.encryptToHex(publicKeyString, originalText)` | `publicKeyString`: string, `originalText`: string |
+| **Java** | `SM2Util.encrypt(publicKey, content)` 或 `SM2Util.encryptToHex(publicKey, content)` | `publicKey`: String, `content`: String |
+| **Python** | `SM2Util.encrypt(public_key, content)` | `public_key`: str (HEX/Base64/bytes), `content`: str |
+| **JavaScript** | `SM2Util.encrypt(publicKey, content)` 或 `SM2Util.encryptToHex(publicKey, content)` | `publicKey`: KeyInput, `content`: string |
+| **Go** | `Encrypt(encPublicKey, content, false)` 或 `EncryptDefault(encPublicKey, content)` | `encPublicKey`: string, `content`: string, `false`: HEX 输出 |
 | **Rust** | `sm2::encrypt_with_public_pem_hex(public_pem, plaintext)` | `public_pem`: &str, `plaintext`: &[u8]（需手动 utf8 编码） |
 
 **调用示例**:
@@ -172,38 +179,38 @@
 ```c
 // C
 char* ct = NULL;
-crossmool_sm2_encrypt("Hello, SM2!", NULL, public_key_hex, &ct);
+crossmool_sm2_encrypt(public_key_hex, "Hello, SM2!", NULL, &ct);
 free(ct);
 ```
 
 ```cpp
 // C++
-std::string ct = SM2Util::encrypt("Hello, SM2!", publicKey);
+std::string ct = SM2Util::encrypt(publicKey, "Hello, SM2!");
 ```
 
 ```csharp
 // C#
-string ct = SM2Util.encryptToHex("Hello, SM2!", publicKeyHex);
+string ct = SM2Util.encryptToHex(publicKeyHex, "Hello, SM2!");
 ```
 
 ```java
 // Java
-String ct = SM2Util.encrypt("Hello, SM2!", publicKey);
+String ct = SM2Util.encrypt(publicKey, "Hello, SM2!");
 ```
 
 ```python
 # Python
-ct = SM2Util.encrypt("Hello, SM2!", pub_hex)
+ct = SM2Util.encrypt(pub_hex, "Hello, SM2!")
 ```
 
 ```typescript
 // JavaScript / TypeScript
-const ct = SM2Util.encrypt('Hello, SM2!', publicKeyHex);
+const ct = SM2Util.encrypt(publicKeyHex, 'Hello, SM2!');
 ```
 
 ```go
 // Go
-ct, _ := crossmool.EncryptDefault("Hello, SM2!", pubHex)
+ct, _ := crossmool.EncryptDefault(pubHex, "Hello, SM2!")
 ```
 
 ```rust
@@ -219,13 +226,13 @@ let ct = sm2::encrypt_with_public_pem_hex(&keypair.public_key_pem, b"Hello, SM2!
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm2_encrypt_to_base64(content, content_len, charset, public_key, &ciphertext_b64)` |
-| **C++** | `SM2Util::encrypt(content, public_key, true)` 或 `SM2Util::encryptToBase64(content, public_key)` |
-| **C#** | `SM2Util.encryptToBase64(originalText, publicKeyString)` |
-| **Java** | `SM2Util.encrypt(content, publicKey, true)` 或 `SM2Util.encryptToBase64(content, publicKey)` |
-| **Python** | `SM2Util.encrypt(content, public_key, to_base64=True)` |
-| **JavaScript** | `SM2Util.encrypt(content, publicKey, true)` 或 `SM2Util.encryptToBase64(content, publicKey)` |
-| **Go** | `Encrypt(content, encPublicKey, true)` |
+| **C** | `crossmool_sm2_encrypt_to_base64(public_key, content, content_len, charset, &ciphertext_b64)` |
+| **C++** | `SM2Util::encrypt(public_key, content, true)` 或 `SM2Util::encryptToBase64(public_key, content)` |
+| **C#** | `SM2Util.encryptToBase64(publicKeyString, originalText)` |
+| **Java** | `SM2Util.encrypt(publicKey, content, true)` 或 `SM2Util.encryptToBase64(publicKey, content)` |
+| **Python** | `SM2Util.encrypt(public_key, content, to_base64=True)` |
+| **JavaScript** | `SM2Util.encrypt(publicKey, content, true)` 或 `SM2Util.encryptToBase64(publicKey, content)` |
+| **Go** | `Encrypt(encPublicKey, content, true)` |
 | **Rust** | `sm2::encrypt_with_public_pem_base64(public_pem, plaintext)` |
 
 ---
@@ -236,14 +243,14 @@ let ct = sm2::encrypt_with_public_pem_hex(&keypair.public_key_pem, b"Hello, SM2!
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm2_encrypt_to_hex(content, content_len, charset, public_key, &ciphertext_hex)` |
-| **C++** | `SM2Util::encryptToHex(content, publicKey)` (string 重载) 或先转 HexUtil |
-| **Java** | `SM2Util.encryptToHex(content, publicKey)` (String 重载) |
-| **Python** | `SM2Util.encrypt_to_hex(content, public_key)` → content: bytes |
-| **JavaScript** | `SM2Util.encryptToHex(content, publicKey)` → content: Uint8Array |
-| **Go** | `Encrypt(string(content), encPublicKey, false)` (需先 string 转换) |
+| **C** | `crossmool_sm2_encrypt_to_hex(public_key, content, content_len, charset, &ciphertext_hex)` |
+| **C++** | `SM2Util::encryptToHex(publicKey, content)` (string 重载) 或先转 HexUtil |
+| **Java** | `SM2Util.encryptToHex(publicKey, content)` (String 重载) |
+| **Python** | `SM2Util.encrypt_to_hex(public_key, content)` → content: bytes |
+| **JavaScript** | `SM2Util.encryptToHex(publicKey, content)` → content: Uint8Array |
+| **Go** | `Encrypt(encPublicKey, string(content), false)` (需先 string 转换) |
 | **Rust** | `sm2::encrypt_with_public_pem_hex(public_pem, plaintext)` |
-| **C#** | `SM2Util.encrypt(contentBytes, publicKeyBytes)` → byte[]; 再 `EncodingUtils.ToHex()` |
+| **C#** | `SM2Util.encrypt(publicKeyBytes, contentBytes)` → byte[]; 再 `EncodingUtils.ToHex()` |
 
 ---
 
@@ -253,14 +260,14 @@ let ct = sm2::encrypt_with_public_pem_hex(&keypair.public_key_pem, b"Hello, SM2!
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm2_encrypt_to_base64(content, content_len, charset, public_key, &ciphertext_b64)` |
-| **C++** | `SM2Util::encryptToBase64(content, publicKey)` |
-| **Java** | `SM2Util.encryptToBase64(content, publicKey)` |
-| **Python** | `SM2Util.encrypt_to_base64(content, public_key)` |
-| **JavaScript** | `SM2Util.encryptToBase64(content, publicKey)` |
-| **Go** | `Encrypt(string(content), encPublicKey, true)` |
+| **C** | `crossmool_sm2_encrypt_to_base64(public_key, content, content_len, charset, &ciphertext_b64)` |
+| **C++** | `SM2Util::encryptToBase64(publicKey, content)` |
+| **Java** | `SM2Util.encryptToBase64(publicKey, content)` |
+| **Python** | `SM2Util.encrypt_to_base64(public_key, content)` |
+| **JavaScript** | `SM2Util.encryptToBase64(publicKey, content)` |
+| **Go** | `Encrypt(encPublicKey, string(content), true)` |
 | **Rust** | `sm2::encrypt_with_public_pem_base64(public_pem, plaintext)` |
-| **C#** | `SM2Util.encrypt(contentBytes, publicKeyBytes)` → byte[]; 再 `EncodingUtils.ToBase64()` |
+| **C#** | `SM2Util.encrypt(publicKeyBytes, contentBytes)` → byte[]; 再 `EncodingUtils.ToBase64()` |
 
 ---
 
@@ -270,12 +277,12 @@ let ct = sm2::encrypt_with_public_pem_hex(&keypair.public_key_pem, b"Hello, SM2!
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm2_encrypt_bytes(content, content_len, public_key, &ciphertext, &ciphertext_len)` |
-| **C++** | `SM2Util::encryptToBytes(content_bytes, publicKey_bytes)` |
-| **C#** | `SM2Util.encrypt(originalTextBytes, publicKeyBytes)` → byte[] |
-| **Java** | `SM2Util.encryptToBytes(content, publicKey)` → byte[] |
-| **JavaScript** | `SM2Util.encryptToBytes(content, publicKey)` → Uint8Array |
-| **Go** | `EncryptBytes(content, pubDer)` → []byte |
+| **C** | `crossmool_sm2_encrypt_bytes(public_key, content, content_len, &ciphertext, &ciphertext_len)` |
+| **C++** | `SM2Util::encryptToBytes(publicKey_bytes, content_bytes)` |
+| **C#** | `SM2Util.encrypt(publicKeyBytes, originalTextBytes)` → byte[] |
+| **Java** | `SM2Util.encryptToBytes(publicKey, content)` → byte[] |
+| **JavaScript** | `SM2Util.encryptToBytes(publicKey, content)` → Uint8Array |
+| **Go** | `EncryptBytes(pubDer, content)` → []byte |
 | **Rust** | `sm2::encrypt_with_public_pem(public_pem, plaintext)` 或 `sm2::encrypt_with_publickey(pk, plaintext)` |
 
 ---
@@ -288,13 +295,13 @@ let ct = sm2::encrypt_with_public_pem_hex(&keypair.public_key_pem, b"Hello, SM2!
 
 | 语言 | 调用方式 | 参数说明 |
 |------|----------|----------|
-| **C** | `crossmool_sm2_decrypt(ciphertext_hex, private_key, NULL, &plaintext)`, `crossmool_sm2_decrypt_to_string(ciphertext_hex, private_key, NULL, &plaintext)` | `ciphertext_hex`: HEX 密文字符串, `NULL`: UTF-8 |
-| **C++** | `SM2Util::decrypt(ciphertext, privateKey)` | 自动检测 HEX/Base64 |
-| **C#** | `SM2Util.decryptFromHex(encryptedTextHex, privateKeyString)` | 明确指定 HEX 输入 |
-| **Java** | `SM2Util.decrypt(ciphertext, privateKey)` | 自动检测 HEX/Base64 |
-| **Python** | `SM2Util.decrypt(cipher_text, private_key)` | 自动检测 HEX/Base64 |
-| **JavaScript** | `SM2Util.decrypt(cipherHex, privateKey)` | 自动检测 HEX/Base64 |
-| **Go** | `Decrypt(ciphertext, privKey)` | 自动检测 HEX/Base64 |
+| **C** | `crossmool_sm2_decrypt(private_key, ciphertext_hex, NULL, &plaintext)`, `crossmool_sm2_decrypt_to_string(private_key, ciphertext_hex, NULL, &plaintext)` | `private_key`: HEX/Base64 私钥, `ciphertext_hex`: HEX 密文字符串, `NULL`: UTF-8 |
+| **C++** | `SM2Util::decrypt(privateKey, ciphertext)` | 自动检测 HEX/Base64 |
+| **C#** | `SM2Util.decryptFromHex(privateKeyString, encryptedTextHex)` | 明确指定 HEX 输入 |
+| **Java** | `SM2Util.decrypt(privateKey, ciphertext)` | 自动检测 HEX/Base64 |
+| **Python** | `SM2Util.decrypt(private_key, cipher_text)` | 自动检测 HEX/Base64 |
+| **JavaScript** | `SM2Util.decrypt(privateKey, cipherHex)` | 自动检测 HEX/Base64 |
+| **Go** | `Decrypt(privKey, ciphertext)` | 自动检测 HEX/Base64 |
 | **Rust** | `sm2::decrypt_with_private_pem_hex(private_pem, ciphertext_hex)` → Vec\<u8\>（需手动 utf8 解码） |
 
 **调用示例**:
@@ -302,39 +309,39 @@ let ct = sm2::encrypt_with_public_pem_hex(&keypair.public_key_pem, b"Hello, SM2!
 ```c
 // C
 char* pt = NULL;
-crossmool_sm2_decrypt(ciphertext_hex, private_key, NULL, &pt);
+crossmool_sm2_decrypt(private_key, ciphertext_hex, NULL, &pt);
 printf("%s\n", pt);
 free(pt);
 ```
 
 ```cpp
 // C++
-std::string pt = SM2Util::decrypt(ciphertext, privateKey);
+std::string pt = SM2Util::decrypt(privateKey, ciphertext);
 ```
 
 ```csharp
 // C#
-string pt = SM2Util.decryptFromHex(ctHex, privateKeyHex);
+string pt = SM2Util.decryptFromHex(privateKeyHex, ctHex);
 ```
 
 ```java
 // Java
-String pt = SM2Util.decrypt(ciphertext, privateKey);
+String pt = SM2Util.decrypt(privateKey, ciphertext);
 ```
 
 ```python
 # Python
-pt = SM2Util.decrypt(ct_hex, priv_hex)
+pt = SM2Util.decrypt(priv_hex, ct_hex)
 ```
 
 ```typescript
 // JavaScript / TypeScript
-const pt = SM2Util.decrypt(ctHex, privateKeyHex);
+const pt = SM2Util.decrypt(privateKeyHex, ctHex);
 ```
 
 ```go
 // Go
-pt, _ := crossmool.Decrypt(ctHex, privHex)
+pt, _ := crossmool.Decrypt(privHex, ctHex)
 ```
 
 ```rust
@@ -351,13 +358,13 @@ println!("{}", String::from_utf8_lossy(&pt));
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm2_decrypt_to_string(ciphertext_b64, private_key, NULL, &plaintext)` |
-| **C++** | `SM2Util::decrypt(ciphertext, privateKey)` (自动检测) |
-| **C#** | `SM2Util.decrypt(encryptedText, privateKeyString)` (自动检测) |
-| **Java** | `SM2Util.decrypt(ciphertext, privateKey)` (自动检测) |
-| **Python** | `SM2Util.decrypt(cipher_text, private_key)` (自动检测) |
-| **JavaScript** | `SM2Util.decrypt(cipherBase64, privateKey)` (自动检测) |
-| **Go** | `Decrypt(ciphertext, privKey)` (自动检测) |
+| **C** | `crossmool_sm2_decrypt_to_string(private_key, ciphertext_b64, NULL, &plaintext)` |
+| **C++** | `SM2Util::decrypt(privateKey, ciphertext)` (自动检测) |
+| **C#** | `SM2Util.decrypt(privateKeyString, encryptedText)` (自动检测) |
+| **Java** | `SM2Util.decrypt(privateKey, ciphertext)` (自动检测) |
+| **Python** | `SM2Util.decrypt(private_key, cipher_text)` (自动检测) |
+| **JavaScript** | `SM2Util.decrypt(privateKey, cipherBase64)` (自动检测) |
+| **Go** | `Decrypt(privKey, ciphertext)` (自动检测) |
 | **Rust** | `sm2::decrypt_with_private_pem_base64(private_pem, ciphertext_b64)` |
 
 ---
@@ -368,13 +375,13 @@ println!("{}", String::from_utf8_lossy(&pt));
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm2_decrypt_bytes(ciphertext_hex, private_key, &plaintext, &plaintext_len)` |
-| **C++** | `SM2Util::decryptToBytes(ciphertext, privateKey)` |
-| **C#** | `SM2Util.decrypt(encryptedTextHexBytes, privateKeyBytes)` → byte[] (需先 hex→byte) |
-| **Java** | `SM2Util.decryptToBytes(ciphertext, privateKey)` |
-| **Python** | `SM2Util.decrypt_from_hex(cipher_hex, private_key)` |
-| **JavaScript** | `SM2Util.decryptToBytesFromString(cipherHex, privateKey)` |
-| **Go** | `Decrypt(string(ciphertext), privKey)` 结合 `ConvertStringToBytes` |
+| **C** | `crossmool_sm2_decrypt_bytes(private_key, ciphertext_hex, &plaintext, &plaintext_len)` |
+| **C++** | `SM2Util::decryptToBytes(privateKey, ciphertext)` |
+| **C#** | `SM2Util.decrypt(privateKeyBytes, encryptedTextHexBytes)` → byte[] (需先 hex→byte) |
+| **Java** | `SM2Util.decryptToBytes(privateKey, ciphertext)` |
+| **Python** | `SM2Util.decrypt_from_hex(private_key, cipher_hex)` |
+| **JavaScript** | `SM2Util.decryptToBytesFromString(privateKey, cipherHex)` |
+| **Go** | `Decrypt(privKey, string(ciphertext))` 结合 `ConvertStringToBytes` |
 | **Rust** | `sm2::decrypt_with_private_pem_hex(private_pem, ciphertext_hex)` |
 
 ---
@@ -385,11 +392,11 @@ println!("{}", String::from_utf8_lossy(&pt));
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm2_decrypt_bytes(ciphertext_b64, private_key, &plaintext, &plaintext_len)` |
-| **C++** | `SM2Util::decryptToBytes(ciphertext, privateKey)` |
-| **Java** | `SM2Util.decryptToBytes(ciphertext, privateKey)` |
-| **Python** | `SM2Util.decrypt_from_base64(cipher_b64, private_key)` |
-| **JavaScript** | `SM2Util.decryptToBytesFromString(cipherBase64, privateKey)` |
+| **C** | `crossmool_sm2_decrypt_bytes(private_key, ciphertext_b64, &plaintext, &plaintext_len)` |
+| **C++** | `SM2Util::decryptToBytes(privateKey, ciphertext)` |
+| **Java** | `SM2Util.decryptToBytes(privateKey, ciphertext)` |
+| **Python** | `SM2Util.decrypt_from_base64(private_key, cipher_b64)` |
+| **JavaScript** | `SM2Util.decryptToBytesFromString(privateKey, cipherBase64)` |
 | **Rust** | `sm2::decrypt_with_private_pem_base64(private_pem, ciphertext_b64)` |
 
 ---
@@ -400,12 +407,12 @@ println!("{}", String::from_utf8_lossy(&pt));
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm2_decrypt_bytes(ciphertext_hex, private_key, &plaintext, &plaintext_len)` (传入 HEX 字符串，内部解码) |
-| **C++** | `SM2Util::decryptToBytes(ciphertext_bytes, privateKey_bytes)` |
-| **C#** | `SM2Util.decrypt(encryptedTextBytes, privateKeyBytes)` |
-| **Java** | `SM2Util.decryptToBytes(encryptedTextBytes, privateKeyBytes)` |
-| **JavaScript** | `SM2Util.decryptToBytes(cipherBytes, privateKey)` |
-| **Go** | `DecryptBytes(ciphertext, privDer)` |
+| **C** | `crossmool_sm2_decrypt_bytes(private_key, ciphertext_hex, &plaintext, &plaintext_len)` (传入 HEX 字符串，内部解码) |
+| **C++** | `SM2Util::decryptToBytes(privateKey_bytes, ciphertext_bytes)` |
+| **C#** | `SM2Util.decrypt(privateKeyBytes, encryptedTextBytes)` |
+| **Java** | `SM2Util.decryptToBytes(privateKeyBytes, encryptedTextBytes)` |
+| **JavaScript** | `SM2Util.decryptToBytes(privateKey, cipherBytes)` |
+| **Go** | `DecryptBytes(privDer, ciphertext)` |
 | **Rust** | `sm2::decrypt_with_private_pem(private_pem, ciphertext)` |
 
 ---
@@ -418,57 +425,57 @@ println!("{}", String::from_utf8_lossy(&pt));
 
 | 语言 | 调用方式 | 参数说明 |
 |------|----------|----------|
-| **C** | `crossmool_sm2_sign(content, NULL, private_key, &signature_hex)` | `content`: 待签名字符串, `NULL`: UTF-8 |
-| **C++** | `SM2Util::sign(content, privateKey)` 或 `SM2Util::signToHex(content, privateKey)` | 默认 HEX 输出 |
-| **C#** | `SM2Util.signToHex(message, privateKeyString)` | |
-| **Java** | `SM2Util.sign(content, privateKey)` 或 `SM2Util.signToHex(content, privateKey)` | 默认 HEX 输出 |
-| **Python** | `SM2Util.sign(content, private_key)` | 默认 HEX 输出 |
-| **JavaScript** | `SM2Util.sign(content, privateKey)` 或 `SM2Util.signToHex(content, privateKey)` | 默认 HEX 输出 |
-| **Go** | `Sign(content, signPrivateKey, false)` 或 `SignDefault(content, signPrivateKey)` | `false`: HEX |
-| **Rust** | `sm2::sign_with_private_pem(msg, private_pkcs8_pem)` → Vec\<u8\>（需手动 hex 编码） |
+| **C** | `crossmool_sm2_sign(private_key, content, NULL, &signature_hex)` | `private_key`: HEX/Base64 私钥, `content`: 待签名字符串, `NULL`: UTF-8 |
+| **C++** | `SM2Util::sign(privateKey, content)` 或 `SM2Util::signToHex(privateKey, content)` | 默认 HEX 输出 |
+| **C#** | `SM2Util.signToHex(privateKeyString, message)` | |
+| **Java** | `SM2Util.sign(privateKey, content)` 或 `SM2Util.signToHex(privateKey, content)` | 默认 HEX 输出 |
+| **Python** | `SM2Util.sign(private_key, content)` | 默认 HEX 输出 |
+| **JavaScript** | `SM2Util.sign(privateKey, content)` 或 `SM2Util.signToHex(privateKey, content)` | 默认 HEX 输出 |
+| **Go** | `Sign(signPrivateKey, content, false)` 或 `SignDefault(signPrivateKey, content)` | `false`: HEX |
+| **Rust** | `sm2::sign_with_private_pem(private_pkcs8_pem, msg)` → Vec\<u8\>（需手动 hex 编码） |
 
 **调用示例**:
 
 ```c
 // C
 char* sig = NULL;
-crossmool_sm2_sign("Hello", NULL, private_key, &sig);
+crossmool_sm2_sign(private_key, "Hello", NULL, &sig);
 free(sig);
 ```
 
 ```cpp
 // C++
-std::string sig = SM2Util::sign("Hello", privateKey);
+std::string sig = SM2Util::sign(privateKey, "Hello");
 ```
 
 ```csharp
 // C#
-string sig = SM2Util.signToHex("Hello", privateKeyHex);
+string sig = SM2Util.signToHex(privateKeyHex, "Hello");
 ```
 
 ```java
 // Java
-String sig = SM2Util.sign("Hello", privateKey);
+String sig = SM2Util.sign(privateKey, "Hello");
 ```
 
 ```python
 # Python
-sig = SM2Util.sign("Hello", priv_hex)
+sig = SM2Util.sign(priv_hex, "Hello")
 ```
 
 ```typescript
 // JavaScript / TypeScript
-const sig = SM2Util.sign('Hello', privateKeyHex);
+const sig = SM2Util.sign(privateKeyHex, 'Hello');
 ```
 
 ```go
 // Go
-sig, _ := crossmool.SignDefault("Hello", privHex)
+sig, _ := crossmool.SignDefault(privHex, "Hello")
 ```
 
 ```rust
 // Rust
-let sig = sm2::sign_with_private_pem(b"Hello", &keypair.private_key_pem).unwrap();
+let sig = sm2::sign_with_private_pem(&keypair.private_key_pem, b"Hello").unwrap();
 let sig_hex = hex::encode(&sig);
 ```
 
@@ -480,13 +487,13 @@ let sig_hex = hex::encode(&sig);
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm2_sign_to_base64(content, content_len, charset, private_key, &signature_b64)` |
-| **C++** | `SM2Util::sign(content, privateKey, true)` 或 `SM2Util::signToBase64(content, privateKey)` |
-| **C#** | `SM2Util.signToBase64(message, privateKeyString)` |
-| **Java** | `SM2Util.sign(content, privateKey, true)` 或 `SM2Util.signToBase64(content, privateKey)` |
-| **Python** | `SM2Util.sign(content, private_key, to_base64=True)` 或 `SM2Util.sign_to_base64(content.encode('utf-8'), private_key)` |
-| **JavaScript** | `SM2Util.sign(content, privateKey, true)` 或 `SM2Util.signToBase64(content, privateKey)` |
-| **Go** | `Sign(content, signPrivateKey, true)` |
+| **C** | `crossmool_sm2_sign_to_base64(private_key, content, content_len, charset, &signature_b64)` |
+| **C++** | `SM2Util::sign(privateKey, content, true)` 或 `SM2Util::signToBase64(privateKey, content)` |
+| **C#** | `SM2Util.signToBase64(privateKeyString, message)` |
+| **Java** | `SM2Util.sign(privateKey, content, true)` 或 `SM2Util.signToBase64(privateKey, content)` |
+| **Python** | `SM2Util.sign(private_key, content, to_base64=True)` 或 `SM2Util.sign_to_base64(private_key, content.encode('utf-8'))` |
+| **JavaScript** | `SM2Util.sign(privateKey, content, true)` 或 `SM2Util.signToBase64(privateKey, content)` |
+| **Go** | `Sign(signPrivateKey, content, true)` |
 | **Rust** | (需手动 base64 编码) |
 
 ---
@@ -497,13 +504,13 @@ let sig_hex = hex::encode(&sig);
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm2_sign_to_hex(content, content_len, charset, private_key, &signature_hex)` |
-| **C++** | `SM2Util::signToHex(content, privateKey)` |
-| **Java** | `SM2Util.signToHex(content, privateKey)` |
-| **Python** | `SM2Util.sign_to_hex(content, private_key)` → content: bytes |
-| **JavaScript** | `SM2Util.signToHex(content, privateKey)` → content: string \| Uint8Array |
-| **Go** | `SignDefault(string(content), signPrivateKey)` |
-| **Rust** | `sm2::sign_with_private_pem(msg, private_pkcs8_pem)` + `hex::encode()` |
+| **C** | `crossmool_sm2_sign_to_hex(private_key, content, content_len, charset, &signature_hex)` |
+| **C++** | `SM2Util::signToHex(privateKey, content)` |
+| **Java** | `SM2Util.signToHex(privateKey, content)` |
+| **Python** | `SM2Util.sign_to_hex(private_key, content)` → content: bytes |
+| **JavaScript** | `SM2Util.signToHex(privateKey, content)` → content: string \| Uint8Array |
+| **Go** | `SignDefault(signPrivateKey, string(content))` |
+| **Rust** | `sm2::sign_with_private_pem(private_pkcs8_pem, msg)` + `hex::encode()` |
 
 ---
 
@@ -513,12 +520,12 @@ let sig_hex = hex::encode(&sig);
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm2_sign_to_base64(content, content_len, charset, private_key, &signature_b64)` |
-| **C++** | `SM2Util::signToBase64(content, privateKey)` |
-| **Java** | `SM2Util.signToBase64(content, privateKey)` |
-| **Python** | `SM2Util.sign_to_base64(content, private_key)` |
-| **JavaScript** | `SM2Util.signToBase64(content, privateKey)` |
-| **Go** | `Sign(string(content), signPrivateKey, true)` |
+| **C** | `crossmool_sm2_sign_to_base64(private_key, content, content_len, charset, &signature_b64)` |
+| **C++** | `SM2Util::signToBase64(privateKey, content)` |
+| **Java** | `SM2Util.signToBase64(privateKey, content)` |
+| **Python** | `SM2Util.sign_to_base64(private_key, content)` |
+| **JavaScript** | `SM2Util.signToBase64(privateKey, content)` |
+| **Go** | `Sign(signPrivateKey, string(content), true)` |
 
 ---
 
@@ -528,14 +535,14 @@ let sig_hex = hex::encode(&sig);
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm2_sign_bytes(content, content_len, private_key, &signature, &signature_len)` |
-| **C++** | `SM2Util::sign(content_bytes, privateKey_bytes)` |
-| **C#** | `SM2Util.sign(messageBytes, privateKeyBytes)` |
-| **Java** | `SM2Util.sign(contentBytes, privateKeyBytes)` |
-| **Python** | `SM2Util.sign_to_der(content, private_key)` |
-| **JavaScript** | `SM2Util.signToBytes(content, privateKey)` → Uint8Array |
-| **Go** | `SignBytes(content, privDer)` |
-| **Rust** | `sm2::sign_bytes(msg, private_pkcs8_der)` |
+| **C** | `crossmool_sm2_sign_bytes(private_key, content, content_len, &signature, &signature_len)` |
+| **C++** | `SM2Util::sign(privateKey_bytes, content_bytes)` |
+| **C#** | `SM2Util.sign(privateKeyBytes, messageBytes)` |
+| **Java** | `SM2Util.sign(privateKeyBytes, contentBytes)` |
+| **Python** | `SM2Util.sign_to_der(private_key, content)` |
+| **JavaScript** | `SM2Util.signToBytes(privateKey, content)` → Uint8Array |
+| **Go** | `SignBytes(privDer, content)` |
+| **Rust** | `sm2::sign_bytes(private_pkcs8_der, msg)` |
 
 ---
 
@@ -549,69 +556,69 @@ let sig_hex = hex::encode(&sig);
 
 | 语言 | 调用方式 | 签名格式 |
 |------|----------|----------|
-| **C** | `crossmool_sm2_verify(content, NULL, signature, public_key)` → int (1=通过, 0=失败, 负=错误) | 自动检测 HEX/Base64 |
-| **C++** | `SM2Util::verify(content, publicKey, signature, "UTF-8")` → bool | 自动检测 HEX/Base64 |
-| **C#** | `SM2Util.verify(message, signatureString, publicKeyString)` → bool | 自动检测 HEX/Base64 |
-| **Java** | `SM2Util.verify(content, publicKey, signature)` → boolean | 自动检测 HEX/Base64 |
-| **Python** | `SM2Util.verify_str(content, public_key, signature)` → bool | 自动检测 |
-| **JavaScript** | `SM2Util.verify(content, publicKey, signatureHexOrBase64)` → boolean | 自动检测 HEX/Base64 |
-| **Go** | `Verify(content, publicKey, signature)` → (bool, error) | 自动检测 HEX/Base64 |
-| **Rust** | `sm2::verify_with_public_pem(msg, signature, public_pem)` → Result\<bool, String\> | 需字节数组输入 |
+| **C** | `crossmool_sm2_verify(public_key, content, NULL, signature)` → int (1=通过, 0=失败, 负=错误) | 自动检测 HEX/Base64 |
+| **C++** | `SM2Util::verify(publicKey, content, signature, "UTF-8")` → bool | 自动检测 HEX/Base64 |
+| **C#** | `SM2Util.verify(publicKeyString, message, signatureString)` → bool | 自动检测 HEX/Base64 |
+| **Java** | `SM2Util.verify(publicKey, content, signature)` → boolean | 自动检测 HEX/Base64 |
+| **Python** | `SM2Util.verify_str(public_key, content, signature)` → bool | 自动检测 |
+| **JavaScript** | `SM2Util.verify(publicKey, content, signatureHexOrBase64)` → boolean | 自动检测 HEX/Base64 |
+| **Go** | `Verify(publicKey, content, signature)` → (bool, error) | 自动检测 HEX/Base64 |
+| **Rust** | `sm2::verify_with_public_pem(public_pem, msg, signature)` → Result\<bool, String\> | 需字节数组输入 |
 
 #### SM2_verify_bytes（字节输入）
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm2_verify_bytes(content, content_len, signature, public_key)` |
-| **C++** | `SM2Util::verify(content_bytes, signature_bytes, publicKey_bytes)` |
-| **C#** | `SM2Util.verify(messageBytes, signatureBytes, publicKeyBytes)` |
-| **Java** | `SM2Util.verify(contentBytes, publicKeyBytes, signatureBytes)` |
-| **Python** | `SM2Util.verify(content_bytes, public_key, signature_bytes)` |
-| **JavaScript** | `SM2Util.verify(content, publicKey, signatureHexOrBase64)` → content: Uint8Array |
-| **Go** | `VerifyBytes(content, signature, pubDer)` |
-| **Rust** | `sm2::verify_bytes(msg, signature, public_x509_der)` |
+| **C** | `crossmool_sm2_verify_bytes(public_key, content, content_len, signature)` |
+| **C++** | `SM2Util::verify(publicKey_bytes, content_bytes, signature_bytes)` |
+| **C#** | `SM2Util.verify(publicKeyBytes, messageBytes, signatureBytes)` |
+| **Java** | `SM2Util.verify(publicKeyBytes, contentBytes, signatureBytes)` |
+| **Python** | `SM2Util.verify(public_key, content_bytes, signature_bytes)` |
+| **JavaScript** | `SM2Util.verify(publicKey, content, signatureHexOrBase64)` → content: Uint8Array |
+| **Go** | `VerifyBytes(pubDer, content, signature)` |
+| **Rust** | `sm2::verify_bytes(public_x509_der, msg, signature)` |
 
 **调用示例**:
 
 ```c
 // C
-int ok = crossmool_sm2_verify("Hello", NULL, signature_hex, public_key);
+int ok = crossmool_sm2_verify(public_key, "Hello", NULL, signature_hex);
 printf("Verify: %s\n", ok == 1 ? "OK" : "FAIL");
 ```
 
 ```cpp
 // C++
-bool ok = SM2Util::verify("Hello", publicKey, signature);
+bool ok = SM2Util::verify(publicKey, "Hello", signature);
 ```
 
 ```csharp
 // C#
-bool ok = SM2Util.verify("Hello", signature, publicKeyHex);
+bool ok = SM2Util.verify(publicKeyHex, "Hello", signature);
 ```
 
 ```java
 // Java
-boolean ok = SM2Util.verify("Hello", publicKey, signature);
+boolean ok = SM2Util.verify(publicKey, "Hello", signature);
 ```
 
 ```python
 # Python
-ok = SM2Util.verify_str("Hello", pub_hex, sig_hex)
+ok = SM2Util.verify_str(pub_hex, "Hello", sig_hex)
 ```
 
 ```typescript
 // JavaScript / TypeScript
-const ok = SM2Util.verify('Hello', publicKeyHex, sigHex);
+const ok = SM2Util.verify(publicKeyHex, 'Hello', sigHex);
 ```
 
 ```go
 // Go
-ok, _ := crossmool.Verify("Hello", pubHex, sigHex)
+ok, _ := crossmool.Verify(pubHex, "Hello", sigHex)
 ```
 
 ```rust
 // Rust
-let ok = sm2::verify_with_public_pem(b"Hello", &sig_bytes, &keypair.public_key_pem).unwrap();
+let ok = sm2::verify_with_public_pem(&keypair.public_key_pem, b"Hello", &sig_bytes).unwrap();
 ```
 
 ---
@@ -624,14 +631,14 @@ let ok = sm2::verify_with_public_pem(b"Hello", &sig_bytes, &keypair.public_key_p
 
 | 语言 | 调用方式 | 返回值 |
 |------|----------|--------|
-| **C** | `crossmool_sm2_encrypt_sign(content, charset, enc_public_key, sign_private_key, &result)` | `result->ciphertext_hex` / `result->signature_hex` |
-| **C++** | `SM2Util::encryptSign(content, encPublicKey, signPrivateKey)` | `CiphertextSignaturePair{ ciphertext, signature }`（默认 HEX） |
-| **C#** | `SM2Util.encryptSign(message, publicKeyString, privateKeyString, false)` | `(string ciphertext, string signature)` 元组 |
-| **Java** | `SM2Util.encryptSign(content, encPublicKey, signPrivateKey)` | `CiphertextSignaturePair`（`.getCiphertext()` / `.getSignature()`） |
-| **JavaScript** | `SM2Util.encryptSign(content, encPublicKey, signPrivateKey)` | `CiphertextSignaturePair{ ciphertext, signature }`（默认 HEX） |
-| **Go** | `EncryptSignDefault(content, encPublicKey, signPrivateKey)` | `*CiphertextSignaturePair` |
-| **Python** | `SM2Util.encrypt_sign(content, enc_pub, sign_priv)` | `{'ciphertext': ..., 'signature': ...}` |
-| **Rust** | `sm2::encrypt_sign(plaintext, enc_pub_pem, sign_priv_pem)` | `Result<(String, String), String>` → (ct_hex, sig_hex) |
+| **C** | `crossmool_sm2_encrypt_sign(enc_public_key, sign_private_key, content, charset, &result)` | `result->ciphertext_hex` / `result->signature_hex` |
+| **C++** | `SM2Util::encryptSign(encPublicKey, signPrivateKey, content)` | `CiphertextSignaturePair{ ciphertext, signature }`（默认 HEX） |
+| **C#** | `SM2Util.encryptSign(publicKeyString, privateKeyString, message, false)` | `(string ciphertext, string signature)` 元组 |
+| **Java** | `SM2Util.encryptSign(encPublicKey, signPrivateKey, content)` | `CiphertextSignaturePair`（`.getCiphertext()` / `.getSignature()`） |
+| **JavaScript** | `SM2Util.encryptSign(encPublicKey, signPrivateKey, content)` | `CiphertextSignaturePair{ ciphertext, signature }`（默认 HEX） |
+| **Go** | `EncryptSignDefault(encPublicKey, signPrivateKey, content)` | `*CiphertextSignaturePair` |
+| **Python** | `SM2Util.encrypt_sign(enc_pub, sign_priv, content)` | `{'ciphertext': ..., 'signature': ...}` |
+| **Rust** | `sm2::encrypt_sign(enc_pub_pem, sign_priv_pem, plaintext)` | `Result<(String, String), String>` → (ct_hex, sig_hex) |
 
 ---
 
@@ -641,13 +648,13 @@ let ok = sm2::verify_with_public_pem(b"Hello", &sig_bytes, &keypair.public_key_p
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm2_encrypt_sign_ex(content, content_len, charset, enc_public_key, sign_private_key, 1, &result)` |
-| **C++** | `SM2Util::encryptSign(content, encPublicKey, signPrivateKey, true)` |
-| **C#** | `SM2Util.encryptSign(message, publicKeyString, privateKeyString, true)` |
-| **Java** | `SM2Util.encryptSign(content, encPublicKey, signPrivateKey, true)` |
-| **JavaScript** | `SM2Util.encryptSign(content, encPublicKey, signPrivateKey, true)` |
-| **Go** | `EncryptSign(content, encPublicKey, signPrivateKey, true)` |
-| **Python** | `SM2Util.encrypt_sign(content, enc_pub, sign_priv, to_base64=True)` |
+| **C** | `crossmool_sm2_encrypt_sign_ex(enc_public_key, sign_private_key, content, content_len, charset, 1, &result)` |
+| **C++** | `SM2Util::encryptSign(encPublicKey, signPrivateKey, content, true)` |
+| **C#** | `SM2Util.encryptSign(publicKeyString, privateKeyString, message, true)` |
+| **Java** | `SM2Util.encryptSign(encPublicKey, signPrivateKey, content, true)` |
+| **JavaScript** | `SM2Util.encryptSign(encPublicKey, signPrivateKey, content, true)` |
+| **Go** | `EncryptSign(encPublicKey, signPrivateKey, content, true)` |
+| **Python** | `SM2Util.encrypt_sign(enc_pub, sign_priv, content, to_base64=True)` |
 | **Rust** | (可手动 base64 encode) |
 
 ---
@@ -658,8 +665,8 @@ let ok = sm2::verify_with_public_pem(b"Hello", &sig_bytes, &keypair.public_key_p
 
 | 语言 | 调用方式 |
 |------|----------|
-| **Java** | `SM2Util.encryptSignWithHexKeys(content, encPublicKey, signPrivateKey)` |
-| **Go** | `EncryptSignWithHexKeys(content, encPublicKey, signPrivateKey)` |
+| **Java** | `SM2Util.encryptSignWithHexKeys(encPublicKey, signPrivateKey, content)` |
+| **Go** | `EncryptSignWithHexKeys(encPublicKey, signPrivateKey, content)` |
 
 ---
 
@@ -669,8 +676,8 @@ let ok = sm2::verify_with_public_pem(b"Hello", &sig_bytes, &keypair.public_key_p
 
 | 语言 | 调用方式 |
 |------|----------|
-| **Java** | `SM2Util.encryptSignWithBase64Keys(content, encPublicKey, signPrivateKey)` |
-| **Go** | `EncryptSignWithBase64Keys(content, encPublicKey, signPrivateKey)` |
+| **Java** | `SM2Util.encryptSignWithBase64Keys(encPublicKey, signPrivateKey, content)` |
+| **Go** | `EncryptSignWithBase64Keys(encPublicKey, signPrivateKey, content)` |
 
 ---
 
@@ -680,25 +687,25 @@ let ok = sm2::verify_with_public_pem(b"Hello", &sig_bytes, &keypair.public_key_p
 
 | 语言 | 调用方式 |
 |------|----------|
-| **Java** | `SM2Util.encryptSignWithSameFormatKeys(content, encPublicKey, signPrivateKey)` |
-| **JavaScript** | `SM2Util.encryptSignWithSameFormatKeys(content, encPublicKey, signPrivateKey)` |
-| **Go** | `EncryptSignWithSameFormatKeys(content, encPublicKey, signPrivateKey)` |
+| **Java** | `SM2Util.encryptSignWithSameFormatKeys(encPublicKey, signPrivateKey, content)` |
+| **JavaScript** | `SM2Util.encryptSignWithSameFormatKeys(encPublicKey, signPrivateKey, content)` |
+| **Go** | `EncryptSignWithSameFormatKeys(encPublicKey, signPrivateKey, content)` |
 
 **调用示例**:
 
 ```java
 // Java
-CiphertextSignaturePair pair = SM2Util.encryptSign("Hello", encPubKey, signPrivKey);
+CiphertextSignaturePair pair = SM2Util.encryptSign(encPubKey, signPrivKey, "Hello");
 ```
 
 ```typescript
 // JavaScript
-const pair = SM2Util.encryptSign('Hello', encPubKey, signPrivKey);
+const pair = SM2Util.encryptSign(encPubKey, signPrivKey, 'Hello');
 ```
 
 ```go
 // Go
-pair, _ := crossmool.EncryptSignDefault("Hello", encPubHex, signPrivHex)
+pair, _ := crossmool.EncryptSignDefault(encPubHex, signPrivHex, "Hello")
 ```
 
 ---
@@ -711,14 +718,14 @@ pair, _ := crossmool.EncryptSignDefault("Hello", encPubHex, signPrivHex)
 
 | 语言 | 调用方式 | 返回值 |
 |------|----------|--------|
-| **C** | `crossmool_sm2_verify_decrypt(ciphertext_hex, signature_hex, sign_public_key, dec_private_key, NULL, &plaintext)` | `plaintext`: 明文（验签失败返回错误码） |
-| **C++** | `SM2Util::verifyDecrypt(ciphertext, signature, signPublicKey, decPrivateKey)` | string（验签失败抛异常） |
-| **C#** | `SM2Util.verifyDecrypt(ciphertextString, signatureString, signPublicKeyString, decPrivateKeyString)` | string |
-| **Java** | `SM2Util.verifyDecrypt(ciphertext, signature, signPublicKey, decPrivateKey)` | String |
-| **JavaScript** | `SM2Util.verifyDecrypt(ciphertext, signature, signPublicKey, decPrivateKey)` | string |
-| **Go** | `VerifyDecrypt(ciphertext, signature, signPublicKey, decPrivateKey)` | (string, error) |
-| **Python** | `SM2Util.verify_decrypt(ciphertext, signature, sign_pub, dec_priv)` | str（验签失败抛 ValueError） |
-| **Rust** | `sm2::verify_decrypt(ct_hex, sig_hex, sign_pub_pem, dec_priv_pem)` | `Result<String, String>` |
+| **C** | `crossmool_sm2_verify_decrypt(sign_public_key, dec_private_key, ciphertext_hex, signature_hex, NULL, &plaintext)` | `plaintext`: 明文（验签失败返回错误码） |
+| **C++** | `SM2Util::verifyDecrypt(signPublicKey, decPrivateKey, ciphertext, signature)` | string（验签失败抛异常） |
+| **C#** | `SM2Util.verifyDecrypt(signPublicKeyString, decPrivateKeyString, ciphertextString, signatureString)` | string |
+| **Java** | `SM2Util.verifyDecrypt(signPublicKey, decPrivateKey, ciphertext, signature)` | String |
+| **JavaScript** | `SM2Util.verifyDecrypt(signPublicKey, decPrivateKey, ciphertext, signature)` | string |
+| **Go** | `VerifyDecrypt(signPublicKey, decPrivateKey, ciphertext, signature)` | (string, error) |
+| **Python** | `SM2Util.verify_decrypt(sign_pub, dec_priv, ciphertext, signature)` | str（验签失败抛 ValueError） |
+| **Rust** | `sm2::verify_decrypt(sign_pub_pem, dec_priv_pem, ct_hex, sig_hex)` | `Result<String, String>` |
 
 ---
 
@@ -728,13 +735,13 @@ pair, _ := crossmool.EncryptSignDefault("Hello", encPubHex, signPrivHex)
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C++** | `SM2Util::verifyDecrypt(ciphertext, signature, signPublicKey, decPrivateKey)` (自动检测) |
-| **C#** | `SM2Util.verifyDecrypt(ciphertextString, signatureString, signPublicKeyString, decPrivateKeyString)` (自动检测) |
-| **Java** | `SM2Util.verifyDecrypt(ciphertext, signature, signPublicKey, decPrivateKey)` (自动检测) |
-| **JavaScript** | `SM2Util.verifyDecrypt(ciphertext, signature, signPublicKey, decPrivateKey)` (自动检测) |
-| **Go** | `VerifyDecrypt(ciphertext, signature, signPublicKey, decPrivateKey)` (自动检测) |
-| **Python** | `SM2Util.verify_decrypt(ciphertext, signature, sign_pub, dec_priv)` (自动检测) |
-| **Rust** | `sm2::verify_decrypt(ct_hex, sig_hex, sign_pub_pem, dec_priv_pem)` |
+| **C++** | `SM2Util::verifyDecrypt(signPublicKey, decPrivateKey, ciphertext, signature)` (自动检测) |
+| **C#** | `SM2Util.verifyDecrypt(signPublicKeyString, decPrivateKeyString, ciphertextString, signatureString)` (自动检测) |
+| **Java** | `SM2Util.verifyDecrypt(signPublicKey, decPrivateKey, ciphertext, signature)` (自动检测) |
+| **JavaScript** | `SM2Util.verifyDecrypt(signPublicKey, decPrivateKey, ciphertext, signature)` (自动检测) |
+| **Go** | `VerifyDecrypt(signPublicKey, decPrivateKey, ciphertext, signature)` (自动检测) |
+| **Python** | `SM2Util.verify_decrypt(sign_pub, dec_priv, ciphertext, signature)` (自动检测) |
+| **Rust** | `sm2::verify_decrypt(sign_pub_pem, dec_priv_pem, ct_hex, sig_hex)` |
 
 ---
 
@@ -744,25 +751,25 @@ pair, _ := crossmool.EncryptSignDefault("Hello", encPubHex, signPrivHex)
 
 | 语言 | 调用方式 |
 |------|----------|
-| **Java** | `SM2Util.verifyDecrypt(cipherSigPair, signPublicKey, decPrivateKey)` |
-| **JavaScript** | `SM2Util.verifyDecryptPair(pair, signPublicKey, decPrivateKey)` |
-| **Go** | `VerifyDecryptPair(pair, signPublicKey, decPrivateKey)` |
+| **Java** | `SM2Util.verifyDecrypt(signPublicKey, decPrivateKey, cipherSigPair)` |
+| **JavaScript** | `SM2Util.verifyDecryptPair(signPublicKey, decPrivateKey, pair)` |
+| **Go** | `VerifyDecryptPair(signPublicKey, decPrivateKey, pair)` |
 
 **调用示例**:
 
 ```java
 // Java
-String plain = SM2Util.verifyDecrypt(ctHex, sigHex, signPubKey, decPrivKey);
+String plain = SM2Util.verifyDecrypt(signPubKey, decPrivKey, ctHex, sigHex);
 ```
 
 ```typescript
 // JavaScript
-const plain = SM2Util.verifyDecrypt(ctHex, sigHex, signPubKey, decPrivKey);
+const plain = SM2Util.verifyDecrypt(signPubKey, decPrivKey, ctHex, sigHex);
 ```
 
 ```go
 // Go
-plain, _ := crossmool.VerifyDecrypt(ctHex, sigHex, signPubHex, decPrivHex)
+plain, _ := crossmool.VerifyDecrypt(signPubHex, decPrivHex, ctHex, sigHex)
 ```
 
 ## 8. SM3 杂凑
@@ -954,14 +961,14 @@ let hash = sm3::digest_str_default("Hello, SM3!");
 
 | 语言 | 调用方式 | 输出类型 |
 |------|----------|----------|
-| **C** | `crossmool_sm3_hmac(data, data_len, key, key_len, mac)` | `unsigned char[32]` |
-| **C++** | `SM3Util::hmac(data_bytes, key_bytes)` | `vector<unsigned char>` |
-| **C#** | `SM3Util.hmac(dataBytes, keyBytes)` | `byte[]` |
-| **Java** | `SM3Util.hmac(dataBytes, keyBytes)` | `byte[]` |
-| **Python** | `SM3Util.hmac(data, key)` → bytes | `bytes` |
-| **JavaScript** | `SM3Util.hmacBytes(data, key)` | `Uint8Array` |
-| **Go** | `HMAC(data, key)` | `[]byte` |
-| **Rust** | `sm3::hmac_bytes(data, key)` | `Vec<u8>` |
+| **C** | `crossmool_sm3_hmac(key, key_len, data, data_len, mac)` | `unsigned char[32]` |
+| **C++** | `SM3Util::hmac(key_bytes, data_bytes)` | `vector<unsigned char>` |
+| **C#** | `SM3Util.hmac(keyBytes, dataBytes)` | `byte[]` |
+| **Java** | `SM3Util.hmac(keyBytes, dataBytes)` | `byte[]` |
+| **Python** | `SM3Util.hmac(key, data)` → bytes | `bytes` |
+| **JavaScript** | `SM3Util.hmacBytes(key, data)` | `Uint8Array` |
+| **Go** | `HMAC(key, data)` | `[]byte` |
+| **Rust** | `sm3::hmac_bytes(key, data)` | `Vec<u8>` |
 
 ---
 
@@ -971,45 +978,45 @@ let hash = sm3::digest_str_default("Hello, SM3!");
 
 | 语言 | 调用方式 | 参数说明 |
 |------|----------|----------|
-| **C** | `crossmool_sm3_hmac_hex(data, data_len, key_hex, &hmac_hex)` | `key_hex`: HEX 字符串, `data`: 字节数组 |
-| **C++** | `SM3Util::hmacToStr(data_str, key_str, false)` | 默认 HEX 输出 |
-| **C#** | `SM3Util.hmacToStr(data, key, false)` | 默认 HEX 输出 |
-| **Java** | `SM3Util.hmacToStr(data, key)` 或 `SM3Util.hmacToStr(data, key, false)` | 默认 HEX 输出 |
-| **Python** | `SM3Util.hmac_str(data_str, key_str)` | 默认 HEX 输出 |
-| **JavaScript** | `SM3Util.hmac(data, key)` 或 `SM3Util.hmacToHex(data, key)` | 默认 HEX 输出 |
-| **Go** | `HMACToStr(data, key, false)` | `false`: HEX |
-| **Rust** | `sm3::hmac_str_default(data, key)` | 默认 HEX 输出 |
+| **C** | `crossmool_sm3_hmac_hex(key_hex, data, data_len, &hmac_hex)` | `key_hex`: HEX 字符串, `data`: 字节数组 |
+| **C++** | `SM3Util::hmacToStr(key_str, data_str, false)` | 默认 HEX 输出 |
+| **C#** | `SM3Util.hmacToStr(key, data, false)` | 默认 HEX 输出 |
+| **Java** | `SM3Util.hmacToStr(key, data)` 或 `SM3Util.hmacToStr(key, data, false)` | 默认 HEX 输出 |
+| **Python** | `SM3Util.hmac_str(key_str, data_str)` | 默认 HEX 输出 |
+| **JavaScript** | `SM3Util.hmac(key, data)` 或 `SM3Util.hmacToHex(key, data)` | 默认 HEX 输出 |
+| **Go** | `HMACToStr(key, data, false)` | `false`: HEX |
+| **Rust** | `sm3::hmac_str_default(key, data)` | 默认 HEX 输出 |
 
 **调用示例**:
 
 ```cpp
 // C++
-std::string mac = SM3Util::hmacToStr("Hello, HMAC-SM3!", "my-hmac-key");
+std::string mac = SM3Util::hmacToStr("my-hmac-key", "Hello, HMAC-SM3!");
 ```
 
 ```java
 // Java
-String mac = SM3Util.hmacToStr("Hello, HMAC-SM3!", "my-hmac-key");
+String mac = SM3Util.hmacToStr("my-hmac-key", "Hello, HMAC-SM3!");
 ```
 
 ```python
 # Python
-mac = SM3Util.hmac_str("Hello, HMAC-SM3!", "my-hmac-key")
+mac = SM3Util.hmac_str("my-hmac-key", "Hello, HMAC-SM3!")
 ```
 
 ```typescript
 // JavaScript / TypeScript
-const mac = SM3Util.hmac('Hello, HMAC-SM3!', 'my-hmac-key');
+const mac = SM3Util.hmac('my-hmac-key', 'Hello, HMAC-SM3!');
 ```
 
 ```go
 // Go
-mac, _ := crossmool.HMACToStr("Hello, HMAC-SM3!", "my-hmac-key", false)
+mac, _ := crossmool.HMACToStr("my-hmac-key", "Hello, HMAC-SM3!", false)
 ```
 
 ```rust
 // Rust
-let mac = sm3::hmac_str_default("Hello, HMAC-SM3!", "my-hmac-key").unwrap();
+let mac = sm3::hmac_str_default("my-hmac-key", "Hello, HMAC-SM3!").unwrap();
 ```
 
 ---
@@ -1020,14 +1027,14 @@ let mac = sm3::hmac_str_default("Hello, HMAC-SM3!", "my-hmac-key").unwrap();
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C** | `crossmool_sm3_hmac_to_base64(data, key, &mac_b64)` |
-| **C++** | `SM3Util::hmacToStr(data_str, key_str, true)` |
-| **C#** | `SM3Util.hmacToStr(data, key, true)` |
-| **Java** | `SM3Util.hmacToStr(data, key, true)` |
-| **Python** | `SM3Util.hmac_str(data_str, key_str, to_base64=True)` |
-| **JavaScript** | `SM3Util.hmac(data, key, true)` 或 `SM3Util.hmacToBase64(data, key)` |
-| **Go** | `HMACToStr(data, key, true)` |
-| **Rust** | `sm3::hmac_str(data, key, true)` |
+| **C** | `crossmool_sm3_hmac_to_base64(key, data, &mac_b64)` |
+| **C++** | `SM3Util::hmacToStr(key_str, data_str, true)` |
+| **C#** | `SM3Util.hmacToStr(key, data, true)` |
+| **Java** | `SM3Util.hmacToStr(key, data, true)` |
+| **Python** | `SM3Util.hmac_str(key_str, data_str, to_base64=True)` |
+| **JavaScript** | `SM3Util.hmac(key, data, true)` 或 `SM3Util.hmacToBase64(key, data)` |
+| **Go** | `HMACToStr(key, data, true)` |
+| **Rust** | `sm3::hmac_str(key, data, true)` |
 
 ---
 
@@ -1037,13 +1044,13 @@ let mac = sm3::hmac_str_default("Hello, HMAC-SM3!", "my-hmac-key").unwrap();
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C++** | `SM3Util::hmacToStr(data_bytes, key_bytes, false)` |
-| **C#** | `SM3Util.hmacToStr(dataBytes, keyBytes, false)` |
-| **Java** | `SM3Util.hmacToStr(dataBytes, keyBytes)` 或 `SM3Util.hmacToStr(dataBytes, keyBytes, false)` |
-| **Python** | `SM3Util.hmac_to_hex(data, key)` 或 `SM3Util.hmac_to_str(data, key, False)` |
-| **JavaScript** | `SM3Util.hmacToHex(data, key)` |
-| **Go** | `HMACToStr(EncodeHex(data), EncodeHex(key), false)` (需先转 hex) |
-| **Rust** | `sm3::hmac_hex(data, key)` |
+| **C++** | `SM3Util::hmacToStr(key_bytes, data_bytes, false)` |
+| **C#** | `SM3Util.hmacToStr(keyBytes, dataBytes, false)` |
+| **Java** | `SM3Util.hmacToStr(keyBytes, dataBytes)` 或 `SM3Util.hmacToStr(keyBytes, dataBytes, false)` |
+| **Python** | `SM3Util.hmac_to_hex(key, data)` 或 `SM3Util.hmac_to_str(key, data, False)` |
+| **JavaScript** | `SM3Util.hmacToHex(key, data)` |
+| **Go** | `HMACToStr(EncodeHex(key), EncodeHex(data), false)` (需先转 hex) |
+| **Rust** | `sm3::hmac_hex(key, data)` |
 
 ---
 
@@ -1053,12 +1060,12 @@ let mac = sm3::hmac_str_default("Hello, HMAC-SM3!", "my-hmac-key").unwrap();
 
 | 语言 | 调用方式 |
 |------|----------|
-| **C++** | `SM3Util::hmacToStr(data_bytes, key_bytes, true)` |
-| **C#** | `SM3Util.hmacToStr(dataBytes, keyBytes, true)` |
-| **Python** | `SM3Util.hmac_to_base64(data, key)` 或 `SM3Util.hmac_to_str(data, key, True)` |
-| **JavaScript** | `SM3Util.hmacToBase64(data, key)` |
-| **Go** | `HMACToStr(EncodeHex(data), EncodeHex(key), true)` (需先转 hex) |
-| **Rust** | `sm3::hmac_base64(data, key)` |
+| **C++** | `SM3Util::hmacToStr(key_bytes, data_bytes, true)` |
+| **C#** | `SM3Util.hmacToStr(keyBytes, dataBytes, true)` |
+| **Python** | `SM3Util.hmac_to_base64(key, data)` 或 `SM3Util.hmac_to_str(key, data, True)` |
+| **JavaScript** | `SM3Util.hmacToBase64(key, data)` |
+| **Go** | `HMACToStr(EncodeHex(key), EncodeHex(data), true)` (需先转 hex) |
+| **Rust** | `sm3::hmac_base64(key, data)` |
 
 ---
 
@@ -1070,14 +1077,14 @@ let mac = sm3::hmac_str_default("Hello, HMAC-SM3!", "my-hmac-key").unwrap();
 
 | 语言 | 调用方式 | 返回值 |
 |------|----------|--------|
-| **C** | `crossmool_sm3_hmac_verify(data, data_charset, key, charset, received_mac)` | int (1=匹配, 0=不匹配, 负=错误) |
-| **C++** | `SM3Util::hmacVerify(data, key, receivedHmac)` | bool |
-| **JavaScript** | `SM3Util.hmacVerify(data, key, receivedHmac)` | boolean |
-| **Java** | `SM3Util.hmacVerify(data, key, receivedHmac)` | boolean |
-| **C#** | `SM3Util.hmacVerify(data, key, receivedHmac)` | bool |
-| **Python** | `SM3Util.hmac_verify(data_str, key_str, received_hmac)` | bool |
-| **Go** | `HMACVerify(data, key, receivedHmac)` | (bool, error) |
-| **Rust** | `sm3::hmac_verify(data, key, received_hmac)` | `Result<bool, String>` |
+| **C** | `crossmool_sm3_hmac_verify(key, charset, data, data_charset, received_mac)` | int (1=匹配, 0=不匹配, 负=错误) |
+| **C++** | `SM3Util::hmacVerify(key, data, receivedHmac)` | bool |
+| **JavaScript** | `SM3Util.hmacVerify(key, data, receivedHmac)` | boolean |
+| **Java** | `SM3Util.hmacVerify(key, data, receivedHmac)` | boolean |
+| **C#** | `SM3Util.hmacVerify(key, data, receivedHmac)` | bool |
+| **Python** | `SM3Util.hmac_verify(key_str, data_str, received_hmac)` | bool |
+| **Go** | `HMACVerify(key, data, receivedHmac)` | (bool, error) |
+| **Rust** | `sm3::hmac_verify(key, data, received_hmac)` | `Result<bool, String>` |
 
 ---
 
@@ -1170,6 +1177,8 @@ const hexKey = SM4Util.generateKeyHex();
 
 ## 13. SM4 GCM 加密
 
+> 带 AAD 的加密入口集中在本节末尾 [SM4_gcm_encrypt_with_aad](#sm4_gcm_encrypt_with_aad可选-aad末位参数)；AAD 契约只写一次：[2.5 SM4-GCM 可选 AAD 契约](public_function_specification.md#25-sm4-gcm-可选-aad-契约8-语言一致)。
+
 ### SM4_gcm_encrypt_bytes_to_hex
 
 > 对字节数组明文做 SM4 GCM 加密，输出 HEX 格式密文。输出格式为 `HEX(IV[12] + 密文 + Tag[16])`。
@@ -1179,9 +1188,9 @@ const hexKey = SM4Util.generateKeyHex();
 | **C** | `crossmool_sm4_encrypt_gcm_hex(key, plaintext, plaintext_len, &ciphertext_hex)` | `key`: 16 字节 |
 | **C++** | `SM4Util::encryptGcm(key, plaintext, false)` | `false`: HEX 输出 |
 | **C#** | `SM4Util.EncryptGcm(key, plaintext, false)` 或 `SM4Util.EncryptGcmHex(key, plaintext)` | `false`: HEX 输出 |
-| **Java** | `SM4Util.encrypt(plaintext, key, false)` 或 `SM4Util.encryptToHex(plaintext, key)` | `false`: HEX |
+| **Java** | `SM4Util.encrypt(key, plaintext, false)` 或 `SM4Util.encryptToHex(key, plaintext)` | `false`: HEX |
 | **Python** | `SM4Util.encrypt_gcm(key, plaintext, to_base64=False)` 或 `SM4Util.encrypt_gcm_hex(key, plaintext)` | |
-| **JavaScript** | `SM4Util.encryptGcm(plaintext, key, iv, false)` 或 `SM4Util.encryptGcmHex(plaintext, key, iv)` | `false`: HEX |
+| **JavaScript** | `SM4Util.encryptGcm(key, plaintext, iv, undefined, false)` 或 `SM4Util.encryptGcmHex(key, plaintext, iv)` | `false`: HEX |
 | **Go** | `EncryptGcm(key, plain, false)` 或 `EncryptGcmHex(key, plain)` | `false`: HEX |
 | **Rust** | `sm4::encrypt_gcm(key, plain, false)` 或 `sm4::encrypt_gcm_hex(key, plain)` | `false`: HEX |
 
@@ -1211,7 +1220,7 @@ string ct = SM4Util.EncryptGcm(key, Encoding.UTF8.GetBytes("Hello"), false);
 ```java
 // Java
 byte[] key = SM4Util.generateKey();
-String ct = SM4Util.encrypt("Hello".getBytes(StandardCharsets.UTF_8), key, false);
+String ct = SM4Util.encrypt(key, "Hello".getBytes(StandardCharsets.UTF_8), false);
 ```
 
 ```python
@@ -1223,7 +1232,7 @@ ct = SM4Util.encrypt_gcm(key, b"Hello", to_base64=False)
 ```typescript
 // JavaScript / TypeScript
 const key = SM4Util.generateKeyBytes();
-const ct = SM4Util.encryptGcm(new TextEncoder().encode('Hello'), key, undefined, false);
+const ct = SM4Util.encryptGcm(key, new TextEncoder().encode('Hello'), undefined, undefined, false);
 ```
 
 ```go
@@ -1249,9 +1258,9 @@ let ct = sm4::encrypt_gcm(&key, b"Hello", false).unwrap();
 | **C** | `crossmool_sm4_encrypt_gcm_base64(key, plaintext, plaintext_len, &ciphertext_b64)` |
 | **C++** | `SM4Util::encryptGcm(key, plaintext, true)` |
 | **C#** | `SM4Util.EncryptGcm(key, plaintext, true)` |
-| **Java** | `SM4Util.encrypt(plaintext, key, true)` 或 `SM4Util.encryptToBase64(plaintext, key)` |
+| **Java** | `SM4Util.encrypt(key, plaintext, true)` 或 `SM4Util.encryptToBase64(key, plaintext)` |
 | **Python** | `SM4Util.encrypt_gcm(key, plaintext, to_base64=True)` |
-| **JavaScript** | `SM4Util.encryptGcm(plaintext, key, iv, true)` 或 `SM4Util.encryptGcmBase64(plaintext, key, iv)` |
+| **JavaScript** | `SM4Util.encryptGcm(key, plaintext, iv, undefined, true)` 或 `SM4Util.encryptGcmBase64(key, plaintext, iv)` |
 | **Go** | `EncryptGcm(key, plain, true)` |
 | **Rust** | `sm4::encrypt_gcm(key, plain, true)` 或 `sm4::encrypt_gcm_base64(key, plain)` |
 
@@ -1266,9 +1275,9 @@ let ct = sm4::encrypt_gcm(&key, b"Hello", false).unwrap();
 | **C** | `crossmool_sm4_encrypt_gcm_str_hex(key, plaintext_str, &ct_hex)` |
 | **C++** | `SM4Util::encryptGcmString(key, plainText)` → Base64 输出 (需手动调用 HEX 版) |
 | **C#** | `SM4Util.EncryptGcmString(key, plainText, false)` |
-| **Java** | `SM4Util.encrypt(plaintext, key, false)` (重载 String, String) |
+| **Java** | `SM4Util.encrypt(key, plaintext, false)` (重载 String, String) |
 | **Python** | `SM4Util.encrypt_gcm_string(key, plain_text, to_base64=False)` |
-| **JavaScript** | `SM4Util.encryptGcmString(plainText, key, undefined, false)` |
+| **JavaScript** | `SM4Util.encryptGcmString(key, plainText, undefined, undefined, false)` |
 | **Go** | `EncryptGcm(key, []byte(plainText), false)` (需手动转换) |
 | **Rust** | `sm4::encrypt_gcm_string(key, plain, false)` |
 
@@ -1283,15 +1292,55 @@ let ct = sm4::encrypt_gcm(&key, b"Hello", false).unwrap();
 | **C** | `crossmool_sm4_encrypt_gcm_str_base64(key, plaintext_str, &ct_base64)` |
 | **C++** | `SM4Util::encryptGcmString(key, plainText)` |
 | **C#** | `SM4Util.EncryptGcmString(key, plainText, true)` |
-| **Java** | `SM4Util.encrypt(plaintext, key, true)` (重载 String, String) |
+| **Java** | `SM4Util.encrypt(key, plaintext, true)` (重载 String, String) |
 | **Python** | `SM4Util.encrypt_gcm_string(key, plain_text, to_base64=True)` |
-| **JavaScript** | `SM4Util.encryptGcmString(plainText, key, undefined, true)` |
+| **JavaScript** | `SM4Util.encryptGcmString(key, plainText, undefined, undefined, true)` |
 | **Go** | `EncryptGcm(key, []byte(plainText), true)` (需手动转换) |
 | **Rust** | `sm4::encrypt_gcm_string(key, plain, true)` |
 
 ---
 
+### SM4_gcm_encrypt_with_aad（可选 AAD，末位参数）
+
+> 与上面 4 个入口一一对应的"带 AAD"版本。契约只写一次：见 [2.5 SM4-GCM 可选 AAD 契约](public_function_specification.md#25-sm4-gcm-可选-aad-契约8-语言一致)——**`aad` 末位可选、空 = 无 AAD、只进 Tag 不进线格式、AAD 不一致必须失败**。输出仍是 `HEX|Base64(IV[12] + 密文 + Tag[16])`，不传 AAD 时与上面各入口逐字节相同。
+
+| 语言 | 调用方式 |
+|------|----------|
+| **C** | 字节层：`crossmool_sm4_encrypt_gcm_hex_aad(key, plaintext, plaintext_len, aad, aad_len, &ct_hex)`（随机 IV）、`crossmool_sm4_encrypt_gcm_hex_iv_aad(key, plaintext, plaintext_len, iv, aad, aad_len, &ct_hex)`（固定 IV）、`crossmool_sm4_encrypt_gcm_base64_aad(...)`、`crossmool_sm4_encrypt_gcm_base64_iv_aad(...)`；字符串层：`crossmool_sm4_encrypt_gcm_str_hex_aad(key, plaintext_str, aad, aad_len, &ct_hex)`、`crossmool_sm4_encrypt_gcm_str_base64_aad(...)`；`aad=NULL` 时 `aad_len` 必须为 0，否则 `CROSSMOOL_ERR_INVALID_PARAM` |
+| **C++** | `SM4Util::encryptGcmWithAad(key, input, iv, aad, toBase64=false)`（固定 IV）、`SM4Util::encryptGcmWithAad(key, input, iv[, toBase64])`（1.8.0 新增：不传 aad 的重载，等价于空 AAD）、`SM4Util::encryptGcmStringWithAad(key, plainText, aad)`、`SM4Util::encryptGcmStringWithAad(key, plainText)`（新增）；**不要用 `{}` 当 aad**（会被 `bool toBase64` 重载静默吃掉），显式空 AAD 请写 `std::vector<unsigned char>()`；无 GmSSL 构建下抛 `std::runtime_error` |
+| **C#** | `SM4Util.EncryptGcm(key, plaintext, aad, toBase64)`、`SM4Util.EncryptGcmWithIV(key, plaintext, iv, aad, toBase64)`、`SM4Util.EncryptGcmHex(key, plaintext, aad)`、`SM4Util.EncryptGcmString(key, plainText, aad, toBase64)`；`byte[] aad` 是原始字节，`string aad` 是 UTF-8 字面量 |
+| **Java** | `SM4Util.encryptGcmHex(key, plaintext, iv, aad)`、`SM4Util.encryptGcmBase64(key, plaintext, iv, aad)`、`SM4Util.encryptGcmNative(key, input, iv, aad)`、`SM4Util.encryptGcmJca(key, plainText, iv, aad)`；1.8.0 新增「随机 IV + 无 aad」重载 `SM4Util.encryptGcmHex(key, plaintext)`、`SM4Util.encryptGcmBase64(key, plaintext)`；`null` = 无 AAD |
+| **Python** | `SM4Util.encrypt_gcm(key, plaintext, iv=None, aad=b'', to_base64=False)`、`SM4Util.encrypt_gcm_hex(key, plaintext, iv=None, aad=b'')`、`SM4Util.encrypt_gcm_base64(key, plaintext, iv=None, aad=b'')`、`SM4Util.encrypt_gcm_string(key, plain_text, aad=b'', to_base64=False)`；`aad=None` 等同空 AAD，传 `str` 抛 `TypeError` |
+| **JavaScript** | `SM4Util.encryptGcm(key, plaintext, iv?, aad?, toBase64?)`、`SM4Util.encryptGcmWithAad(key, plaintext, iv?, aad?)`、`SM4Util.encryptGcmWithAadBase64(key, plaintext, iv?, aad?)`、`SM4Util.encryptGcmStringWithAad(key, plainText, iv?, aad?)`；`aad` 非 `Uint8Array` 抛 `TypeError` |
+| **Go** | `EncryptGcmWithAAD(key, plain, iv, aad, toBase64)`（`iv=nil` → 随机 12 字节）、`EncryptGcmHexWithAAD(key, plain, aad)`、`EncryptGcmStringWithAAD(keyHex, plainText, aad)` |
+| **Rust** | `sm4::encrypt_gcm_with_aad(key, plain, to_base64, aad)`、`sm4::encrypt_gcm_iv_with_aad(key, plain, iv, to_base64, aad)`、`sm4::encrypt_gcm_hex_with_aad(key, plain, aad)`、`sm4::encrypt_gcm_hex_iv_with_aad(key, plain, iv, aad)`、`sm4::encrypt_gcm_base64_with_aad(key, plain, aad)`、`sm4::encrypt_gcm_base64_iv_with_aad(key, plain, iv, aad)`、`sm4::encrypt_gcm_string_with_aad(key, plain, to_base64, aad)` |
+
+**调用示例**（固定 IV，便于照抄成向量）:
+
+```c
+// C
+const unsigned char aad[] = "orderId=20261228";
+char* ct = NULL;
+crossmool_sm4_encrypt_gcm_hex_iv_aad(key, (unsigned char*)"Hello", 5, iv, aad, sizeof(aad) - 1, &ct);
+free(ct);
+```
+
+```typescript
+// JavaScript / TypeScript
+const aad = new TextEncoder().encode('orderId=20261228');
+const ctHex = SM4Util.encryptGcmWithAad(keyBytes, plainBytes, iv12, aad);
+```
+
+```python
+# Python
+ct_hex = SM4Util.encrypt_gcm_hex(key, b"Hello", iv=iv12, aad=b"orderId=20261228")
+```
+
+---
+
 ## 14. SM4 GCM 解密
+
+> 带 AAD 的解密入口集中在本节末尾 [SM4_gcm_decrypt_with_aad](#sm4_gcm_decrypt_with_aad可选-aad末位参数)；AAD 契约只写一次：[2.5 SM4-GCM 可选 AAD 契约](public_function_specification.md#25-sm4-gcm-可选-aad-契约8-语言一致)。
 
 ### SM4_gcm_decrypt_hex_to_bytes
 
@@ -1302,9 +1351,9 @@ let ct = sm4::encrypt_gcm(&key, b"Hello", false).unwrap();
 | **C** | `crossmool_sm4_decrypt_gcm_hex(key, ciphertext_hex, &plaintext, &plaintext_len)` | `key`: 16 字节, `ciphertext_hex`: HEX 密文 |
 | **C++** | `SM4Util::decryptGcm(key, ciphertextEncoded)` | 自动检测 HEX/Base64 |
 | **C#** | `SM4Util.DecryptGcmFromHex(key, ciphertextHex)` | 明确指定 HEX |
-| **Java** | `SM4Util.decryptToBytes(ciphertext, key)` | 自动检测 HEX/Base64 |
+| **Java** | `SM4Util.decryptToBytes(key, ciphertext)` | 自动检测 HEX/Base64 |
 | **Python** | `SM4Util.decrypt_gcm_from_hex(key, hex_str)` 或 `SM4Util.decrypt_gcm(key, ciphertext_str)` | 自动检测 |
-| **JavaScript** | `SM4Util.decryptGcmFromHex(ciphertextHex, key)` 或 `SM4Util.decryptGcm(ciphertextHexOrBase64, key)` | 自动检测 |
+| **JavaScript** | `SM4Util.decryptGcmFromHex(key, ciphertextHex)` 或 `SM4Util.decryptGcm(key, ciphertextHexOrBase64)` | 自动检测 |
 | **Go** | `DecryptGcm(key, encodedData)` 或 `DecryptGcmHex(key, hexStr)` | 自动检测 |
 | **Rust** | `sm4::decrypt_gcm(key, encoded)` 或 `sm4::decrypt_gcm_from_hex(key, hex_str)` | 自动检测 |
 
@@ -1332,7 +1381,7 @@ Console.WriteLine(Encoding.UTF8.GetString(pt));
 
 ```java
 // Java
-byte[] pt = SM4Util.decryptToBytes(ctHex, key);
+byte[] pt = SM4Util.decryptToBytes(key, ctHex);
 ```
 
 ```python
@@ -1342,7 +1391,7 @@ pt = SM4Util.decrypt_gcm(key, ct_hex)
 
 ```typescript
 // JavaScript / TypeScript
-const pt = SM4Util.decryptGcm(ctHex, key);
+const pt = SM4Util.decryptGcm(key, ctHex);
 ```
 
 ```go
@@ -1366,9 +1415,9 @@ let pt = sm4::decrypt_gcm(&key, &ct_hex).unwrap();
 | **C** | `crossmool_sm4_decrypt_gcm_base64(key, ciphertext_b64, &plaintext, &plaintext_len)` |
 | **C++** | `SM4Util::decryptGcm(key, ciphertextEncoded)` (自动检测) |
 | **C#** | `SM4Util.DecryptGcm(key, ciphertextEncoded)` (自动检测) |
-| **Java** | `SM4Util.decryptToBytes(ciphertext, key)` (自动检测) |
+| **Java** | `SM4Util.decryptToBytes(key, ciphertext)` (自动检测) |
 | **Python** | `SM4Util.decrypt_gcm(key, ciphertext_str)` (自动检测) |
-| **JavaScript** | `SM4Util.decryptGcm(ciphertextHexOrBase64, key)` (自动检测) |
+| **JavaScript** | `SM4Util.decryptGcm(key, ciphertextHexOrBase64)` (自动检测) |
 | **Go** | `DecryptGcm(key, encodedData)` (自动检测) |
 | **Rust** | `sm4::decrypt_gcm_base64(key, encoded)` |
 
@@ -1383,9 +1432,9 @@ let pt = sm4::decrypt_gcm(&key, &ct_hex).unwrap();
 | **C** | `crossmool_sm4_decrypt_gcm_hex_str(key, ciphertext_hex, &plaintext_str)` |
 | **C++** | `SM4Util::decryptGcmToString(key, ciphertextHex)` |
 | **C#** | `SM4Util.DecryptGcmToString(key, ciphertextHex)` |
-| **Java** | `SM4Util.decrypt(ciphertextHex, key)` (重载 String, byte[]) |
+| **Java** | `SM4Util.decrypt(key, ciphertextHex)` (重载 String, byte[]) |
 | **Python** | `SM4Util.decrypt_gcm_to_string(key, ciphertext_str)` |
-| **JavaScript** | `SM4Util.decryptGcmToString(ciphertextHexOrBase64, key)` |
+| **JavaScript** | `SM4Util.decryptGcmToString(key, ciphertextHexOrBase64)` |
 | **Go** | `DecryptGcmToString(key, encodedData)` |
 | **Rust** | `sm4::decrypt_gcm_to_string(key, encoded)` |
 
@@ -1400,17 +1449,329 @@ let pt = sm4::decrypt_gcm(&key, &ct_hex).unwrap();
 | **C** | `crossmool_sm4_decrypt_gcm_base64_str(key, ciphertext_base64, &plaintext_str)` |
 | **C++** | `SM4Util::decryptGcmToString(key, ciphertextBase64)` (自动检测) |
 | **C#** | `SM4Util.DecryptGcmToString(key, ciphertextEncoded)` (自动检测) |
-| **Java** | `SM4Util.decrypt(ciphertextBase64, key)` (自动检测) |
+| **Java** | `SM4Util.decrypt(key, ciphertextBase64)` (自动检测) |
 | **Python** | `SM4Util.decrypt_gcm_to_string(key, ciphertext_str)` (自动检测) |
-| **JavaScript** | `SM4Util.decryptGcmToString(ciphertextHexOrBase64, key)` (自动检测) |
+| **JavaScript** | `SM4Util.decryptGcmToString(key, ciphertextHexOrBase64)` (自动检测) |
 | **Go** | `DecryptGcmToString(key, encodedData)` (自动检测) |
 | **Rust** | `sm4::decrypt_gcm_base64_to_string(key, encoded)` |
 
 ---
 
-## 15. 工具函数
+### SM4_gcm_decrypt_with_aad（可选 AAD，末位参数）
 
-### 15.1 HEX 编解码
+> 与上面 4 个解密入口一一对应的"带 AAD"版本。契约只写一次：见 [2.5 SM4-GCM 可选 AAD 契约](public_function_specification.md#25-sm4-gcm-可选-aad-契约8-语言一致)——**`aad` 末位可选、空 = 无 AAD、只进 Tag 不进线格式、AAD 不一致必须失败**（不许静默当空 AAD、不许解出错误明文）。
+>
+> **不关心 AAD 时**：每门语言都有一条「不传 aad」的等价入口（C/Go/Rust 是同族不带 `_aad`/`WithAAD`/`_with_aad` 的函数，C++/C#/Java 是少传 aad 的同名重载，JS 直接省略参数，Python 用默认 `b''`），它们是带 aad 版本的薄包装（传空值），输出与旧的无 AAD 调用逐字节相同。8 语言完整对照表见 [1.8.0-canonical-api.md §6](1.8.0-canonical-api.md)。
+
+| 语言 | 调用方式 | AAD 不一致时 |
+|------|----------|----------|
+| **C** | 字节层：`crossmool_sm4_decrypt_gcm_hex_aad(key, ct_hex, aad, aad_len, &pt, &pt_len)`、`crossmool_sm4_decrypt_gcm_base64_aad(key, ct_b64, aad, aad_len, &pt, &pt_len)`；字符串层：`crossmool_sm4_decrypt_gcm_hex_str_aad(key, ct_hex, aad, aad_len, &pt_str)`、`crossmool_sm4_decrypt_gcm_base64_str_aad(key, ct_b64, aad, aad_len, &pt_str)`（出参 NUL 结尾，调用方 `free`） | 返回 `CROSSMOOL_ERR_ENCRYPT_DECRYPT` |
+| **C++** | `SM4Util::decryptGcmWithAad(key, ciphertextEncoded, aad)`、`SM4Util::decryptGcmToStringWithAad(key, ciphertextEncoded, aad)`；1.8.0 新增不传 aad 的重载 `decryptGcmWithAad(key, ciphertextEncoded)`、`decryptGcmToStringWithAad(key, ciphertextEncoded)`（等价空 AAD） | 抛 `std::runtime_error` |
+| **C#** | `SM4Util.DecryptGcm(key, ciphertextEncoded, aad)`（亦可 `(key, ct, TextFormat, aad)`）、`SM4Util.DecryptGcmFromHex(key, ciphertextHex, aad)`、`SM4Util.DecryptGcmToString(key, ct, aad)`（亦可 `string? aad` / `(…, TextFormat, aad)`） | 抛 `CryptographicException` |
+| **Java** | `SM4Util.decryptGcm(key, encodedData, aad)`、`SM4Util.decryptToBytes(key, ciphertext, aad)`、`SM4Util.decryptGcmNative(key, encodedData, aad)`、`SM4Util.decryptGcmNativeToString(key, encodedData, aad)`、`SM4Util.decryptGcmJcaToBytes(key, encodedData, aad)`、`SM4Util.decryptGcmJca(key, encodedData, aad)` | 抛 `SecurityException("SM4 GCM authentication failed: ciphertext or AAD has been tampered with", cause)` |
+| **Python** | `SM4Util.decrypt_gcm(key, ciphertext_str, aad=b'')`、`SM4Util.decrypt_gcm_from_hex(key, hex_str, aad=b'')`、`SM4Util.decrypt_gcm_from_base64(key, base64_str, aad=b'')`、`SM4Util.decrypt_gcm_to_string(key, ciphertext_str, aad=b'')` | 抛 `ValueError` |
+| **JavaScript** | `SM4Util.decryptGcm(key, ciphertextHexOrBase64, aad?)`、`SM4Util.decryptGcmWithAad(key, ciphertextHexOrBase64, aad?)`、`SM4Util.decryptGcmWithAadFromHex(key, ciphertextHex, aad?)`、`SM4Util.decryptGcmWithAadFromBase64(key, ciphertextBase64, aad?)`、`SM4Util.decryptGcmToStringWithAad(key, ciphertextHexOrBase64, aad?)` | 抛异常（Tag 校验失败） |
+| **Go** | `DecryptGcmHexWithAAD(key, hexStr, aad)`、`DecryptGcmStringWithAAD(keyHex, cipherHex, aad)`；自动检测入口 `DecryptGcmWithAAD(key, encodedData, aad)`（1.6.0 起就在） | `errors.Is(err, ErrGCMAuth)` |
+| **Rust** | `sm4::decrypt_gcm_with_aad(key, encoded, aad)`、`sm4::decrypt_gcm_from_hex_with_aad(key, hex_str, aad)`、`sm4::decrypt_gcm_base64_with_aad(key, encoded, aad)`、`sm4::decrypt_gcm_to_string_with_aad(key, encoded, aad)`、`sm4::decrypt_gcm_base64_to_string_with_aad(key, encoded, aad)` | `Err(String)` |
+
+**调用示例**:
+
+```c
+// C：AAD 与加密端不一致 → 返回 CROSSMOOL_ERR_ENCRYPT_DECRYPT，不产生明文
+const unsigned char aad[] = "orderId=20261228";
+unsigned char* pt = NULL;
+size_t pt_len = 0;
+int rc = crossmool_sm4_decrypt_gcm_hex_aad(key, ct_hex, aad, sizeof(aad) - 1, &pt, &pt_len);
+```
+
+```go
+// Go：AAD 不一致要按哨兵错误判断，不要只看 err != nil
+pt, err := crossmool.DecryptGcmHexWithAAD(key, ctHex, []byte("orderId=20261228"))
+if errors.Is(err, crossmool.ErrGCMAuth) { /* AAD 或密文被改过 */ }
+```
+
+---
+
+## 15. SM4 CBC 兼容加密（DEPRECATED）
+
+> ⚠️ **DEPRECATED**：SM4-CBC 只为对接**十年前把加密模式固化进报文**的老系统而存在——跨系统改造的代价不在调用方这边，所以本库提供它，同时把它标死为弃用。**新项目禁止使用这两个模式，新项目一律用 SM4-GCM**（见第 13、14 节）。
+>
+> 风险（本库无法消除，只能降低伤害）：
+> - **无完整性保护**：没有 MAC、没有认证标签，密文被篡改、密文块被替换都不会被发现；
+> - **ECB 泄漏明文结构**：相同明文块 → 相同密文块，同一 key + 明文永远得到同一密文；
+> - **CBC 填充预言（padding oracle）与块重排**：攻击者能区分"填充错误"与其他错误，也能重排、拼接、截断密文块；
+> - **本库的 PKCS#7 校验只降低伤害，不构成认证加密**：末块 16 字节全量比较、不提前返回，仅避免把填充检查本身变成可计时的预言。
+>
+> 契约（与 `userdoc/sm4-cbc-ecb-spec.md` 逐字节一致，其余 7 个语言同样如此）：
+> - **key**：16 字节；字符串形态为 **32 个 hex 字符**（大小写不敏感；非 hex 或长度不符直接报错，不静默截断、不补零）。
+> - **填充**：固定 **PKCS#7**，块长 **16**，**无任何选项**（不支持 `NoPadding` / `ZeroPadding`）；明文长度已是 16 的整数倍时，仍追加**整块 `0x10 × 16`**；**空明文合法**，产生恰好一个填充块。
+> - **线格式**：CBC 输出 `Hex(IV[16] ‖ 密文)`，IV **前置**；解密只吃一个密文字符串，IV 从其中前 16 字节取，**不要另传 IV**。ECB 输出 `Hex(密文)`，无 IV。
+> - **解密必须校验填充**：末字节 `p` 必须在 `1..16` 且末尾 `p` 字节全等于 `p`，否则报错，**不产生部分明文**。
+> - **不提供**：`CFB/OFB/CTR`、自动模式识别（CBC/ECB 密文没有可判别模式的魔数，必须由调用方指定函数）、"探测对方用什么模式"。
+> - **只认 Hex，没有 Base64**：CBC/ECB 的输入输出在 **8 种语言里统一是 Hex**（CBC 含 IV 前缀，字节布局不变）。1.6.0 起 C# 的 `toBase64` / `TextFormat` 与 Rust 的 `to_base64`、解密端 Hex/Base64 自动识别**已移除**——同一份报文的编码方式不再依赖调用方选对参数。Base64 只保留在 SM4-GCM（`encryptToBase64` / `encrypt_gcm(to_base64=True)` 等）。
+>
+> 说明：下面的 `###` 标题是**功能聚合名**（与全文其它章节一致），不是任何语言的真实函数名；真实函数名、参数顺序、返回类型以每个小节表格为准。
+
+### SM4_cbc_generate_iv
+
+> 生成 16 字节随机 CBC IV。IV 不必保密，但同一 key 下**不可复用**。
+
+| 语言 | 调用方式 | 返回 |
+|------|----------|------|
+| **C** | `crossmool_sm4_generate_cbc_iv(unsigned char* iv)` → `int`（写入 16 字节；`CROSSMOOL_SM4_CBC_IV_SIZE` = 16）。注意与 GCM 的 `crossmool_sm4_generate_iv()`（12 字节）区分 |
+| **C++** | `SM4Util::generateCbcIvHex()` | `std::string`（32 hex 字符） |
+| **C#** | `SM4Util.GenerateCbcIv()` | `byte[]`（16 字节） |
+| **Java** | `SM4Util.generateCbcIv()` | `byte[]`（16 字节）。`generateGcmIv()` 产出的是 12 字节 GCM IV，**不能**用于 CBC |
+| **Python** | `generate_cbc_iv()`；类入口 `SM4Util.generate_cbc_iv()` | `bytes`（16 字节） |
+| **JavaScript** | `generateCbcIv()`（模块级具名导出）；`SM4Util.generateCbcIv()` | `Uint8Array`（16 字节） |
+| **Go** | `GenerateCbcIv()` | `([]byte, error)` |
+| **Rust** | `sm4::generate_cbc_iv()` | `[u8; 16]` |
+
+> **注意**: 这 8 个 IV 生成入口**故意都没有加 Deprecated 标记**——它们只是随机数发生器，本身不含 CBC 的完整性缺陷（C++ 的 `generateCbcIvHex()` 在 1.6.0 已取消弃用，C 的 `crossmool_sm4_generate_cbc_iv()` 与 Java 的 `generateCbcIv()` 是 1.6.0 新增）；但它们产出的 IV 只服务于已废弃的 CBC 模式。GCM 的 12 字节 IV 生成入口是另一组函数，长度不匹配会被 CBC 直接拒绝。
+
+### SM4_cbc_encrypt_hex（随机 IV）
+
+> CBC 加密，库内生成随机 IV，输出 `Hex(IV[16] ‖ 密文)`。对接老系统报文通常用这个。
+
+| 语言 | 调用方式 |
+|------|----------|
+| **C** | `crossmool_sm4_encrypt_cbc_hex(key_hex, plaintext, plaintext_len, &ciphertext_hex)` → `int`（0 成功；`ciphertext_hex` 由库分配，用 `crossmool_free()` 释放） |
+| **C++** | `SM4Util::encryptCbcHex(keyHex, plaintext)` → `std::string`（**只有字符串明文版**；随机 IV 没有 `std::vector` 重载）。注：CBC/ECB 实现受 `USE_GMSSL` 保护，未启用 GmSSL 的构建里这些入口直接抛错 |
+| **C#** | `SM4Util.EncryptCbc(byte[] key, byte[] plaintext)`（没有 IV 参数即随机 IV）；字符串明文：`SM4Util.EncryptCbcString(byte[] key, string plainText)`。**没有 `toBase64` 参数**，输出恒为 Hex |
+| **Java** | `SM4Util.encryptCbc(byte[] key, byte[] plaintext)` → `String`；字符串最短路径：`SM4Util.encryptCbcHex(String keyHex, String plaintext)`（**2 参版**，随机 IV） |
+| **Python** | `encrypt_cbc_hex(key_hex, plaintext)` → `str`；类入口 `SM4Util.encrypt_cbc_hex(key_hex, plaintext)` |
+| **JavaScript** | `encryptCbc(key, plain)`（省略 `iv` 即随机生成）；`SM4Util.encryptCbc(key, plain)` 等价 |
+| **Go** | `EncryptCbcString(keyHex, plain string) (string, error)` |
+| **Rust** | `sm4::encrypt_cbc(key, plain)` → `Result<String, String>`；字符串明文：`sm4::encrypt_cbc_string(key, plain)`。**没有 `to_base64` 参数**，输出恒为 Hex |
+
+### SM4_cbc_encrypt_hex_iv（指定 IV）
+
+> CBC 加密，IV 由调用方指定，输出 `Hex(IV[16] ‖ 密文)`。**固定 IV 仅用于复现测试向量，生产不要用固定 IV。**
+
+| 语言 | 调用方式 |
+|------|----------|
+| **C** | `crossmool_sm4_encrypt_cbc_hex_iv(key_hex, plaintext, plaintext_len, iv_hex, &ciphertext_hex)` → `int`（IV 是 32 hex 字符，需 `crossmool_free()` 释放输出） |
+| **C++** | `SM4Util::encryptCbcHex(keyHex, plaintext, ivHex)`（字符串明文）/ `SM4Util::encryptCbcHex(keyHex, const std::vector<unsigned char>& plaintext, ivHex)`（字节明文）；`ivHex` 为 32 hex 字符 |
+| **C#** | `SM4Util.EncryptCbc(byte[] key, byte[] plaintext, byte[] iv)`（`iv` 必须是 16 字节，传 `null` 抛 `ArgumentException`）/ `SM4Util.EncryptCbcHex(byte[] key, byte[] plaintext, byte[] iv)`（等价） |
+| **Java** | `SM4Util.encryptCbc(byte[] key, byte[] plaintext, byte[] iv)` / `SM4Util.encryptCbcHex(byte[] key, byte[] plaintext, byte[] iv)`（`iv` 传 `null` 回退随机 IV） |
+| **Python** | `encrypt_cbc_hex_iv(key_hex, plaintext, iv_hex)`；**第三个参数是 IV 的 hex 字符串，不是 IV 字节** |
+| **JavaScript** | `encryptCbc(key, plain, iv)` / `encryptCbcHex(key, plain, iv)`；`iv` 可为 16 字节 `Uint8Array` 或 hex 字符串 |
+| **Go** | `EncryptCbcStringWithIV(keyHex, plain string, ivHex string) (string, error)`；字节接口 `EncryptCbc(key []byte, plain []byte, iv []byte) (string, error)` |
+| **Rust** | `sm4::encrypt_cbc_with_iv(key, plain, iv)`（`iv: &[u8]`，长度非 16 → `Err`）/ `sm4::encrypt_cbc_hex(key, plain, iv)`（等价别名） |
+
+> **1.8.0 参数顺序已统一为密钥在前**：C 是 `(key_hex, plain, len, iv_hex, &out)`；C++ 是 `(keyHex, plaintext, ivHex)`；C# / Java 是 `(key, plaintext, iv)`；Python 是 `(key_hex, plaintext, iv_hex)`；JavaScript 是 `(key, plain, iv)`；Go 字符串版是 `(keyHex, plain, ivHex)`；Rust 是 `(key, plain, iv)`。相邻的 `key`／`iv` 同为 hex 字符串时互换不会报编译错误，只会算出错误密文——升级 1.8.0 后务必逐个核对调用点。
+
+### SM4_cbc_decrypt_hex
+
+> 解密 `Hex(IV[16] ‖ 密文)`，IV 从密文前 16 字节取，**不需要另传 IV**。填充非法一律报错。
+
+| 语言 | 调用方式 |
+|------|----------|
+| **C** | `crossmool_sm4_decrypt_cbc_hex(key_hex, ciphertext_hex, unsigned char** plaintext, size_t* plaintext_len)` → `int`（填充/长度非法返回 `CROSSMOOL_ERR_ENCRYPT_DECRYPT` 且不产生输出；明文用 `crossmool_free()` 释放）。**没有 hex→utf8 变体**，转字符串由调用方自己做 |
+| **C++** | `SM4Util::decryptCbcHex(keyHex, cipherHex)` → `std::string`（按 UTF-8 转字符串）/ `SM4Util::decryptCbcBytes(keyHex, cipherHex)` → `std::vector<unsigned char>`；填充非法抛 `std::runtime_error`，key/IV/hex 非法抛 `std::invalid_argument` |
+| **C#** | `SM4Util.DecryptCbc(byte[] key, string ciphertextHex)` → `byte[]` / `SM4Util.DecryptCbcToString(byte[] key, string ciphertextHex)` → `string`；**只接受 Hex**（非 Hex / 奇数长度抛 `ArgumentException`），填充或长度非法抛 `System.Security.Cryptography.CryptographicException`（inner 是 BouncyCastle 的 `InvalidCipherTextException`，调用方不需要引用 BouncyCastle） |
+| **Java** | `SM4Util.decryptCbc(byte[] key, String ciphertextHex)` → `String` / `SM4Util.decryptCbcToBytes(byte[] key, String ciphertextHex)` → `byte[]`；非法抛 `IllegalArgumentException` |
+| **Python** | `decrypt_cbc_hex(key_hex, ciphertext_hex)` → `bytes` / `decrypt_cbc_to_str(key_hex, ciphertext_hex)` → `str`；非法抛 `ValueError` |
+| **JavaScript** | `decryptCbc(key, cipherHex)` → `string` / `decryptCbcToBytes(key, cipherHex)` → `Uint8Array`；`SM4Util.decryptCbc` / `SM4Util.decryptCbcToBytes` 等价；非法抛 `Error` |
+| **Go** | `DecryptCbcString(keyHex, cipherHex string) (string, error)` / `DecryptCbc(key []byte, cipherHex string) ([]byte, error)`；填充或长度错误可用 `errors.Is(err, crossmool.ErrSM4Padding)` 判定，不必匹配文案 |
+| **Rust** | `sm4::decrypt_cbc(key, cipher_hex)` → `Result<Vec<u8>, String>` / `sm4::decrypt_cbc_to_string(key, cipher_hex)` → `Result<String, String>`；`cipher_hex` **只接受 Hex**，Base64 或非法 Hex 返回 `Err` |
+
+**调用示例**（加密→解密；固定 IV 只为复现 `testcase/sm4-modes/vectors.json` 里的向量，**生产不要用固定 IV**）：
+
+```c
+// C
+const char* key_hex = "0123456789abcdeffedcba9876543210";
+const char* iv_hex  = "000102030405060708090a0b0c0d0e0f"; // 仅用于复现测试向量，生产不要用固定 IV
+char* ct = NULL;
+if (crossmool_sm4_encrypt_cbc_hex_iv(key_hex,
+        (const unsigned char*)"hello", 5, iv_hex, &ct) != 0) { /* 处理错误 */ }
+
+unsigned char* pt = NULL;
+size_t pt_len = 0;
+if (crossmool_sm4_decrypt_cbc_hex(key_hex, ct, &pt, &pt_len) != 0) { /* 填充/格式错误，pt 未产生 */ }
+crossmool_free(ct);
+crossmool_free(pt);
+```
+
+```cpp
+// C++
+const std::string keyHex = "0123456789abcdeffedcba9876543210";
+const std::string ivHex  = "000102030405060708090a0b0c0d0e0f"; // 仅用于复现测试向量，生产不要用固定 IV
+const std::string ct = SM4Util::encryptCbcHex(keyHex, std::string("hello"), ivHex);
+const std::string pt = SM4Util::decryptCbcHex(keyHex, ct);
+```
+
+```csharp
+// C#
+byte[] key = EncodingUtils.FromHex("0123456789abcdeffedcba9876543210");
+byte[] iv  = EncodingUtils.FromHex("000102030405060708090a0b0c0d0e0f"); // 仅用于复现测试向量，生产不要用固定 IV
+string ct = SM4Util.EncryptCbcHex(key, Encoding.UTF8.GetBytes("hello"), iv);
+string pt = SM4Util.DecryptCbcToString(key, ct);   // 填充非法时抛 System.Security.Cryptography.CryptographicException
+```
+
+```java
+// Java
+byte[] key = HexUtil.decodeHexStr("0123456789abcdeffedcba9876543210");
+byte[] iv  = HexUtil.decodeHexStr("000102030405060708090a0b0c0d0e0f"); // 仅用于复现测试向量，生产不要用固定 IV
+String ct = SM4Util.encryptCbcHex(key, "hello".getBytes(StandardCharsets.UTF_8), iv);
+String pt = SM4Util.decryptCbc(key, ct);
+```
+
+```python
+# Python
+key_hex = '0123456789abcdeffedcba9876543210'
+iv_hex  = '000102030405060708090a0b0c0d0e0f'   # 仅用于复现测试向量，生产不要用固定 IV
+ct = encrypt_cbc_hex_iv(key_hex, 'hello', iv_hex)     # 或 SM4Util.encrypt_cbc_hex_iv(...)
+pt = decrypt_cbc_to_str(key_hex, ct)                  # 填充非法抛 ValueError
+```
+
+```typescript
+// JavaScript / TypeScript（模块级具名函数）
+const key = '0123456789abcdeffedcba9876543210';
+const iv  = '000102030405060708090a0b0c0d0e0f'; // 仅用于复现测试向量，生产不要用固定 IV
+const ct = encryptCbcHex(key, 'hello', iv);
+const pt = decryptCbc(key, ct);
+// 类静态方法等价：SM4Util.encryptCbcHex(key, 'hello', iv) / SM4Util.decryptCbc(key, ct)
+```
+
+```go
+// Go
+keyHex := "0123456789abcdeffedcba9876543210"
+ivHex := "000102030405060708090a0b0c0d0e0f" // 仅用于复现测试向量，生产不要用固定 IV
+ct, err := crossmool.EncryptCbcStringWithIV(keyHex, "hello", ivHex)
+if err != nil { /* 处理错误 */ }
+pt, err := crossmool.DecryptCbcString(keyHex, ct)
+if errors.Is(err, crossmool.ErrSM4Padding) { /* 填充/长度错误 */ }
+```
+
+```rust
+// Rust
+let key = hex::decode("0123456789abcdeffedcba9876543210").unwrap();
+let iv  = hex::decode("000102030405060708090a0b0c0d0e0f").unwrap(); // 仅用于复现测试向量，生产不要用固定 IV
+let ct = sm4::encrypt_cbc_hex(&key, b"hello", &iv).unwrap();
+let pt = sm4::decrypt_cbc_to_string(&key, &ct).unwrap();  // 填充非法返回 Err
+// 随机 IV 版：let ct = sm4::encrypt_cbc(&key, b"hello").unwrap();
+```
+
+---
+
+## 16. SM4 ECB 兼容加密（DEPRECATED）
+
+> ⚠️ **DEPRECATED**：SM4-ECB 同样只为老系统互通而保留。**新项目禁止使用这两个模式，新项目一律用 SM4-GCM**（见第 13、14 节）。
+>
+> 风险（ECB 比 CBC 更直接）：
+> - **ECB 泄漏明文结构**：相同明文块 → 相同密文块；同一 key + 明文永远得到同一密文，可直接对比、可重放块拼接；
+> - **无完整性保护**：没有 MAC、没有认证标签，密文任意篡改都不会被发现；
+> - **本库的 PKCS#7 校验只降低伤害，不构成认证加密**：仅能发现末块填充非法，不能发现中间块被替换。
+>
+> 契约（与 `userdoc/sm4-cbc-ecb-spec.md` 一致）：
+> - **key**：16 字节；字符串形态为 **32 个 hex 字符**。
+> - **填充**：固定 **PKCS#7**，块长 **16**，**无选项**；明文对齐时仍追加整块 `0x10 × 16`；**空明文合法**，产生恰好一个填充块（16 字节密文）。
+> - **线格式**：`Hex(密文)`，**无 IV**，确定性输出。
+> - 密文长度必须 `> 0` 且 `% 16 == 0`，否则报错；解密必须校验填充，非法即报错，**不产生部分明文**。
+> - **不提供**：`NoPadding` / `ZeroPadding`、`CFB/OFB/CTR`、自动模式识别；ECB 也没有独立的 Base64 函数名（同第 15 节说明的显式参数方式）。
+
+### SM4_ecb_encrypt_hex
+
+> ECB 加密，输出 `Hex(密文)`。同一 key + 明文 → 同一密文（这正是它的缺陷，也只能靠调用方接受它来换取互通）。
+
+| 语言 | 调用方式 |
+|------|----------|
+| **C** | `crossmool_sm4_encrypt_ecb_hex(key_hex, plaintext, plaintext_len, &ciphertext_hex)` → `int`（输出用 `crossmool_free()` 释放） |
+| **C++** | `SM4Util::encryptEcbHex(keyHex, plaintext)`（字符串明文）/ `SM4Util::encryptEcbHex(keyHex, const std::vector<unsigned char>& plaintext)`（字节明文）；受 `USE_GMSSL` 构建开关保护 |
+| **C#** | `SM4Util.EncryptEcb(byte[] key, byte[] plaintext)` / `SM4Util.EncryptEcbHex(byte[] key, byte[] plaintext)` / 字符串明文 `SM4Util.EncryptEcbString(byte[] key, string plainText)`。**没有 `toBase64` 参数**，输出恒为 Hex |
+| **Java** | `SM4Util.encryptEcb(byte[] key, byte[] plaintext)` / `SM4Util.encryptEcbHex(byte[] key, byte[] plaintext)` / 字符串最短路径 `SM4Util.encryptEcbHex(String keyHex, String plaintext)` |
+| **Python** | `encrypt_ecb_hex(key_hex, plaintext)` → `str`；类入口 `SM4Util.encrypt_ecb_hex(key_hex, plaintext)` |
+| **JavaScript** | `encryptEcb(key, plain)` / `encryptEcbHex(key, plain)` → `string`；`SM4Util.encryptEcb` / `SM4Util.encryptEcbHex` 等价 |
+| **Go** | `EncryptEcbString(keyHex, plain string) (string, error)`；字节接口 `EncryptEcb(key []byte, plain []byte) (string, error)` |
+| **Rust** | `sm4::encrypt_ecb(key, plain)` → `Result<String, String>` / `sm4::encrypt_ecb_hex(key, plain)`（等价别名）/ `sm4::encrypt_ecb_string(key, plain)`（`plain: &str`）。**没有 `to_base64` 参数** |
+
+### SM4_ecb_decrypt_hex
+
+> 解密 `Hex(密文)`，长度必须为正的 16 整数倍；填充非法一律报错。
+
+| 语言 | 调用方式 |
+|------|----------|
+| **C** | `crossmool_sm4_decrypt_ecb_hex(key_hex, ciphertext_hex, unsigned char** plaintext, size_t* plaintext_len)` → `int`（非法返回 `CROSSMOOL_ERR_ENCRYPT_DECRYPT`；明文用 `crossmool_free()` 释放）。**没有 hex→utf8 变体** |
+| **C++** | `SM4Util::decryptEcbHex(keyHex, cipherHex)` → `std::string`（UTF-8）/ `SM4Util::decryptEcbBytes(keyHex, cipherHex)` → `std::vector<unsigned char>`；填充非法抛 `std::runtime_error` |
+| **C#** | `SM4Util.DecryptEcb(byte[] key, string ciphertextHex)` → `byte[]` / `SM4Util.DecryptEcbToString(byte[] key, string ciphertextHex)` → `string`；**只接受 Hex**（非 Hex / 奇数长度抛 `ArgumentException`）；填充或长度非法抛 `System.Security.Cryptography.CryptographicException` |
+| **Java** | `SM4Util.decryptEcb(byte[] key, String ciphertextHex)` → `String` / `SM4Util.decryptEcbToBytes(byte[] key, String ciphertextHex)` → `byte[]`；非法抛 `IllegalArgumentException` |
+| **Python** | `decrypt_ecb_hex(key_hex, ciphertext_hex)` → `bytes` / `decrypt_ecb_to_str(key_hex, ciphertext_hex)` → `str`；非法抛 `ValueError` |
+| **JavaScript** | `decryptEcb(key, cipherHex)` → `string` / `decryptEcbToBytes(key, cipherHex)` → `Uint8Array`；非法抛 `Error` |
+| **Go** | `DecryptEcbString(keyHex, cipherHex string) (string, error)` / `DecryptEcb(key []byte, cipherHex string) ([]byte, error)`；填充或长度错误用 `errors.Is(err, crossmool.ErrSM4Padding)` 判定 |
+| **Rust** | `sm4::decrypt_ecb(key, cipher_hex)` → `Result<Vec<u8>, String>` / `sm4::decrypt_ecb_to_string(key, cipher_hex)` → `Result<String, String>`；`cipher_hex` **只接受 Hex**，Base64 或非法 Hex 返回 `Err` |
+
+**调用示例**（加密→解密）：
+
+```c
+// C
+const char* key_hex = "0123456789abcdeffedcba9876543210";
+char* ct = NULL;
+if (crossmool_sm4_encrypt_ecb_hex(key_hex, (const unsigned char*)"hello", 5, &ct) != 0) { /* 处理错误 */ }
+
+unsigned char* pt = NULL;
+size_t pt_len = 0;
+if (crossmool_sm4_decrypt_ecb_hex(key_hex, ct, &pt, &pt_len) != 0) { /* 填充/格式错误 */ }
+crossmool_free(ct);
+crossmool_free(pt);
+```
+
+```cpp
+// C++
+const std::string keyHex = "0123456789abcdeffedcba9876543210";
+const std::string ct = SM4Util::encryptEcbHex(keyHex, std::string("hello"));
+const std::string pt = SM4Util::decryptEcbHex(keyHex, ct);
+```
+
+```csharp
+// C#
+byte[] key = EncodingUtils.FromHex("0123456789abcdeffedcba9876543210");
+string ct = SM4Util.EncryptEcbHex(key, Encoding.UTF8.GetBytes("hello"));
+string pt = SM4Util.DecryptEcbToString(key, ct);
+```
+
+```java
+// Java
+byte[] key = HexUtil.decodeHexStr("0123456789abcdeffedcba9876543210");
+String ct = SM4Util.encryptEcbHex(key, "hello".getBytes(StandardCharsets.UTF_8));
+String pt = SM4Util.decryptEcb(key, ct);
+```
+
+```python
+# Python
+key_hex = '0123456789abcdeffedcba9876543210'
+ct = encrypt_ecb_hex(key_hex, 'hello')      # 或 SM4Util.encrypt_ecb_hex(key_hex, 'hello')
+pt = decrypt_ecb_to_str(key_hex, ct)
+```
+
+```typescript
+// JavaScript / TypeScript（模块级具名函数）
+const key = '0123456789abcdeffedcba9876543210';
+const ct = encryptEcb(key, 'hello');
+const pt = decryptEcb(key, ct);
+// 类静态方法等价：SM4Util.encryptEcb(key, 'hello') / SM4Util.decryptEcb(key, ct)
+```
+
+```go
+// Go
+keyHex := "0123456789abcdeffedcba9876543210"
+ct, err := crossmool.EncryptEcbString(keyHex, "hello")
+if err != nil { /* 处理错误 */ }
+pt, err := crossmool.DecryptEcbString(keyHex, ct)
+```
+
+```rust
+// Rust
+let key = hex::decode("0123456789abcdeffedcba9876543210").unwrap();
+let ct = sm4::encrypt_ecb_hex(&key, b"hello").unwrap();
+let pt = sm4::decrypt_ecb_to_string(&key, &ct).unwrap();  // 填充非法返回 Err
+```
+
+---
+
+## 17. 工具函数
+
+### 17.1 HEX 编解码
 
 | 函数 | C | C++ | C# | Java | Python | JavaScript | Go | Rust |
 |------|---|-----|-----|------|--------|------------|-----|------|
@@ -1418,7 +1779,7 @@ let pt = sm4::decrypt_gcm(&key, &ct_hex).unwrap();
 | bytes → hex | `crossmool_hex_encode()` | `HexUtil::encodeHexStr()` | `EncodingUtils.ToHex()` | `HexUtil.encodeHexStr()` | `bytes_to_hex()` | `bytesToHex()` | `EncodeHex()` | `to_hex()` |
 | 判断 hex 格式 | `crossmool_is_hex_string()` | `HexUtil::isHexString()` | `EncodingUtils.LooksLikeHex()` | `HexUtil.isHexString()` | `is_hex_string()` | `isHexString()` | `IsHexString()` | `is_hex()` |
 
-### 15.2 Base64 编解码
+### 17.2 Base64 编解码
 
 | 函数 | C | C++ | C# | Java | Python | JavaScript | Go | Rust |
 |------|---|-----|-----|------|--------|------------|-----|------|
@@ -1426,14 +1787,14 @@ let pt = sm4::decrypt_gcm(&key, &ct_hex).unwrap();
 | bytes → base64 | `crossmool_base64_encode()` | `Base64Util::encodeBase64Str()` | `EncodingUtils.ToBase64()` | `Base64Util.encodeBase64Str()` | `bytes_to_base64()` | `bytesToBase64()` | `EncodeBase64()` | `to_base64()` |
 | 判断 base64 格式 | `crossmool_is_base64_string()` | `Base64Util::isBase64String()` | — | `Base64Util.isBase64String()` | `is_base64_string()` | `isBase64String()` | `IsBase64String()` | `is_base64()` |
 
-### 15.3 UTF-8 编解码
+### 17.3 UTF-8 编解码
 
 | 函数 | C | C++ | C# | Python | JavaScript | Go | Rust |
 |------|---|-----|-----|--------|------------|-----|------|
 | utf8 → bytes | `crossmool_string_to_bytes()` | `StringUtil::stringToBytes()` | `EncodingUtils.Utf8GetBytes()` | `utf8_to_bytes()` | `utf8ToBytes()` | `[]byte(s)` (Go 原生) | `s.as_bytes()` (Rust 原生) |
 | bytes → utf8 | `crossmool_bytes_to_string()` | `StringUtil::bytesToString()` | `EncodingUtils.Utf8GetString()` | `bytes_to_utf8()` | `bytesToUtf8()` | `string(b)` (Go 原生) | `String::from_utf8_lossy()` (Rust 原生) |
 
-### 15.4 SM2 密钥格式转换
+### 17.4 SM2 密钥格式转换
 
 | 函数 | 说明 |
 |------|------|
@@ -1473,6 +1834,9 @@ let pt = sm4::decrypt_gcm(&key, &ct_hex).unwrap();
 | **SM4 GCM 加密 (utf8→base64)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **SM4 GCM 解密 (hex→utf8)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **SM4 GCM 解密 (base64→utf8)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **SM4 GCM 可选 AAD（加密/解密，`aad` 末位；见 13/14 节带 AAD 小节）** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **SM4 CBC 兼容加密/解密 (⚠️ DEPRECATED, hex)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **SM4 ECB 兼容加密/解密 (⚠️ DEPRECATED, hex)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ---
 

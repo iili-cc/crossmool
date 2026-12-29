@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(crossmool-cpp VERSION 1.5.0 LANGUAGES CXX)
+project(crossmool-cpp VERSION 1.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -170,6 +170,35 @@ install(EXPORT crossmool-cpp-targets
     NAMESPACE crossmoolcpp::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/crossmool-cpp
 )
+
+# Bundle the GmSSL install this build linked against into <prefix>/gmssl_install,
+# so a downstream `find_package(crossmool-cpp CONFIG REQUIRED)` resolves its
+# dependency without extra flags (see cmake/crossmool-cpp-config.cmake.in).
+option(CROSSMOOL_INSTALL_GMSSL "Install the GmSSL dependency tree into <prefix>/gmssl_install" ON)
+if(CROSSMOOL_INSTALL_GMSSL)
+    set(GMSSL_BUNDLE_ROOT "")
+    if(GMSSL_INCLUDE_DIRS)
+        get_filename_component(GMSSL_BUNDLE_ROOT "${GMSSL_INCLUDE_DIRS}" DIRECTORY)
+    elseif(GMSSL_ROOT)
+        set(GMSSL_BUNDLE_ROOT "${GMSSL_ROOT}")
+    elseif(EXISTS "${GMSSL_SIBLING_DIR}/include/gmssl/sm2.h")
+        set(GMSSL_BUNDLE_ROOT "${GMSSL_SIBLING_DIR}")
+    endif()
+    if(GMSSL_BUNDLE_ROOT AND EXISTS "${GMSSL_BUNDLE_ROOT}/include/gmssl/sm2.h")
+        install(DIRECTORY "${GMSSL_BUNDLE_ROOT}/"
+            DESTINATION gmssl_install
+            USE_SOURCE_PERMISSIONS
+            PATTERN "*.pdb" EXCLUDE
+        )
+        message(STATUS "GmSSL will be installed to <prefix>/gmssl_install (from ${GMSSL_BUNDLE_ROOT})")
+        # Also drop the runtime next to crossmool.dll so one directory is enough.
+        if(EXISTS "${GMSSL_BUNDLE_ROOT}/bin/gmssl.dll")
+            install(FILES "${GMSSL_BUNDLE_ROOT}/bin/gmssl.dll" DESTINATION ${CMAKE_INSTALL_BINDIR})
+        endif()
+    else()
+        message(STATUS "CROSSMOOL_INSTALL_GMSSL is ON but no GmSSL install tree was resolved; consumers must pass -DGMSSL_ROOT")
+    endif()
+endif()
 
 # Enable testing
 if(BUILD_TESTS)

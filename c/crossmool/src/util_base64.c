@@ -134,11 +134,33 @@ int crossmool_base64_encode(const unsigned char* data, size_t data_len, char** b
     return CROSSMOOL_SUCCESS;
 }
 
+/** 是否为允许出现在首尾的空白字符（内部空白仍然非法）。 */
+static int base64_is_edge_space(unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
+}
+
+/** 单个字符的 Base64 值：标准字母表 + RFC 4648 §5 的 URL-safe '-' / '_'。 */
+static int base64_value(unsigned char c) {
+    if (c >= 128) return -1;
+    if (c == '-') return 62;
+    if (c == '_') return 63;
+    return base64_decode_table[c];
+}
+
 /**
  * Base64 解码
+ *
+ * 遵循 RFC 4648：
+ *   - §3.2 填充可选：不带 '=' 的输入只要能整除/余 2/余 3 也能解码；
+ *     长度模 4 余 1 在结构上不可能编码任何字节，一律报错。
+ *   - §5 同时接受 URL-safe 字母表 '-' / '_'（与 '+' / '/' 等价）。
+ *   - 首尾允许空白（含 \t、\r、\n）；内部空白与任何非法字符一律报错，
+ *     绝不静默丢弃（静默丢弃会把截断/脏数据解成"看起来合法"的短结果）。
+ *   - 填充符只能出现在末尾，且最多两个。
+ *
  * @param base64_str Base64 编码字符串
- * @param data 输出参数，存储解码后的数据
- * @param data_len 输出参数，存储数据长度
+ * @param data 输出参数，存储解码后的数据（非 NULL，可 free）
+ * @param data_len 输出参数，存储数据长度（空输入为 0）
  * @return 成功返回 0，失败返回负数错误码
  * @note 调用者需调用 free() 释放 data 内存
  */
@@ -148,80 +170,86 @@ int crossmool_base64_decode(const char* base64_str, unsigned char** data, size_t
     }
     
     size_t str_len = strlen(base64_str);
-    
-    /* Count data characters: everything before the first padding '='.
-     * The decode loop below stops at the first '=', so the output size must be
-     * derived from exactly the same prefix.  Deriving it from the whole string
-     * (including the padding characters) under-allocates the buffer and causes
-     * a heap overflow of one or two bytes on every padded input. */
+
+    /* 去掉首尾空白：允许调用方直接传入带换行的 PEM 片段。 */
+    size_t begin = 0;
+    size_t end = str_len;
+    while (begin < end && base64_is_edge_space((unsigned char)base64_str[begin])) begin++;
+    while (end > begin && base64_is_edge_space((unsigned char)base64_str[end - 1])) end--;
+
+    /* 单遍扫描：统计数据字符/填充并校验结构，非法字符立即失败。 */
     size_t data_chars = 0;
-    for (size_t i = 0; i < str_len; i++) {
-        char c = base64_str[i];
-        if (c == '=') {
-            break;
+    size_t pad_chars = 0;
+    unsigned char* values = NULL;
+    size_t body_len = end - begin;
+    if (body_len > 0) {
+        values = (unsigned char*)malloc(body_len);
+        if (values == NULL) {
+            return CROSSMOOL_ERR_MEMORY_ALLOC;
         }
-        if (c == '\n' || c == '\r' || c == ' ') {
+    }
+
+    int ok = 1;
+    for (size_t i = begin; i < end; i++) {
+        unsigned char c = (unsigned char)base64_str[i];
+        if (c == '=') {
+            pad_chars++;
             continue;
         }
-        data_chars++;
+        if (pad_chars > 0) {
+            /* 填充之后又出现数据字符：'=' 不在末尾。 */
+            ok = 0;
+            break;
+        }
+        int v = base64_value(c);
+        if (v < 0) {
+            /* 含内部空白、控制字符、非法符号；不静默丢弃。 */
+            ok = 0;
+            break;
+        }
+        values[data_chars++] = (unsigned char)v;
+    }
+
+    if (!ok || pad_chars > 2) {
+        free(values);
+        return CROSSMOOL_ERR_FORMAT_CONVERSION;
     }
 
     size_t remainder = data_chars % 4;
     if (remainder == 1) {
         /* A single trailing character cannot encode any byte. */
+        free(values);
         return CROSSMOOL_ERR_FORMAT_CONVERSION;
     }
 
-    *data_len = (data_chars / 4) * 3 + (remainder == 0 ? 0 : remainder - 1);
+    size_t out_len = (data_chars / 4) * 3 + (remainder == 0 ? 0 : remainder - 1);
 
-    *data = (unsigned char*)malloc(*data_len + 1);
-    if (*data == NULL) {
+    /* 空输入也返回一块可 free 的缓冲区，调用方无需特判。 */
+    unsigned char* out = (unsigned char*)malloc(out_len + 1);
+    if (out == NULL) {
+        free(values);
         return CROSSMOOL_ERR_MEMORY_ALLOC;
     }
-    
-    size_t i = 0, j = 0;
-    int char_count = 0;
-    unsigned char temp[4];
-    
-    while (i < str_len) {
-        char c = base64_str[i++];
-        
-        // 跳过空白符
-        if (c == '\n' || c == '\r' || c == ' ') {
-            continue;
-        }
-        
-        // 处理填充符
-        if (c == '=') {
-            break;
-        }
-        
-        int idx = (unsigned char)c;
-        if (idx > 127 || base64_decode_table[idx] == -1) {
-            free(*data);
-            *data = NULL;
-            return CROSSMOOL_ERR_FORMAT_CONVERSION;
-        }
-        
-        temp[char_count++] = (unsigned char)base64_decode_table[idx];
-        
-        if (char_count == 4) {
-            (*data)[j++] = (temp[0] << 2) | (temp[1] >> 4);
-            (*data)[j++] = (temp[1] << 4) | (temp[2] >> 2);
-            (*data)[j++] = (temp[2] << 6) | temp[3];
-            char_count = 0;
-        }
+
+    size_t j = 0;
+    size_t i = 0;
+    while (i + 4 <= data_chars) {
+        out[j++] = (unsigned char)((values[i] << 2) | (values[i + 1] >> 4));
+        out[j++] = (unsigned char)((values[i + 1] << 4) | (values[i + 2] >> 2));
+        out[j++] = (unsigned char)((values[i + 2] << 6) | values[i + 3]);
+        i += 4;
     }
-    
-    // 处理剩余的字符
-    if (char_count > 1) {
-        (*data)[j++] = (temp[0] << 2) | (temp[1] >> 4);
+    if (data_chars - i > 1) {
+        out[j++] = (unsigned char)((values[i] << 2) | (values[i + 1] >> 4));
     }
-    if (char_count > 2) {
-        (*data)[j++] = (temp[1] << 4) | (temp[2] >> 2);
+    if (data_chars - i > 2) {
+        out[j++] = (unsigned char)((values[i + 1] << 4) | (values[i + 2] >> 2));
     }
-    
+
+    free(values);
+    out[j] = '\0';   /* 方便调用方当 C 字符串使用；不计入 data_len */
+    *data = out;
     *data_len = j;
-    
+
     return CROSSMOOL_SUCCESS;
 }

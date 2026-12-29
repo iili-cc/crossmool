@@ -18,23 +18,23 @@ public class InteropDataGen {
         Map<String, Object> result = new LinkedHashMap<>();
         
         // SM2 Encrypt
-        String cipherHex = SM2Util.encrypt(MSG, ENC_PUB, false);
-        String cipherB64 = SM2Util.encrypt(MSG, ENC_PUB, true);
+        String cipherHex = SM2Util.encrypt(ENC_PUB, MSG, false);
+        String cipherB64 = SM2Util.encrypt(ENC_PUB, MSG, true);
         Map<String, String> sm2enc = new LinkedHashMap<>();
         sm2enc.put("cipher_hex", cipherHex);
         sm2enc.put("cipher_b64", cipherB64);
         result.put("sm2_encrypt", sm2enc);
         
         // SM2 Sign
-        String sigHex = SM2Util.sign(MSG, SIGN_PRIV, false);
-        String sigB64 = SM2Util.sign(MSG, SIGN_PRIV, true);
+        String sigHex = SM2Util.sign(SIGN_PRIV, MSG, false);
+        String sigB64 = SM2Util.sign(SIGN_PRIV, MSG, true);
         Map<String, String> sm2sig = new LinkedHashMap<>();
         sm2sig.put("signature_hex", sigHex);
         sm2sig.put("signature_b64", sigB64);
         result.put("sm2_sign", sm2sig);
         
         // SM2 EncryptSign
-        String sigOnCipher = SM2Util.sign(cipherHex, SIGN_PRIV, false);
+        String sigOnCipher = SM2Util.sign(SIGN_PRIV, cipherHex, false);
         Map<String, String> sm2es = new LinkedHashMap<>();
         sm2es.put("cipher_hex", cipherHex);
         sm2es.put("signature_hex", sigOnCipher);
@@ -49,8 +49,8 @@ public class InteropDataGen {
         result.put("sm3", sm3);
         
         // SM3-HMAC
-        String hmacHex = SM3Util.hmacToStr(MSG, HMAC_KEY_HEX);
-        String hmacB64 = SM3Util.hmacToStr(MSG, HMAC_KEY_HEX, true);
+        String hmacHex = SM3Util.hmacToStr(HMAC_KEY_HEX, MSG);
+        String hmacB64 = SM3Util.hmacToStr(HMAC_KEY_HEX, MSG, true);
         Map<String, String> sm3hmac = new LinkedHashMap<>();
         sm3hmac.put("hmac_hex", hmacHex);
         sm3hmac.put("hmac_b64", hmacB64);
@@ -59,8 +59,8 @@ public class InteropDataGen {
         // SM4 GCM
         byte[] sm4Key = HexUtil.decodeHexStr(SM4_KEY_HEX);
         byte[] plainBytes = MSG.getBytes(StandardCharsets.UTF_8);
-        String sm4Hex = SM4Util.encrypt(plainBytes, sm4Key, false);
-        String sm4B64 = SM4Util.encrypt(plainBytes, sm4Key, true);
+        String sm4Hex = SM4Util.encrypt(sm4Key, plainBytes, false);
+        String sm4B64 = SM4Util.encrypt(sm4Key, plainBytes, true);
         Map<String, Object> sm4 = new LinkedHashMap<>();
         sm4.put("cipher_hex", sm4Hex);
         sm4.put("cipher_b64", sm4B64);

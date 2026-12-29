@@ -32,30 +32,30 @@ public class SM2Sample {
 		System.out.println("publicKeyHex-2:::" + publicKeyHex2);
 		
 		/************** encrypt-then-sign, then verify-then-decrypt ***********/
-		CiphertextSignaturePair encryptSign = SM2Util.encryptSign(originalContent, publicKeyHex, privateKeyHex2);
+		CiphertextSignaturePair encryptSign = SM2Util.encryptSign(publicKeyHex, privateKeyHex2, originalContent);
 		String ciphertext = encryptSign.getCiphertext();
 		String signature = encryptSign.getSignature();
 		System.out.println("CipherText:::" + ciphertext);
 		System.out.println("Signature:::"+signature);
 		
-		String verifyDecrypt = SM2Util.verifyDecrypt(encryptSign, publicKeyHex2, privateKeyHex);
+		String verifyDecrypt = SM2Util.verifyDecrypt(publicKeyHex2, privateKeyHex, encryptSign);
 		System.out.println("VerifyDecrypt:::" + verifyDecrypt);
 		
 		boolean equals = originalContent.equals(verifyDecrypt);
 		System.out.println("WhetherVerifyDecryptEqualsOriginalContent:::"+equals);
 
 		/************** encryption and decryption **************/
-		String encryptedContent = SM2Util.encrypt(originalContent, publicKeyHex);
+		String encryptedContent = SM2Util.encrypt(publicKeyHex, originalContent);
 		System.out.println("EncryptedContent:::"+encryptedContent);
-		String decryptedContent = SM2Util.decrypt(encryptedContent, privateKeyHex);
+		String decryptedContent = SM2Util.decrypt(privateKeyHex, encryptedContent);
 		System.out.println("DecryptedContent:::"+decryptedContent);
 		boolean equals2 = originalContent.equals(decryptedContent);
 		System.out.println("WhetherDecryptEqualsOriginalContent:::"+equals2);
 
 		/************** signing and verification **************/
-		String contentSignature = SM2Util.sign(originalContent, privateKeyHex2);
+		String contentSignature = SM2Util.sign(privateKeyHex2, originalContent);
 		System.out.println("ContentSignature:::"+contentSignature);
-		boolean verify = SM2Util.verify(originalContent, publicKeyHex2, contentSignature);
+		boolean verify = SM2Util.verify(publicKeyHex2, originalContent, contentSignature);
 		System.out.println("WhetherVerifyEqualsOriginalContent:::"+verify);
 
 	}

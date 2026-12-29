@@ -16,10 +16,38 @@ JavaScript, Go, Rust, C, C++, C#).
   PEM import/export, HEX (default) and Base64 encodings
 - **TypeScript-first** — full type declarations, ESM + CommonJS + IIFE (browser) builds
 
+## 1.8.0 argument order (breaking change)
+
+1.8.0 makes all eight languages use one argument order: **key first, data second, then
+IV / signature / AAD, then encoding flags**. Function names, signatures' arity, return
+types, thrown errors and wire formats are unchanged.
+
+| Old call (1.7.x) | New call (1.8.0) |
+|---|---|
+| `SM2Util.encryptToHex(content, publicKey)` | `SM2Util.encryptToHex(publicKey, content)` |
+| `SM2Util.decrypt(ciphertext, privateKey)` | `SM2Util.decrypt(privateKey, ciphertext)` |
+| `SM2Util.signToHex(content, privateKey)` | `SM2Util.signToHex(privateKey, content)` |
+| `SM2Util.verify(content, publicKey, signature)` | `SM2Util.verify(publicKey, content, signature)` |
+| `SM2Util.encryptSign(content, encPublicKey, signPrivateKey)` | `SM2Util.encryptSign(encPublicKey, signPrivateKey, content)` |
+| `SM2Util.verifyDecrypt(ciphertext, signature, signPublicKey, decPrivateKey)` | `SM2Util.verifyDecrypt(signPublicKey, decPrivateKey, ciphertext, signature)` |
+| `SM3Util.hmac(data, key)` | `SM3Util.hmac(key, data)` |
+| `SM3Util.hmacVerify(data, key, received)` | `SM3Util.hmacVerify(key, data, received)` |
+| `SM4Util.encryptCbc(plain, key[, iv])` | `SM4Util.encryptCbc(key, plain[, iv])` |
+| `SM4Util.decryptCbc(cipherHex, key)` | `SM4Util.decryptCbc(key, cipherHex)` |
+| `SM4Util.encryptEcbHex(plain, key)` / `decryptEcb(cipherHex, key)` | `SM4Util.encryptEcbHex(key, plain)` / `decryptEcb(key, cipherHex)` |
+
+> ⚠️ **Adjacent parameters of the same type can be swapped and still compile.** Every
+> signature above is `(string, string)` or `(Uint8Array, Uint8Array)`; `tsc` reports
+> nothing and `eslint` reports nothing, so a swapped call silently produces wrong data.
+> Check every call site by hand before upgrading.
+>
+> Full cross-language migration table: [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md);
+> canonical spec: [userdoc/1.8.0-canonical-api.md](../../userdoc/1.8.0-canonical-api.md).
+
 ## Installation
 
 ```bash
-npm install crossmool
+npm install crossmool@1.8.0
 ```
 
 ## Quick start
@@ -27,20 +55,20 @@ npm install crossmool
 ```ts
 import { SM2Util, SM3Util, SM4Util } from 'crossmool';
 
-// --- SM2: encrypt / decrypt ---
+// --- SM2: encrypt / decrypt (key first) ---
 const { publicKey, privateKey } = SM2Util.generateKeyPairHex();
-const ciphertext = SM2Util.encryptToHex('hello 简体中文 繁體中文', publicKey);
-const plaintext = SM2Util.decrypt(ciphertext, privateKey);
+const ciphertext = SM2Util.encryptToHex(publicKey, 'hello 简体中文 繁體中文');
+const plaintext = SM2Util.decrypt(privateKey, ciphertext);
 
-// --- SM2: sign / verify ---
-const signature = SM2Util.signToHex(plaintext, privateKey);
-const ok = SM2Util.verify(plaintext, publicKey, signature);
+// --- SM2: sign / verify - (key, content, signature) ---
+const signature = SM2Util.signToHex(privateKey, plaintext);
+const ok = SM2Util.verify(publicKey, plaintext, signature);
 
-// --- SM3: digest + HMAC ---
+// --- SM3: digest + HMAC (HMAC is key-first too) ---
 const hash = SM3Util.digest(plaintext);            // 64-char HEX
 const key = SM3Util.generateHmacKeyToStr();
-const mac = SM3Util.hmac(plaintext, key);
-const valid = SM3Util.hmacVerify(plaintext, key, mac);
+const mac = SM3Util.hmac(key, plaintext);
+const valid = SM3Util.hmacVerify(key, plaintext, mac);
 
 // --- SM4: GCM encrypt / decrypt (key first, 1.5.0) ---
 const sm4Key = SM4Util.generateKeyHex();
@@ -65,9 +93,153 @@ const sm4Plain = SM4Util.decryptGcmToString(sm4Key, sm4Cipher);
 | | `encryptGcmString(key, plaintext)` / `decryptGcmToString(key, ciphertext)` | SM4-GCM encrypt/decrypt |
 | | `encryptGcmHex` / `encryptGcmBase64` / `encryptGcmWithIv` | GCM encrypt (Hex / Base64 / explicit IV) |
 | | `decryptGcm` / `decryptGcmFromHex` / `decryptGcmFromBase64` | GCM decrypt (auto-detect / Hex / Base64) |
+| | `encryptGcmWithAad` / `encryptGcmWithAadHex` / `encryptGcmWithAadBase64` | GCM encrypt with optional AAD (`aad` after `iv`) |
+| | `decryptGcmWithAad` / `decryptGcmWithAadFromHex` / `decryptGcmWithAadFromBase64` | GCM decrypt with optional AAD |
+| | `encryptGcmStringWithAad` / `encryptGcmStringWithAadBase64` / `decryptGcmToStringWithAad` | String in/out with optional AAD |
 
 All SM4-GCM methods take the **key first**: `(key, plaintext)` for encryption and
 `(key, ciphertext)` for decryption.
+
+### SM4-GCM optional AAD (1.7.0; `aad` sits after `iv`, before `toBase64`)
+
+`aad` (additional authenticated data) is a **trailing optional parameter** in all eight
+languages: omitted / `null` / empty array means no AAD, and the output is **byte-identical** to
+the equivalent call without AAD. The wire format is unchanged — `Hex|Base64(IV[12]‖CT‖Tag[16])`
+— AAD only enters the tag and never the ciphertext, so it **cannot travel with the ciphertext**;
+the business protocol has to agree on it separately (e.g. an `orderId` header field). A
+mismatched AAD makes the tag check fail, so decryption throws instead of returning a wrong
+plaintext; there is no silent fallback to empty AAD. CBC/ECB do **not** support AAD.
+
+```typescript
+// encryptGcm(key, plaintext, iv?, aad?, toBase64?) — aad is the 4th parameter
+const aad = new TextEncoder().encode('orderId=20261228');
+const ct = SM4Util.encryptGcmStringWithAad(keyHex, 'hello 国密', undefined, aad);
+const pt = SM4Util.decryptGcmToStringWithAad(keyHex, ct, aad);
+```
+
+> `aad` must be a `Uint8Array`; anything else throws `TypeError`. Passing `null` or omitting it
+> means "no AAD". Full contract: `userdoc/public_function_specification.md` §2.5.
+
+**不关心 AAD 就不传**：`encryptGcm` / `encryptGcmHex` / `encryptGcmBase64` / `encryptGcmString`
+（以及对应的 `decrypt*`）本来就带可选 `aad?`，直接省略第 4 个参数即可；`*WithAad` 家族也支持省略。
+省略、传 `undefined`、传 `null`、传空 `Uint8Array` 四种写法在固定 IV 下**输出逐字节相同**，
+因为它们都走同一条 `gcmEncryptCore` + `normalizeAad` 路径（有回归测试钉住）。
+
+### SM4-CBC / SM4-ECB（⚠️ DEPRECATED，仅用于兼容老系统）
+
+**新项目禁止使用这两个模式，一律用 SM4-GCM。** 唯一保留理由是兼容老系统：对方系统十年
+前就把 `SM4/CBC/PKCS7` / `SM4/ECB/PKCS7` 固化进报文，改造成本落在不受本库控制的团队身上。
+库不提供，调用方只能自己拼底层库甚至手写轮函数——填充、IV 拼接、字节序各写各的，那才是
+真正的风险来源。所以：提供，但明确标死弃用。
+
+**为什么弃用**，不是"旧"，是它们在密码学上不够用：
+
+- **无完整性保护**：没有 MAC、没有认证标签。密文被改一位也能解出"看起来正常"的结果，
+  篡改发现不了。GCM 自带 tag，这是分水岭。
+- **ECB 泄漏明文结构**：相同明文块 → 相同密文块。结构化报文（金额、账号、重复字段）
+  的轮廓直接留在密文里。
+- **CBC 填充预言与块重排**：解密端的填充错误会成为可观测信号（padding oracle），攻击者
+  可以逐字节恢复明文；密文块还能被重排、剪接、重放而不被察觉。
+- PKCS#7 校验只能降低伤害（末字节 `p` 必须 `1 ≤ p ≤ 16` 且末尾 `p` 字节全等于 `p`，
+  按字节全量比较、不提前返回），**不构成认证加密**。要认证就上 GCM。
+
+**TS/JS 的弃用标注是 JSDoc `@deprecated`**（`SM4Util` 静态方法与模块级导出函数都标了）。
+编辑器会把调用处划上删除线；`tsc` **不会**因此报错——它只是提示，不是编译错误；`eslint`
+可以用 `deprecation/deprecation` 规则把它升级成 lint 错误拦在 CI 里。
+
+**看到删除线不是让你加 `@ts-ignore` 就完事。** 删除线的意思是"这段代码需要有人解释为什么
+还留着"：确认调用点确实是对接老系统报文 → 在调用处写清对接哪个系统、报文格式出处 →
+在迁移计划里排期换 GCM。给弃用 API 套一层 `@ts-ignore` 只是把提示关掉，风险一点没减。
+
+**契约**（细则见 [`userdoc/sm4-cbc-ecb-spec.md`](../../userdoc/sm4-cbc-ecb-spec.md)）：
+
+- **key**：32 个十六进制字符（16 字节）或 16 字节 `Uint8Array`（字符串形态也接受 Base64，
+  `Hex` 与 `Base64` 走同一解析路径）；长度不符直接抛
+  `SM4 key must be 16 bytes (128 bits)`，不静默截断、不补零。
+- **填充**：固定 PKCS#7，块长 16，没有选项。明文长度正好 16 的倍数时追加整块
+  `0x10 × 16`；空明文合法，产生恰好一个填充块。
+- **线格式**：CBC 输出 `Hex(IV[16] ‖ 密文)`（IV 前置在输出里，解密不用再传 IV）；
+  ECB 输出 `Hex(密文)`，无 IV、确定性输出。
+- **非法必须 throw**：填充非法、密文长度非法（CBC 少于"1 个 IV + 1 个整块"、ECB 不是 16
+  的正整数倍）、显式 IV 不是 16 字节，全部抛错，**不返回部分数据、不返回空串**。
+
+**为什么 PKCS#7 由本库自己实现，而不是交给 `sm-crypto-v2`**：底层在 `padding: 'none'`
+下对非整块输入**不报错**，而是静默返回垃圾数据——例如 4 字节输入会返回 0 字节的"成功"
+结果。这种失败不会出现在异常里，只会出现在对端解密后的乱码里。所以补/去填充与长度、
+填充校验都由本库自己做，底层只负责纯块运算。
+
+**示例**（1.8.0 起参数顺序统一为 `(key, plain, iv?)`，与 GCM 一致；1.7.x 是反过来的
+`(plain, key, iv?)`，从旧版本或旧文档抄代码时最容易在这里静默出错）：
+
+```ts
+import { SM4Util, encryptCbcHex, encryptEcbHex } from 'crossmool';
+
+const key = '0123456789abcdeffedcba9876543210';   // 32 hex chars = 16 bytes
+const text = 'hello 国密 CBC';
+
+// --- CBC 加密：不传 IV 时随机生成，IV 已前置在输出中 ---
+const cbc = SM4Util.encryptCbc(key, text);         // Hex(IV[16] ‖ ciphertext)
+const plain = SM4Util.decryptCbc(key, cbc);        // 填充非法 / 长度非法 -> throw
+const bytes = SM4Util.decryptCbcToBytes(key, cbc); // 去填充后的原始字节（前 16 字节即 IV）
+
+// --- CBC 固定 IV：只用于复现跨语言测试向量 ---
+const ivHex = '000102030405060708090a0b0c0d0e0f';
+const fixed = SM4Util.encryptCbcHex(key, '0123456789abcdeffedcba9876543210', ivHex);
+// => '000102030405060708090a0b0c0d0e0f' + 2 个密文块，见 testcase/sm4-modes/vectors.json
+
+// --- ECB：无 IV，同一 key + 明文 → 同一密文 ---
+const ecb = SM4Util.encryptEcbHex(key, text);      // Hex(ciphertext)
+const ecbText = SM4Util.decryptEcb(key, ecb);
+
+// --- 两种调用形态等价：类静态方法与模块级具名函数是同一实现，参数顺序与返回类型相同 ---
+const sameCbc = encryptCbcHex(key, '0123456789abcdeffedcba9876543210', ivHex);  // === fixed
+const sameEcb = encryptEcbHex(key, text);          // === ecb
+```
+
+具名导出函数与 `SM4Util` 静态方法一一对应：
+
+| 函数 | 签名 | 返回 |
+| --- | --- | --- |
+| `encryptCbc` | `(key, plain, iv?)` | `string`，`Hex(IV ‖ 密文)` |
+| `encryptCbcHex` | `(key, plain, iv)`（IV 必填） | `string`，`Hex(IV ‖ 密文)` |
+| `decryptCbc` | `(key, cipherHex)` | `string`，UTF-8 明文 |
+| `decryptCbcToBytes` | `(key, cipherHex)` | `Uint8Array` |
+| `encryptEcb` / `encryptEcbHex` | `(key, plain)` | `string`，`Hex(密文)` |
+| `decryptEcb` | `(key, cipherHex)` | `string`，UTF-8 明文 |
+| `decryptEcbToBytes` | `(key, cipherHex)` | `Uint8Array` |
+| `generateCbcIv` | `()` | `Uint8Array`（16 字节，来自 `crypto.getRandomValues`） |
+
+**固定 IV 只用于复现测试向量**（跨语言对拍、bug 复现）。生产环境每个 key 必须用唯一 IV，
+`encryptCbc` 默认随机 IV 就是为了让你少犯错；固定 IV 复用会让相同明文产生相同密文，
+等于把 ECB 的结构泄漏问题搬进 CBC。
+
+向量与检查点：[`testcase/sm4-modes/vectors.json`](../../testcase/sm4-modes/vectors.json)
+（含 GB/T 32907 附录 A 单块标准向量 `681edf34d206965e86b3e94f536e4246`、CBC/ECB 向量与
+4 条负向用例）。
+
+## 1.8.0 变更（Breaking：仅参数顺序）
+
+1. **全语言统一参数顺序：密钥在前、数据在后、IV / 签名 / AAD 居中、编码开关垫底。**
+   `SM2Util` 的 encrypt / decrypt / sign / verify / encryptSign / verifyDecrypt、
+   `SM3Util.hmac*`，以及 SM4-CBC / SM4-ECB 的 9 个入口全部改为 key 在前；
+   GCM 的 `aad` 明确落在 `iv` 之后、`toBase64` 之前。逐个对照见上文「1.8.0 argument order」。
+2. **不变的部分**：函数名（不提供兼容别名、不加转发层）、参数个数、返回类型、抛出的错误
+   （`SM4 key must be 16 bytes (128 bits)`、`SM2 plaintext must not be empty` 等）、
+   `@deprecated` 标注、以及全部线格式。1.7.x 与 1.8.0 产出的密文/签名逐字节一致，互通不受影响。
+3. 包版本 `1.8.0`。跨语言迁移表见
+   [`userdoc/1.8.0-release-notes.md`](../../userdoc/1.8.0-release-notes.md)，规范原文见
+   [`userdoc/1.8.0-canonical-api.md`](../../userdoc/1.8.0-canonical-api.md)。
+
+## 1.6.0 变更
+
+1. **新增 SM4-CBC / SM4-ECB 兼容模式（DEPRECATED）**，只为对接已固化
+   `SM4/CBC/PKCS7` 报文的既有老系统：填充固定 PKCS#7，CBC 输出 `Hex(IV[16] ‖ 密文)`，
+   ECB 输出 `Hex(密文)`，填充与长度非法一律抛错。TS/JS 侧用 JSDoc `@deprecated` 标注，
+   **新项目一律用 SM4-GCM**，理由与契约见上文「SM4-CBC / SM4-ECB」一节。
+2. **GCM / SM2 / SM3 无行为变化**，1.5.0 的 `(key, plaintext)` 参数顺序继续有效；
+   CBC/ECB 的 `(plain, key, iv?)` 是独立的一套命名，不复用也不影响 GCM 的参数顺序，
+   升级到 1.6.0 不需要改动既有调用点。
+3. 包版本 `1.6.0`。
 
 ## 1.5.0 变更（Breaking）
 
@@ -87,6 +259,9 @@ All SM4-GCM methods take the **key first**: `(key, plaintext)` for encryption an
 
    旧调用不会静默算出错误结果：参数顺序传反时，第一个参数不满足 16 字节密钥长度，
    会直接抛出 `SM4 key must be 16 bytes (128 bits)`。**升级必须逐个检查调用点。**
+   注意：上表是 1.5.0 当时的状态；1.8.0 又把同一批签名里的 `aad` 移到 `toBase64`
+   之前（现行形态 `encryptGcm(key, plaintext, iv?, aad?, toBase64?)`），现行顺序见
+   开头「1.8.0 argument order」一节。
 
    新增 `encryptGcmWithIv(key, plaintext, iv, aad?)`（始终返回 Hex），用于固定 IV 的
    跨语言对拍；生产环境仍需每个密钥使用唯一 IV。新增 `decryptGcmFromBase64(key, ciphertext, aad?)`。
@@ -102,7 +277,7 @@ Data formats are unified across all 8 language implementations:
 
 - SM2 public key: X.509 (DER), private key: PKCS#8 (DER)
 - SM2 ciphertext: `C1C3C2` layout
-- SM4: GCM mode only (IV 12 bytes, tag 128 bits)
+- SM4: GCM by default (IV 12 bytes, tag 128 bits); CBC/ECB exist only as deprecated compatibility modes for legacy peers
 - Output: HEX by default, Base64 optional
 
 For the full function-by-function specification, see

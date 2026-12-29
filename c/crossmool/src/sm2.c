@@ -204,8 +204,8 @@ int crossmool_sm2_generate_keypair(crossmool_sm2_keypair_t** keypair)
     }
 
     /* 同时填充 _hex 字段（复制一份） */
-    kp->private_key_hex = _strdup(kp->private_key);
-    kp->public_key_hex  = _strdup(kp->public_key);
+    kp->private_key_hex = crossmool_strdup(kp->private_key);
+    kp->public_key_hex  = crossmool_strdup(kp->public_key);
     /* The freshly generated key pair is fully materialised in kp; drop the
      * stack copy including the private scalar. */
     crossmool_secure_zero(&key, sizeof(key));
@@ -285,6 +285,13 @@ int crossmool_sm2_generate_keypair_base64(crossmool_sm2_keypair_t* keypair)
         free(keypair->private_key); keypair->private_key = NULL;
     }
     crossmool_secure_zero(&key, sizeof(key));
+    if (ret == CROSSMOOL_SUCCESS) {
+        keypair->private_key_base64 = crossmool_strdup(keypair->private_key);
+        keypair->public_key_base64  = crossmool_strdup(keypair->public_key);
+        if (!keypair->private_key_base64 || !keypair->public_key_base64) {
+            ret = CROSSMOOL_ERR_MEMORY_ALLOC;
+        }
+    }
     return ret;
 }
 
@@ -305,6 +312,16 @@ int crossmool_sm2_generate_keypair_hex(crossmool_sm2_keypair_t* keypair)
         free(keypair->private_key); keypair->private_key = NULL;
     }
     crossmool_secure_zero(&key, sizeof(key));
+    /* 1.5.1: `_hex` in the function name used to leave `private_key_hex` /
+     * `public_key_hex` NULL, so callers had to guess that the payload sits in
+     * the unprefixed fields. Fill the view the name promises. */
+    if (ret == CROSSMOOL_SUCCESS) {
+        keypair->private_key_hex = crossmool_strdup(keypair->private_key);
+        keypair->public_key_hex  = crossmool_strdup(keypair->public_key);
+        if (!keypair->private_key_hex || !keypair->public_key_hex) {
+            ret = CROSSMOOL_ERR_MEMORY_ALLOC;
+        }
+    }
     return ret;
 }
 
@@ -321,90 +338,256 @@ void crossmool_sm2_keypair_free(crossmool_sm2_keypair_t* keypair)
 }
 
 /* ====================================================
+ * SM2 加解密核心（自研，直接产出跨语言契约格式）
+ *
+ * 为什么不调用 GmSSL 的 sm2_encrypt/sm2_decrypt：
+ *   GmSSL 把报文封进 SM2_CIPHERTEXT，其 ciphertext_size 是 uint8_t、
+ *   并硬性检查 SM2_MAX_PLAINTEXT_SIZE = 255 字节，加解密两侧都会
+ *   拒绝 >255 字节的报文；而 Java/C#/Go/JS/Python/Rust 六个实现没有
+ *   这个上限。结果就是"语言 1 加密、语言 2 解密"在跨过 255 字节时
+ *   直接断掉，且只表现为 -3 加密/解密失败（用户无从判断）。
+ *
+ * 这里只使用 GmSSL 的曲线运算与 KDF 原语，自己按 GM/T 0003.4 组装：
+ *   密文 = 04 || C1x || C1y || C3 || C2
+ *   加密：k∈[1,n-1] → C1 = kG → S = k·Pb → t = KDF(x2||y2, klen)
+ *         → C2 = M xor t → C3 = SM3(x2 || M || y2)
+ *   解密：S = d·C1 → 同法派生 → 先验 C3 再输出明文
+ * 附带收益：不再有 RAW→DER→GmSSL 的双转换（那是历史上越界写 bug 的来源）。
+ * ==================================================== */
+#define SM2_RAW_C3_OFFSET  (1 + 32 + 32)
+#define SM2_RAW_C2_OFFSET  (SM2_RAW_C3_OFFSET + 32)
+#define SM2_KDF_MAX_RETRY  16
+
+/* SM2 曲线阶 n（SM2P256V1），用于私钥范围校验：1 <= d <= n-1 */
+static const unsigned char SM2_ORDER_N[32] = {
+    0xFF, 0xFF, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0x72, 0x03, 0xDF, 0x6B, 0x21, 0xC6, 0x05, 0x2B,
+    0x53, 0xBB, 0xF4, 0x09, 0x39, 0xD5, 0x41, 0x23
+};
+
+/* 定长时间比较：认证标签比对不允许因内容提前返回 */
+static int sm2_ct_equal(const unsigned char* a, const unsigned char* b, size_t len)
+{
+    unsigned char diff = 0;
+    size_t i;
+    for (i = 0; i < len; i++) diff |= (unsigned char)(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+/* GM/T 0003.4 KDF(Z, klen)：全零输出按规范视为失败（调用方重取随机数） */
+static int sm2_kdf_derive(const unsigned char z[64], unsigned char* out, size_t out_len)
+{
+    SM3_KDF_CTX ctx;
+    size_t i;
+    int nonzero = 0;
+
+    sm3_kdf_init(&ctx, out_len);
+    sm3_kdf_update(&ctx, z, 64);
+    sm3_kdf_finish(&ctx, out);
+    crossmool_secure_zero(&ctx, sizeof(ctx));
+
+    for (i = 0; i < out_len; i++) {
+        if (out[i] != 0) { nonzero = 1; break; }
+    }
+    return nonzero ? 0 : -1;
+}
+
+/* 私钥范围校验：1 <= d <= n-1（拒绝 0 与 >= n，与 Java/Python 判定一致） */
+/* 合法私钥标量：1 <= d <= n-2（GB/T 32918.1）。
+ * 不是形式主义：SM2 签名要用 (1+d)^-1 mod n，d = n-1 时 1+d ≡ 0 (mod n) 没有逆元，
+ * 密钥根本签不了名。在入口就拒掉，而不是等签名函数内部炸开。 */
+static int sm2_private_scalar_is_valid(const unsigned char d[32])
+{
+    static const unsigned char SM2_ORDER_N_MINUS_1[32] = {
+        0xFF, 0xFF, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0x72, 0x03, 0xDF, 0x6B, 0x21, 0xC6, 0x05, 0x2B,
+        0x53, 0xBB, 0xF4, 0x09, 0x39, 0xD5, 0x41, 0x22
+    };
+    int i;
+    int all_zero = 1;
+    for (i = 0; i < 32; i++) {
+        if (d[i] != 0) { all_zero = 0; break; }
+    }
+    if (all_zero) return 0;
+    return memcmp(d, SM2_ORDER_N_MINUS_1, 32) < 0;
+}
+
+static int sm2_encrypt_raw(const SM2_POINT* public_key,
+                           const unsigned char* plaintext, size_t plaintext_len,
+                           unsigned char** ciphertext, size_t* ciphertext_len)
+{
+    SM2_BN k;
+    unsigned char k_bytes[32];
+    SM2_POINT c1;
+    SM2_POINT s;
+    unsigned char z[64];
+    unsigned char* t = NULL;
+    unsigned char* out = NULL;
+    SM3_CTX sctx;
+    size_t i;
+    size_t total;
+    int attempt;
+    int kdf_ok = 0;
+    int ret = -1;
+
+    memset(&c1, 0, sizeof(c1));
+    memset(&s, 0, sizeof(s));
+    memset(k, 0, sizeof(k));
+
+    if (plaintext_len == 0 || plaintext_len > SIZE_MAX - SM2_RAW_C2_OFFSET) return -1;
+
+    t = (unsigned char*)malloc(plaintext_len);
+    if (!t) return -1;
+
+    for (attempt = 0; attempt < SM2_KDF_MAX_RETRY; attempt++) {
+        if (sm2_fn_rand(k) < 0) goto cleanup;
+        if (sm2_bn_is_zero(k)) continue;
+        sm2_bn_to_bytes(k, k_bytes);
+
+        if (sm2_point_mul_generator(&c1, k_bytes) < 0) goto cleanup;
+        if (sm2_point_mul(&s, k_bytes, public_key) < 0) goto cleanup;
+        if (sm2_point_is_at_infinity(&s)) continue; /* 概率可忽略，重取 k */
+
+        memcpy(z, s.x, 32);
+        memcpy(z + 32, s.y, 32);
+        if (sm2_kdf_derive(z, t, plaintext_len) != 0) continue; /* 全零，重取 k */
+
+        kdf_ok = 1;
+        break;
+    }
+    if (!kdf_ok) goto cleanup;
+
+    total = SM2_RAW_C2_OFFSET + plaintext_len;
+    out = (unsigned char*)malloc(total);
+    if (!out) goto cleanup;
+
+    out[0] = 0x04;
+    memcpy(out + 1, c1.x, 32);
+    memcpy(out + 33, c1.y, 32);
+    for (i = 0; i < plaintext_len; i++) {
+        out[SM2_RAW_C2_OFFSET + i] = (unsigned char)(plaintext[i] ^ t[i]);
+    }
+
+    /* C3 = SM3(x2 || M || y2) */
+    sm3_init(&sctx);
+    sm3_update(&sctx, s.x, 32);
+    sm3_update(&sctx, plaintext, plaintext_len);
+    sm3_update(&sctx, s.y, 32);
+    sm3_finish(&sctx, out + SM2_RAW_C3_OFFSET);
+    crossmool_secure_zero(&sctx, sizeof(sctx));
+
+    *ciphertext = out;
+    *ciphertext_len = total;
+    out = NULL;
+    ret = 0;
+
+cleanup:
+    if (out) { crossmool_secure_zero(out, SM2_RAW_C2_OFFSET + plaintext_len); free(out); }
+    if (t) { crossmool_secure_zero(t, plaintext_len); free(t); }
+    crossmool_secure_zero(k, sizeof(k));
+    crossmool_secure_zero(k_bytes, sizeof(k_bytes));
+    crossmool_secure_zero(&s, sizeof(s));
+    crossmool_secure_zero(&c1, sizeof(c1));
+    return ret;
+}
+
+static int sm2_decrypt_raw(const unsigned char* private_key,
+                           const unsigned char* ciphertext, size_t ciphertext_len,
+                           unsigned char** plaintext, size_t* plaintext_len)
+{
+    SM2_POINT c1;
+    SM2_POINT s;
+    unsigned char z[64];
+    unsigned char c3[32];
+    unsigned char* t = NULL;
+    unsigned char* msg = NULL;
+    SM3_CTX sctx;
+    size_t msg_len;
+    size_t i;
+    int ret = -1;
+
+    memset(&c1, 0, sizeof(c1));
+    memset(&s, 0, sizeof(s));
+
+    if (ciphertext == NULL || ciphertext_len <= SM2_RAW_C2_OFFSET) return -1;
+    if (ciphertext[0] != 0x04) return -1;
+
+    memcpy(c1.x, ciphertext + 1, 32);
+    memcpy(c1.y, ciphertext + 33, 32);
+    /* C1 必须在曲线上且非无穷远点：否则属于非法密文，直接拒绝 */
+    if (sm2_point_is_at_infinity(&c1)) return -1;
+    if (sm2_point_is_on_curve(&c1) != 1) return -1;
+
+    if (sm2_point_mul(&s, private_key, &c1) < 0) return -1;
+    if (sm2_point_is_at_infinity(&s)) return -1;
+
+    msg_len = ciphertext_len - SM2_RAW_C2_OFFSET;
+    t = (unsigned char*)malloc(msg_len);
+    msg = (unsigned char*)malloc(msg_len);
+    if (!t || !msg) goto cleanup;
+
+    memcpy(z, s.x, 32);
+    memcpy(z + 32, s.y, 32);
+    if (sm2_kdf_derive(z, t, msg_len) != 0) goto cleanup; /* 全零 → 密文非法 */
+
+    for (i = 0; i < msg_len; i++) {
+        msg[i] = (unsigned char)(ciphertext[SM2_RAW_C2_OFFSET + i] ^ t[i]);
+    }
+
+    /* 先验 C3 再输出，绝不把未认证的明文交出去 */
+    sm3_init(&sctx);
+    sm3_update(&sctx, s.x, 32);
+    sm3_update(&sctx, msg, msg_len);
+    sm3_update(&sctx, s.y, 32);
+    sm3_finish(&sctx, c3);
+    crossmool_secure_zero(&sctx, sizeof(sctx));
+
+    if (!sm2_ct_equal(c3, ciphertext + SM2_RAW_C3_OFFSET, 32)) goto cleanup;
+
+    *plaintext = msg;
+    *plaintext_len = msg_len;
+    msg = NULL;
+    ret = 0;
+
+cleanup:
+    if (msg) { crossmool_secure_zero(msg, msg_len); free(msg); }
+    if (t) { crossmool_secure_zero(t, msg_len); free(t); }
+    crossmool_secure_zero(&s, sizeof(s));
+    crossmool_secure_zero(&c1, sizeof(c1));
+    crossmool_secure_zero(c3, sizeof(c3));
+    return ret;
+}
+
+/* ====================================================
  * 内部核心加密（字节数组输入/输出）
  * ==================================================== */
 static int sm2_encrypt_core(const unsigned char* content, size_t content_len,
                              const char* public_key,
                              unsigned char** ciphertext, size_t* ciphertext_len)
 {
-    SM2_KEY key;
-    SM2_POINT tmp_pub;
-    unsigned char* buf = NULL;
-    size_t max_len;
-    size_t actual_len = 0;
+    SM2_POINT pub;
     int ret;
 
-    /* 1.5.0 cross-language contract: SM2 encryption rejects an empty plaintext.
-     * This is the single choke point for every encrypt entry point
-     * (text / bytes / hex / base64 / encryptSign), so the check lives here and
-     * no ciphertext is ever produced for len == 0. */
     if (content_len == 0) {
+        /* 跨语言契约：SM2 加密拒绝空明文（所有加密入口都收敛到这里） */
         return CROSSMOOL_ERR_INVALID_PARAM;
     }
 
-    memset(&key, 0, sizeof(SM2_KEY));
-    memset(&tmp_pub, 0, sizeof(SM2_POINT));
-    ret = decode_public_key_to_point(public_key, &tmp_pub);
+    memset(&pub, 0, sizeof(pub));
+    ret = decode_public_key_to_point(public_key, &pub);
     if (ret != CROSSMOOL_SUCCESS) return ret;
 
-    /* 用 sm2_key_set_public_key 校验并设置公钥（不需要私钥） */
-    if (sm2_key_set_public_key(&key, &tmp_pub) < 0)
+    if (sm2_point_is_at_infinity(&pub) || sm2_point_is_on_curve(&pub) != 1) {
+        crossmool_secure_zero(&pub, sizeof(pub));
         return CROSSMOOL_ERR_KEY_INVALID;
-
-    max_len = content_len + 1024;
-    buf = (unsigned char*)malloc(max_len);
-    if (!buf) return CROSSMOOL_ERR_MEMORY_ALLOC;
-
-    ret = sm2_encrypt(&key, content, content_len, buf, &actual_len);
-    if (ret < 0) { free(buf); return CROSSMOOL_ERR_ENCRYPT_DECRYPT; }
-
-    /* FIX-020: 将 GmSSL 的 DER 输出转换为 C1C3C2 格式，以支持跨语言互通 */
-    unsigned char* raw_ct = NULL;
-    size_t raw_ct_len = 0;
-    int conv_ret = sm2_der_to_raw_c1c3c2(buf, actual_len, &raw_ct, &raw_ct_len);
-    free(buf);
-    if (conv_ret != 0) {
-        /* Never fall back to the DER encoding: the caller would silently get a
-         * ciphertext in a different wire format under the same success code,
-         * which breaks every cross-language consumer. Fail loudly instead. */
-        return CROSSMOOL_ERR_FORMAT_CONVERSION;
     }
-    *ciphertext = raw_ct;
-    *ciphertext_len = raw_ct_len;
+
+    ret = sm2_encrypt_raw(&pub, content, content_len, ciphertext, ciphertext_len);
+    crossmool_secure_zero(&pub, sizeof(pub));
+    if (ret != 0) return CROSSMOOL_ERR_ENCRYPT_DECRYPT;
     return CROSSMOOL_SUCCESS;
-}
-
-/* ====================================================
- * DER length field helpers (shared by the SM2 cipher conversions)
- *
- * Only definite, 1-4 byte lengths are accepted on read; the writer emits the
- * shortest form, so payloads of 64 KiB and more get 0x83 instead of a truncated
- * 0x82 (the previous code could not encode C2 >= 64 KiB at all).
- * ==================================================== */
-static size_t der_len_size(size_t len) {
-    if (len < 0x80) return 1;
-    if (len < 0x100) return 2;
-    if (len < 0x10000) return 3;
-    return 4;
-}
-
-static unsigned char* der_put_len(unsigned char* p, size_t len) {
-    if (len < 0x80) {
-        *p++ = (unsigned char)len;
-    } else if (len < 0x100) {
-        *p++ = 0x81;
-        *p++ = (unsigned char)len;
-    } else if (len < 0x10000) {
-        *p++ = 0x82;
-        *p++ = (unsigned char)(len >> 8);
-        *p++ = (unsigned char)(len & 0xff);
-    } else {
-        *p++ = 0x83;
-        *p++ = (unsigned char)(len >> 16);
-        *p++ = (unsigned char)((len >> 8) & 0xff);
-        *p++ = (unsigned char)(len & 0xff);
-    }
-    return p;
 }
 
 static const unsigned char* der_read_len(const unsigned char* p,
@@ -422,99 +605,6 @@ static const unsigned char* der_read_len(const unsigned char* p,
     for (size_t i = 0; i < n; i++) v = (v << 8) | (size_t)(*p++);
     *out_len = v;
     return p;
-}
-
-/* ====================================================
- * 内部辅助：将 Java/BouncyCastle 的 RAW 格式密文转换为 GmSSL 的 DER SEQUENCE 格式
- *
- * Java SM2Engine(C1C3C2) 输出格式: 04 || x[32] || y[32] || C3[32] || C2[N]
- * GmSSL sm2_decrypt 期望格式:
- *   SM2Cipher ::= SEQUENCE {
- *       XCoordinate  INTEGER,
- *       YCoordinate  INTEGER,
- *       HASH         OCTET STRING SIZE(32),
- *       CipherText   OCTET STRING }
- *
- * 输出 der_out 由本函数 malloc，调用方负责 free。
- * ==================================================== */
-static int sm2_raw_c1c3c2_to_der(const unsigned char* raw, size_t raw_len,
-                                  unsigned char** der_out, size_t* der_len)
-{
-    if (raw_len < 1 + 32 + 32 + 32 + 1) return -1; /* 至少 04+x+y+c3+1byte_c2 */
-    if (raw[0] != 0x04) return -1;                  /* 必须是非压缩点标记 */
-
-    const unsigned char* x  = raw + 1;
-    const unsigned char* y  = raw + 1 + 32;
-    const unsigned char* c3 = raw + 1 + 64;
-    const unsigned char* c2 = raw + 1 + 96;
-    size_t c2_len = raw_len - (1 + 32 + 32 + 32);
-
-    /* --- 编码 INTEGER x --- */
-    /* 跳过前导零，若最高位为1则加 0x00 前缀 */
-    size_t xi = 0;
-    while (xi < 31 && x[xi] == 0x00) xi++;
-    const unsigned char* xv = x + xi;
-    size_t xv_len = 32 - xi;
-    int x_pad = (xv[0] & 0x80) ? 1 : 0;
-    size_t int_x_len = 2 + x_pad + xv_len; /* tag + len + [pad] + val */
-
-    /* --- 编码 INTEGER y --- */
-    size_t yi = 0;
-    while (yi < 31 && y[yi] == 0x00) yi++;
-    const unsigned char* yv = y + yi;
-    size_t yv_len = 32 - yi;
-    int y_pad = (yv[0] & 0x80) ? 1 : 0;
-    size_t int_y_len = 2 + y_pad + yv_len;
-
-    /* --- 编码 OCTET STRING c3 (固定 32 字节) --- */
-    size_t oct_c3_len = 2 + 32;
-
-    /* --- 编码 OCTET STRING c2 --- */
-    size_t oct_c2_hdr = 2; /* tag + len (1 byte 或 2 bytes) */
-    if (c2_len >= 128) oct_c2_hdr = 3; /* 长格式: 04 81 NN */
-    if (c2_len >= 256) oct_c2_hdr = 4; /* 长格式: 04 82 HH LL */
-    size_t oct_c2_len = oct_c2_hdr + c2_len;
-
-    /* --- 计算 SEQUENCE 内部长度 --- */
-    size_t inner_len = int_x_len + int_y_len + oct_c3_len + oct_c2_len;
-
-    /* --- 计算 SEQUENCE 头部长度 --- */
-    size_t seq_hdr = 1 + der_len_size(inner_len);
-
-    size_t total = seq_hdr + inner_len;
-    unsigned char* out = (unsigned char*)malloc(total);
-    if (!out) return -1;
-
-    unsigned char* p = out;
-
-    /* SEQUENCE header */
-    *p++ = 0x30;
-    p = der_put_len(p, inner_len);
-
-    /* INTEGER x */
-    *p++ = 0x02;
-    *p++ = (unsigned char)(x_pad + xv_len);
-    if (x_pad) *p++ = 0x00;
-    memcpy(p, xv, xv_len); p += xv_len;
-
-    /* INTEGER y */
-    *p++ = 0x02;
-    *p++ = (unsigned char)(y_pad + yv_len);
-    if (y_pad) *p++ = 0x00;
-    memcpy(p, yv, yv_len); p += yv_len;
-
-    /* OCTET STRING c3 (32 bytes) */
-    *p++ = 0x04; *p++ = 32;
-    memcpy(p, c3, 32); p += 32;
-
-    /* OCTET STRING c2 */
-    *p++ = 0x04;
-    p = der_put_len(p, c2_len);
-    memcpy(p, c2, c2_len);
-
-    *der_out = out;
-    *der_len = total;
-    return 0;
 }
 
 /* ====================================================
@@ -609,9 +699,10 @@ static int sm2_der_to_raw_c1c3c2(const unsigned char* der, size_t der_len,
 
 /* ====================================================
  * 内部核心解密
- * 支持两种密文格式：
- *   1. GmSSL DER SEQUENCE 格式（30开头）
- *   2. Java/BouncyCastle RAW C1C3C2 格式（04开头：04||x[32]||y[32]||C3[32]||C2[N]）
+ * 输入两种密文格式：
+ *   1. 契约格式 RAW C1C3C2（04||x[32]||y[32]||C3[32]||C2[N]）
+ *   2. 历史 GmSSL DER SEQUENCE 格式（30 开头），仅做兼容读入，
+ *      先转成 RAW 再走同一套自研解密（因此同样没有 255 字节上限）
  * ==================================================== */
 static int sm2_decrypt_core(const char* ciphertext_str, const char* private_key,
                              unsigned char** plaintext, size_t* plaintext_len)
@@ -620,59 +711,50 @@ static int sm2_decrypt_core(const char* ciphertext_str, const char* private_key,
     size_t priv_len = 0;
     unsigned char* ct_bytes = NULL;
     size_t ct_len = 0;
-    unsigned char* der_bytes = NULL; /* DER 格式密文（可能是转换后的） */
-    size_t der_len = 0;
-    SM2_KEY key;
-    unsigned char* buf = NULL;
-    size_t actual_len = 0;
+    unsigned char* raw = NULL;
+    size_t raw_len = 0;
     int ret;
 
+    memset(priv_bytes, 0, sizeof(priv_bytes));
+
     ret = decode_private_key(private_key, priv_bytes, &priv_len);
-    if (ret != CROSSMOOL_SUCCESS) return ret;
+    if (ret != CROSSMOOL_SUCCESS) {
+        crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
+        return ret;
+    }
+
+    if (priv_len != SM2_PRIVATE_KEY_SIZE || !sm2_private_scalar_is_valid(priv_bytes)) {
+        crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
+        return CROSSMOOL_ERR_KEY_INVALID;
+    }
 
     if (crossmool_is_hex_string(ciphertext_str))
         ret = crossmool_hex_decode(ciphertext_str, &ct_bytes, &ct_len);
     else
         ret = crossmool_base64_decode(ciphertext_str, &ct_bytes, &ct_len);
 
-    if (ret != CROSSMOOL_SUCCESS) return CROSSMOOL_ERR_FORMAT_CONVERSION;
-
-    if (sm2_key_set_private_key(&key, priv_bytes) < 0) {
-        free(ct_bytes);
+    if (ret != CROSSMOOL_SUCCESS) {
         crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
-        return CROSSMOOL_ERR_KEY_INVALID;
+        return CROSSMOOL_ERR_FORMAT_CONVERSION;
     }
 
-    /* 判断密文格式：
-     *   - 0x30 开头 => GmSSL DER SEQUENCE 格式，直接使用
-     *   - 0x04 开头 => Java RAW C1C3C2 格式（04||x||y||C3||C2），需转换为 DER
-     */
-    if (ct_len > 0 && ct_bytes[0] == 0x04) {
-        /* Java RAW 格式 → 转换为 GmSSL DER SEQUENCE */
-        if (sm2_raw_c1c3c2_to_der(ct_bytes, ct_len, &der_bytes, &der_len) != 0) {
+    if (ct_len > 0 && ct_bytes[0] == 0x30) {
+        /* 历史 DER 格式 → RAW（纯格式转换，不含密码运算） */
+        if (sm2_der_to_raw_c1c3c2(ct_bytes, ct_len, &raw, &raw_len) != 0) {
             free(ct_bytes);
+            crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
             return CROSSMOOL_ERR_FORMAT_CONVERSION;
         }
         free(ct_bytes);
-        ct_bytes = NULL;
     } else {
-        /* 已是 DER SEQUENCE 格式或其他格式，直接使用 */
-        der_bytes = ct_bytes;
-        der_len   = ct_len;
-        ct_bytes  = NULL; /* 转移所有权，避免重复释放 */
+        raw = ct_bytes;
+        raw_len = ct_len;
     }
 
-    buf = (unsigned char*)malloc(der_len);
-    if (!buf) { free(der_bytes); return CROSSMOOL_ERR_MEMORY_ALLOC; }
-
-    ret = sm2_decrypt(&key, der_bytes, der_len, buf, &actual_len);
-    free(der_bytes);
-    crossmool_secure_zero(&key, sizeof(key));
+    ret = sm2_decrypt_raw(priv_bytes, raw, raw_len, plaintext, plaintext_len);
     crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
-    if (ret < 0) { free(buf); return CROSSMOOL_ERR_ENCRYPT_DECRYPT; }
-
-    *plaintext = buf;
-    *plaintext_len = actual_len;
+    if (raw) { crossmool_secure_zero(raw, raw_len); free(raw); }
+    if (ret != 0) return CROSSMOOL_ERR_ENCRYPT_DECRYPT;
     return CROSSMOOL_SUCCESS;
 }
 
@@ -692,8 +774,22 @@ static int sm2_sign_core(const unsigned char* content, size_t content_len,
     size_t sig_buf_len = 0;
     int ret;
 
+    /* 先清零再解码：解码失败时数组不会被写入，未初始化的栈内容不应留在
+     * 生命周期里；随后所有返回路径（含失败路径）都必须 secure_zero。 */
+    memset(priv_bytes, 0, sizeof(priv_bytes));
+
     ret = decode_private_key(private_key, priv_bytes, &priv_len);
-    if (ret != CROSSMOOL_SUCCESS) return ret;
+    if (ret != CROSSMOOL_SUCCESS) {
+        crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
+        return ret;
+    }
+
+    /* 签名前必须先卡标量范围：d <= 0 或 d >= n-1 的密钥签不了名（后者 1+d 无逆元），
+     * 不能把这种密钥喂给底层的签名计算。 */
+    if (priv_len != SM2_PRIVATE_KEY_SIZE || !sm2_private_scalar_is_valid(priv_bytes)) {
+        crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
+        return CROSSMOOL_ERR_KEY_INVALID;
+    }
 
     if (sm2_key_set_private_key(&key, priv_bytes) < 0) {
         crossmool_secure_zero(priv_bytes, sizeof(priv_bytes));
@@ -897,7 +993,7 @@ static int sm2_verify_core(const unsigned char* content, size_t content_len,
  * ==================================================== */
 
 int crossmool_sm2_encrypt(
-    const char* content, const char* charset, const char* public_key,
+    const char* public_key, const char* content, const char* charset,
     char** ciphertext_hex)
 {
     if (!content || !public_key || !ciphertext_hex) return CROSSMOOL_ERR_INVALID_PARAM;
@@ -921,7 +1017,7 @@ int crossmool_sm2_encrypt(
 }
 
 int crossmool_sm2_decrypt(
-    const char* ciphertext, const char* private_key, const char* charset,
+    const char* private_key, const char* ciphertext, const char* charset,
     char** plaintext_str)
 {
     if (!ciphertext || !private_key || !plaintext_str) return CROSSMOOL_ERR_INVALID_PARAM;
@@ -937,7 +1033,7 @@ int crossmool_sm2_decrypt(
 }
 
 int crossmool_sm2_sign(
-    const char* content, const char* charset, const char* private_key,
+    const char* private_key, const char* content, const char* charset,
     char** signature_hex)
 {
     if (!content || !private_key || !signature_hex) return CROSSMOOL_ERR_INVALID_PARAM;
@@ -960,8 +1056,8 @@ int crossmool_sm2_sign(
 }
 
 int crossmool_sm2_verify(
-    const char* content, const char* charset, const char* signature,
-    const char* public_key)
+    const char* public_key, const char* content, const char* charset,
+    const char* signature)
 {
     if (!content || !signature || !public_key) return CROSSMOOL_ERR_INVALID_PARAM;
 
@@ -976,14 +1072,14 @@ int crossmool_sm2_verify(
 }
 
 int crossmool_sm2_verify_ex(
-    const char* content, const char* charset, const char* signature,
-    const char* public_key, int* signature_valid)
+    const char* public_key, const char* content, const char* charset,
+    const char* signature, int* signature_valid)
 {
     if (!signature_valid) return CROSSMOOL_ERR_INVALID_PARAM;
 
     *signature_valid = 0;
 
-    int rc = crossmool_sm2_verify(content, charset, signature, public_key);
+    int rc = crossmool_sm2_verify(public_key, content, charset, signature);
     if (rc < 0) return rc;             /* 真正的错误：密钥/编码/参数问题 */
     *signature_valid = (rc == 1) ? 1 : 0;
     return CROSSMOOL_SUCCESS;          /* 验签已执行，结果见 *signature_valid */
@@ -1005,7 +1101,7 @@ void crossmool_sm2_keypair_cleanup(crossmool_sm2_keypair_t* keypair)
  * ==================================================== */
 
 int crossmool_sm2_encrypt_bytes(
-    const unsigned char* content, size_t content_len, const char* public_key,
+    const char* public_key, const unsigned char* content, size_t content_len,
     unsigned char** ciphertext, size_t* ciphertext_len)
 {
     if (!content || !public_key || !ciphertext || !ciphertext_len)
@@ -1014,8 +1110,8 @@ int crossmool_sm2_encrypt_bytes(
 }
 
 int crossmool_sm2_encrypt_to_hex(
-    const unsigned char* content, size_t content_len, const char* charset,
-    const char* public_key, char** ciphertext_hex)
+    const char* public_key, const unsigned char* content, size_t content_len,
+    const char* charset, char** ciphertext_hex)
 {
     /* Byte-oriented interface: `content` is already encoded, so `charset` is
      * informational only and performs no conversion here. */
@@ -1031,8 +1127,8 @@ int crossmool_sm2_encrypt_to_hex(
 }
 
 int crossmool_sm2_encrypt_to_base64(
-    const unsigned char* content, size_t content_len, const char* charset,
-    const char* public_key, char** ciphertext_base64)
+    const char* public_key, const unsigned char* content, size_t content_len,
+    const char* charset, char** ciphertext_base64)
 {
     /* Byte-oriented interface: `content` is already encoded, so `charset` is
      * informational only and performs no conversion here. */
@@ -1048,7 +1144,7 @@ int crossmool_sm2_encrypt_to_base64(
 }
 
 int crossmool_sm2_decrypt_bytes(
-    const char* ciphertext, const char* private_key,
+    const char* private_key, const char* ciphertext,
     unsigned char** plaintext, size_t* plaintext_len)
 {
     if (!ciphertext || !private_key || !plaintext || !plaintext_len)
@@ -1057,7 +1153,7 @@ int crossmool_sm2_decrypt_bytes(
 }
 
 int crossmool_sm2_decrypt_to_string(
-    const char* ciphertext, const char* private_key, const char* charset,
+    const char* private_key, const char* ciphertext, const char* charset,
     char** plaintext_str)
 {
     unsigned char* pt = NULL; size_t pt_len = 0;
@@ -1069,7 +1165,7 @@ int crossmool_sm2_decrypt_to_string(
 }
 
 int crossmool_sm2_sign_bytes(
-    const unsigned char* content, size_t content_len, const char* private_key,
+    const char* private_key, const unsigned char* content, size_t content_len,
     unsigned char** signature, size_t* signature_len)
 {
     if (!content || !private_key || !signature || !signature_len)
@@ -1078,8 +1174,8 @@ int crossmool_sm2_sign_bytes(
 }
 
 int crossmool_sm2_sign_to_hex(
-    const unsigned char* content, size_t content_len, const char* charset,
-    const char* private_key, char** signature_hex)
+    const char* private_key, const unsigned char* content, size_t content_len,
+    const char* charset, char** signature_hex)
 {
     /* Byte-oriented interface: `content` is already encoded, so `charset` is
      * informational only and performs no conversion here. */
@@ -1095,8 +1191,8 @@ int crossmool_sm2_sign_to_hex(
 }
 
 int crossmool_sm2_sign_to_base64(
-    const unsigned char* content, size_t content_len, const char* charset,
-    const char* private_key, char** signature_base64)
+    const char* private_key, const unsigned char* content, size_t content_len,
+    const char* charset, char** signature_base64)
 {
     /* Byte-oriented interface: `content` is already encoded, so `charset` is
      * informational only and performs no conversion here. */
@@ -1112,8 +1208,8 @@ int crossmool_sm2_sign_to_base64(
 }
 
 int crossmool_sm2_verify_bytes(
-    const unsigned char* content, size_t content_len,
-    const char* signature, const char* public_key)
+    const char* public_key, const unsigned char* content, size_t content_len,
+    const char* signature)
 {
     if (!content || !signature || !public_key) return CROSSMOOL_ERR_INVALID_PARAM;
     return sm2_verify_core(content, content_len, signature, public_key);
@@ -1124,8 +1220,8 @@ int crossmool_sm2_verify_bytes(
  * ==================================================== */
 
 int crossmool_sm2_encrypt_sign(
-    const char* content, const char* charset,
     const char* enc_public_key, const char* sign_private_key,
+    const char* content, const char* charset,
     crossmool_sm2_cipher_sig_pair_t** result)
 {
     if (!content || !enc_public_key || !sign_private_key || !result)
@@ -1138,25 +1234,25 @@ int crossmool_sm2_encrypt_sign(
         (crossmool_sm2_cipher_sig_pair_t*)calloc(1, sizeof(crossmool_sm2_cipher_sig_pair_t));
     if (!pair) return CROSSMOOL_ERR_MEMORY_ALLOC;
 
-    int ret = crossmool_sm2_encrypt(content, charset, enc_public_key, &pair->ciphertext_hex);
+    int ret = crossmool_sm2_encrypt(enc_public_key, content, charset, &pair->ciphertext_hex);
     if (ret != CROSSMOOL_SUCCESS) { free(pair); return ret; }
-    pair->ciphertext = _strdup(pair->ciphertext_hex);
+    pair->ciphertext = crossmool_strdup(pair->ciphertext_hex);
 
     /* 对密文字符串签名，与 Java SM2Util.encryptSign 一致 */
-    ret = crossmool_sm2_sign(pair->ciphertext_hex, "UTF-8", sign_private_key, &pair->signature_hex);
+    ret = crossmool_sm2_sign(sign_private_key, pair->ciphertext_hex, "UTF-8", &pair->signature_hex);
     if (ret != CROSSMOOL_SUCCESS) {
         crossmool_sm2_cipher_sig_pair_free(pair);
         return ret;
     }
-    pair->signature = _strdup(pair->signature_hex);
+    pair->signature = crossmool_strdup(pair->signature_hex);
 
     *result = pair;
     return CROSSMOOL_SUCCESS;
 }
 
 int crossmool_sm2_verify_decrypt(
-    const char* ciphertext, const char* signature,
     const char* sign_public_key, const char* dec_private_key,
+    const char* ciphertext, const char* signature,
     const char* charset, char** plaintext)
 {
     if (!ciphertext || !signature || !sign_public_key || !dec_private_key || !plaintext)
@@ -1180,8 +1276,8 @@ int crossmool_sm2_verify_decrypt(
 }
 
 int crossmool_sm2_encrypt_sign_ex(
-    const unsigned char* content, size_t content_len, const char* charset,
     const char* enc_public_key, const char* sign_private_key,
+    const unsigned char* content, size_t content_len, const char* charset,
     int to_base64, crossmool_sm2_cipher_sig_pair_t* result)
 {
     if (!content || !enc_public_key || !sign_private_key || !result)
@@ -1194,20 +1290,20 @@ int crossmool_sm2_encrypt_sign_ex(
 
     int ret;
     if (to_base64) {
-        ret = crossmool_sm2_encrypt_to_base64(content, content_len, charset,
-                                               enc_public_key, &result->ciphertext);
+        ret = crossmool_sm2_encrypt_to_base64(enc_public_key, content, content_len, charset,
+                                               &result->ciphertext);
     } else {
-        ret = crossmool_sm2_encrypt_to_hex(content, content_len, charset,
-                                            enc_public_key, &result->ciphertext);
+        ret = crossmool_sm2_encrypt_to_hex(enc_public_key, content, content_len, charset,
+                                            &result->ciphertext);
     }
     if (ret != CROSSMOOL_SUCCESS) return ret;
 
     if (to_base64) {
-        ret = crossmool_sm2_sign_to_base64(content, content_len, charset,
-                                            sign_private_key, &result->signature);
+        ret = crossmool_sm2_sign_to_base64(sign_private_key, content, content_len, charset,
+                                            &result->signature);
     } else {
-        ret = crossmool_sm2_sign_to_hex(content, content_len, charset,
-                                         sign_private_key, &result->signature);
+        ret = crossmool_sm2_sign_to_hex(sign_private_key, content, content_len, charset,
+                                         &result->signature);
     }
     if (ret != CROSSMOOL_SUCCESS) {
         free(result->ciphertext); result->ciphertext = NULL;
@@ -1233,6 +1329,11 @@ void crossmool_sm2_cipher_sig_pair_free(crossmool_sm2_cipher_sig_pair_t* pair)
 
 static int der_to_pem(const char* type, const unsigned char* der, size_t der_len, char** pem_out)
 {
+    /* 防御性校验：静态辅助函数目前只由公开 API 传入字面量类型，
+     * 但 type == NULL 会在下方 strlen()/snprintf("%s") 处解引用 NULL。 */
+    if (type == NULL || der == NULL || pem_out == NULL || der_len == 0)
+        return CROSSMOOL_ERR_INVALID_PARAM;
+
     char* b64 = NULL;
     int ret = crossmool_base64_encode(der, der_len, &b64);
     if (ret != CROSSMOOL_SUCCESS) return ret;
@@ -1274,6 +1375,10 @@ static int der_to_pem(const char* type, const unsigned char* der, size_t der_len
 
 static int pem_to_der(const char* type, const char* pem, unsigned char** der_out, size_t* der_len)
 {
+    /* 同上：type 为 NULL 时 snprintf("%s") 是未定义行为，先挡住。 */
+    if (type == NULL || pem == NULL || der_out == NULL || der_len == NULL)
+        return CROSSMOOL_ERR_INVALID_PARAM;
+
     char begin[128], end[128];
     snprintf(begin, sizeof(begin), "-----BEGIN %s-----", type);
     snprintf(end, sizeof(end), "-----END %s-----", type);

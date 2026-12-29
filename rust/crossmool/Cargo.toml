@@ -1,7 +1,8 @@
 [package]
 name = "crossmool"
-version = "1.5.0"
+version = "1.8.0"
 edition = "2021"
+rust-version = "1.87"
 authors = ["crossmool authors <iilicc@outlook.com>"]
 description = "Rust utilities for SM2/SM3/SM4 compatible with 8-languages-implementation."
 license = "LGPL-3.0-only"
@@ -17,13 +18,24 @@ path = "src/lib.rs"
 [dependencies]
 base64 = "0.21"
 hex = "0.4"
-rand = "0.8"
-sm2 = "0.13.3"
-sm3 = "0.4.2"
-sm4 = "0.5.1"
-generic-array = "0.14"
+# 基础算法全部来自 RustCrypto，本 crate 只做线格式与易用层：
+#   sm2 0.14 起带 `pke`（GB/T 32918.4，Mode::C1C3C2）——SM2 加解密不再自己组装 C1C3C2/KDF
+#   sm4 0.6 起走 `cipher` 0.5 —— CBC/ECB 链接直接用 cbc/ecb crate，不再手写 XOR 链
+#   aes-gcm 0.11 同属 cipher 0.5 谱系 —— SM4-GCM 用泛型 AEAD（AesGcm<Sm4, U12>）
+# 默认特性即包含 arithmetic/dsa/pke/pem/std/getrandom，取默认值，不做特性裁剪。
+sm2 = "0.14"
+sm3 = "0.5"
+sm4 = "0.6"
+cbc = { version = "0.2", default-features = false, features = ["alloc", "block-padding", "zeroize"] }
+ecb = { version = "0.2", default-features = false, features = ["alloc", "block-padding", "zeroize"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "0.4"
 subtle = "2"
 zeroize = "1"
+
+[dev-dependencies]
+# 仅测试用：随机长度/随机明文的往返用例。库本身只用 `getrandom`（OS CSPRNG）。
+rand = "0.8"
 
 [[example]]
 name = "sm2_sample"

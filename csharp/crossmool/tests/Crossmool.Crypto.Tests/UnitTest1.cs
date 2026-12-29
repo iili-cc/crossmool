@@ -70,35 +70,35 @@ namespace Crossmool.Crypto.Tests
 
     public class SM2EncryptDecryptTests
     {
-        [Fact] public void EncryptDecrypt_Roundtrip() { var (priv, pub) = TestHelper.GenerateKeyPair(); var ct = SM2Util.encrypt("Hello SM2!", pub); var pt = SM2Util.decrypt(ct, priv); Assert.Equal("Hello SM2!", pt); }
-        [Fact] public void EncryptToHex_Roundtrip() { var (priv, pub) = TestHelper.GenerateKeyPair(); var ct = SM2Util.encryptToHex("Hello", pub); var pt = SM2Util.decrypt(ct, priv); Assert.Equal("Hello", pt); }
-        [Fact] public void EncryptToBase64_Roundtrip() { var (priv, pub) = TestHelper.GenerateKeyPair(); var ct = SM2Util.encryptToBase64("World", pub); var pt = SM2Util.decrypt(ct, priv); Assert.Equal("World", pt); }
-        [Fact] public void DecryptFromHex_Roundtrip() { var (priv, pub) = TestHelper.GenerateKeyPair(); var ct = SM2Util.encryptToHex("Hi", pub); var pt = SM2Util.decryptFromHex(ct, priv); Assert.Equal("Hi", pt); }
-        [Fact] public void EncryptDecrypt_Bytes() { var (privHex, pubHex) = TestHelper.GenerateKeyPair(); var priv = EncodingUtils.FromHex(privHex); var pub = EncodingUtils.FromHex(pubHex); var ct = SM2Util.encrypt(Encoding.UTF8.GetBytes("Bytes"), pub); var pt = SM2Util.decrypt(ct, priv); Assert.Equal("Bytes", Encoding.UTF8.GetString(pt)); }
+        [Fact] public void EncryptDecrypt_Roundtrip() { var (priv, pub) = TestHelper.GenerateKeyPair(); var ct = SM2Util.encrypt(pub, "Hello SM2!"); var pt = SM2Util.decrypt(priv, ct); Assert.Equal("Hello SM2!", pt); }
+        [Fact] public void EncryptToHex_Roundtrip() { var (priv, pub) = TestHelper.GenerateKeyPair(); var ct = SM2Util.encryptToHex(pub, "Hello"); var pt = SM2Util.decrypt(priv, ct); Assert.Equal("Hello", pt); }
+        [Fact] public void EncryptToBase64_Roundtrip() { var (priv, pub) = TestHelper.GenerateKeyPair(); var ct = SM2Util.encryptToBase64(pub, "World"); var pt = SM2Util.decrypt(priv, ct); Assert.Equal("World", pt); }
+        [Fact] public void DecryptFromHex_Roundtrip() { var (priv, pub) = TestHelper.GenerateKeyPair(); var ct = SM2Util.encryptToHex(pub, "Hi"); var pt = SM2Util.decryptFromHex(priv, ct); Assert.Equal("Hi", pt); }
+        [Fact] public void EncryptDecrypt_Bytes() { var (privHex, pubHex) = TestHelper.GenerateKeyPair(); var priv = EncodingUtils.FromHex(privHex); var pub = EncodingUtils.FromHex(pubHex); var ct = SM2Util.encrypt(pub, Encoding.UTF8.GetBytes("Bytes")); var pt = SM2Util.decrypt(priv, ct); Assert.Equal("Bytes", Encoding.UTF8.GetString(pt)); }
     }
 
     public class SM2SignVerifyTests
     {
-        [Fact] public void SignVerify_Pass() { var (priv, pub) = TestHelper.GenerateKeyPair(); var sig = SM2Util.sign("Hello", priv); Assert.True(SM2Util.verify("Hello", sig, pub)); }
-        [Fact] public void SignVerify_WrongMessage() { var (priv, pub) = TestHelper.GenerateKeyPair(); var sig = SM2Util.sign("Hello", priv); Assert.False(SM2Util.verify("World", sig, pub)); }
-        [Fact] public void SignToHex_Verify() { var (priv, pub) = TestHelper.GenerateKeyPair(); var sig = SM2Util.signToHex("Test", priv); Assert.True(SM2Util.verify("Test", sig, pub)); }
-        [Fact] public void SignToBase64_Verify() { var (priv, pub) = TestHelper.GenerateKeyPair(); var sig = SM2Util.signToBase64("Test", priv); Assert.True(SM2Util.verify("Test", sig, pub)); }
-        [Fact] public void SignVerify_Bytes() { var (privHex, pubHex) = TestHelper.GenerateKeyPair(); var priv = EncodingUtils.FromHex(privHex); var pub = EncodingUtils.FromHex(pubHex); var sig = SM2Util.sign(Encoding.UTF8.GetBytes("Bytes"), priv); Assert.True(SM2Util.verify(Encoding.UTF8.GetBytes("Bytes"), sig, pub)); }
+        [Fact] public void SignVerify_Pass() { var (priv, pub) = TestHelper.GenerateKeyPair(); var sig = SM2Util.sign(priv, "Hello"); Assert.True(SM2Util.verify(pub, "Hello", sig)); }
+        [Fact] public void SignVerify_WrongMessage() { var (priv, pub) = TestHelper.GenerateKeyPair(); var sig = SM2Util.sign(priv, "Hello"); Assert.False(SM2Util.verify(pub, "World", sig)); }
+        [Fact] public void SignToHex_Verify() { var (priv, pub) = TestHelper.GenerateKeyPair(); var sig = SM2Util.signToHex(priv, "Test"); Assert.True(SM2Util.verify(pub, "Test", sig)); }
+        [Fact] public void SignToBase64_Verify() { var (priv, pub) = TestHelper.GenerateKeyPair(); var sig = SM2Util.signToBase64(priv, "Test"); Assert.True(SM2Util.verify(pub, "Test", sig)); }
+        [Fact] public void SignVerify_Bytes() { var (privHex, pubHex) = TestHelper.GenerateKeyPair(); var priv = EncodingUtils.FromHex(privHex); var pub = EncodingUtils.FromHex(pubHex); var sig = SM2Util.sign(priv, Encoding.UTF8.GetBytes("Bytes")); Assert.True(SM2Util.verify(pub, Encoding.UTF8.GetBytes("Bytes"), sig)); }
     }
 
     public class SM2EncryptSignTests
     {
-        [Fact] public void EncryptSign_Combo() { var (encPriv, encPub) = TestHelper.GenerateKeyPair(); var (signPriv, signPub) = TestHelper.GenerateKeyPair(); var (ct, sig) = SM2Util.encryptSign("Combo", encPub, signPriv); var pt = SM2Util.verifyDecrypt(ct, sig, signPub, encPriv); Assert.Equal("Combo", pt); }
+        [Fact] public void EncryptSign_Combo() { var (encPriv, encPub) = TestHelper.GenerateKeyPair(); var (signPriv, signPub) = TestHelper.GenerateKeyPair(); var (ct, sig) = SM2Util.encryptSign(encPub, signPriv, "Combo"); var pt = SM2Util.verifyDecrypt(signPub, encPriv, ct, sig); Assert.Equal("Combo", pt); }
 
         [Fact]
         public void EncryptSign_VerifyDecrypt_Hex_Roundtrip()
         {
             var (encPriv, encPub) = TestHelper.GenerateKeyPair();
             var (signPriv, signPub) = TestHelper.GenerateKeyPair();
-            var (ct, sig) = SM2Util.encryptSign("Hex path", encPub, signPriv, false);
+            var (ct, sig) = SM2Util.encryptSign(encPub, signPriv, "Hex path", false);
             Assert.True(EncodingUtils.LooksLikeHex(ct));
             Assert.True(EncodingUtils.LooksLikeHex(sig));
-            Assert.Equal("Hex path", SM2Util.verifyDecrypt(ct, sig, signPub, encPriv));
+            Assert.Equal("Hex path", SM2Util.verifyDecrypt(signPub, encPriv, ct, sig));
         }
 
         [Fact]
@@ -106,9 +106,9 @@ namespace Crossmool.Crypto.Tests
         {
             var (encPriv, encPub) = TestHelper.GenerateKeyPair();
             var (signPriv, signPub) = TestHelper.GenerateKeyPair();
-            var (ct, sig) = SM2Util.encryptSign("Base64 path", encPub, signPriv, true);
+            var (ct, sig) = SM2Util.encryptSign(encPub, signPriv, "Base64 path", true);
             Assert.False(EncodingUtils.LooksLikeHex(ct));
-            Assert.Equal("Base64 path", SM2Util.verifyDecrypt(ct, sig, signPub, encPriv));
+            Assert.Equal("Base64 path", SM2Util.verifyDecrypt(signPub, encPriv, ct, sig));
         }
 
         [Fact]
@@ -117,13 +117,13 @@ namespace Crossmool.Crypto.Tests
             var (encPriv, encPub) = TestHelper.GenerateKeyPair();
             var (signPriv, signPub) = TestHelper.GenerateKeyPair();
             var msg = "string-domain contract";
-            var (ctHex, sigHex) = SM2Util.encryptSign(msg, encPub, signPriv, false);
+            var (ctHex, sigHex) = SM2Util.encryptSign(encPub, signPriv, msg, false);
 
             // Interop contract (Java/Rust/Go/JS shape): the signature covers the emitted
             // ciphertext TEXT, so a plain string verifier accepts it.
-            Assert.True(SM2Util.verify(ctHex, sigHex, signPub));
-            Assert.False(SM2Util.verify(ctHex.ToUpperInvariant() + "00", sigHex, signPub));
-            Assert.Equal(msg, SM2Util.verifyDecrypt(ctHex, sigHex, signPub, encPriv));
+            Assert.True(SM2Util.verify(signPub, ctHex, sigHex));
+            Assert.False(SM2Util.verify(signPub, ctHex.ToUpperInvariant() + "00", sigHex));
+            Assert.Equal(msg, SM2Util.verifyDecrypt(signPub, encPriv, ctHex, sigHex));
         }
 
         [Fact]
@@ -132,10 +132,10 @@ namespace Crossmool.Crypto.Tests
             var (encPriv, encPub) = TestHelper.GenerateKeyPair();
             var (signPriv, signPub) = TestHelper.GenerateKeyPair();
             var msg = "string-domain contract b64";
-            var (ctB64, sigB64) = SM2Util.encryptSign(msg, encPub, signPriv, true);
+            var (ctB64, sigB64) = SM2Util.encryptSign(encPub, signPriv, msg, true);
 
-            Assert.True(SM2Util.verify(ctB64, sigB64, signPub));
-            Assert.Equal(msg, SM2Util.verifyDecrypt(ctB64, sigB64, signPub, encPriv));
+            Assert.True(SM2Util.verify(signPub, ctB64, sigB64));
+            Assert.Equal(msg, SM2Util.verifyDecrypt(signPub, encPriv, ctB64, sigB64));
         }
 
         [Fact]
@@ -144,12 +144,12 @@ namespace Crossmool.Crypto.Tests
             var (encPriv, encPub) = TestHelper.GenerateKeyPair();
             var (signPriv, signPub) = TestHelper.GenerateKeyPair();
             var msg = "encoding bound";
-            var (ctHex, sigHex) = SM2Util.encryptSign(msg, encPub, signPriv, false);
-            var (ctB64, sigB64) = SM2Util.encryptSign(msg, encPub, signPriv, true);
+            var (ctHex, sigHex) = SM2Util.encryptSign(encPub, signPriv, msg, false);
+            var (ctB64, sigB64) = SM2Util.encryptSign(encPub, signPriv, msg, true);
 
             // The signed domain is the emitted record, so mixing encodings must not verify.
-            Assert.Throws<SM2AuthenticationException>(() => SM2Util.verifyDecrypt(ctB64, sigHex, signPub, encPriv));
-            Assert.Throws<SM2AuthenticationException>(() => SM2Util.verifyDecrypt(ctHex, sigB64, signPub, encPriv));
+            Assert.Throws<SM2AuthenticationException>(() => SM2Util.verifyDecrypt(signPub, encPriv, ctB64, sigHex));
+            Assert.Throws<SM2AuthenticationException>(() => SM2Util.verifyDecrypt(signPub, encPriv, ctHex, sigB64));
         }
 
         [Fact]
@@ -158,13 +158,13 @@ namespace Crossmool.Crypto.Tests
             var (encPriv, encPub) = TestHelper.GenerateKeyPair();
             var (signPriv, signPub) = TestHelper.GenerateKeyPair();
             var msg = "hex case";
-            var (ctHex, sigHex) = SM2Util.encryptSign(msg, encPub, signPriv, false);
+            var (ctHex, sigHex) = SM2Util.encryptSign(encPub, signPriv, msg, false);
 
             // Hex is normalised to lower-case before verification, so case never matters.
-            Assert.Equal(msg, SM2Util.verifyDecrypt(ctHex.ToUpperInvariant(), sigHex, signPub, encPriv));
-            Assert.Equal(msg, SM2Util.verifyDecrypt(ctHex, sigHex.ToUpperInvariant(), signPub, encPriv));
-            Assert.Equal(msg, SM2Util.verifyDecrypt(ctHex.ToUpperInvariant(), sigHex.ToUpperInvariant(), signPub, encPriv));
-            Assert.Equal(msg, SM2Util.verifyDecrypt("  " + ctHex + "\n", sigHex, signPub, encPriv));
+            Assert.Equal(msg, SM2Util.verifyDecrypt(signPub, encPriv, ctHex.ToUpperInvariant(), sigHex));
+            Assert.Equal(msg, SM2Util.verifyDecrypt(signPub, encPriv, ctHex, sigHex.ToUpperInvariant()));
+            Assert.Equal(msg, SM2Util.verifyDecrypt(signPub, encPriv, ctHex.ToUpperInvariant(), sigHex.ToUpperInvariant()));
+            Assert.Equal(msg, SM2Util.verifyDecrypt(signPub, encPriv, "  " + ctHex + "\n", sigHex));
         }
 
         [Fact]
@@ -172,8 +172,8 @@ namespace Crossmool.Crypto.Tests
         {
             var (_, encPub) = TestHelper.GenerateKeyPair();
             var (signPriv, signPub) = TestHelper.GenerateKeyPair();
-            var (_, sig) = SM2Util.encryptSign("x", encPub, signPriv, false);
-            Assert.Throws<FormatException>(() => SM2Util.verifyDecrypt("!!!not-hex-or-base64!!!", sig, signPub, TestHelper.GenerateKeyPair().privateKeyHex));
+            var (_, sig) = SM2Util.encryptSign(encPub, signPriv, "x", false);
+            Assert.Throws<FormatException>(() => SM2Util.verifyDecrypt(signPub, TestHelper.GenerateKeyPair().privateKeyHex, "!!!not-hex-or-base64!!!", sig));
         }
 
         [Fact]
@@ -181,12 +181,12 @@ namespace Crossmool.Crypto.Tests
         {
             var (encPriv, encPub) = TestHelper.GenerateKeyPair();
             var (signPriv, signPub) = TestHelper.GenerateKeyPair();
-            var (ct, sig) = SM2Util.encryptSign("tamper", encPub, signPriv, false);
+            var (ct, sig) = SM2Util.encryptSign(encPub, signPriv, "tamper", false);
             var sigBytes = EncodingUtils.FromHex(sig);
             sigBytes[^1] ^= 0x01;
             var badSig = EncodingUtils.ToHex(sigBytes);
 
-            var ex = Assert.Throws<SM2AuthenticationException>(() => SM2Util.verifyDecrypt(ct, badSig, signPub, encPriv));
+            var ex = Assert.Throws<SM2AuthenticationException>(() => SM2Util.verifyDecrypt(signPub, encPriv, ct, badSig));
             Assert.IsAssignableFrom<RuntimeException>(ex);
             Assert.IsNotAssignableFrom<ArgumentException>(ex);
         }
@@ -196,12 +196,12 @@ namespace Crossmool.Crypto.Tests
         {
             var (encPriv, encPub) = TestHelper.GenerateKeyPair();
             var (signPriv, signPub) = TestHelper.GenerateKeyPair();
-            var (ct, sig) = SM2Util.encryptSign("secret payload", encPub, signPriv, true);
+            var (ct, sig) = SM2Util.encryptSign(encPub, signPriv, "secret payload", true);
             var sigBytes = Convert.FromBase64String(sig);
             sigBytes[^1] ^= 0x01;
             var badSig = Convert.ToBase64String(sigBytes);
 
-            var ex = Assert.Throws<SM2AuthenticationException>(() => SM2Util.verifyDecrypt(ct, badSig, signPub, encPriv));
+            var ex = Assert.Throws<SM2AuthenticationException>(() => SM2Util.verifyDecrypt(signPub, encPriv, ct, badSig));
             Assert.DoesNotContain(ct, ex.Message);
             Assert.DoesNotContain(ct.Substring(0, 16), ex.Message);
             Assert.DoesNotContain(encPriv, ex.Message);
@@ -216,19 +216,19 @@ namespace Crossmool.Crypto.Tests
             // 20-byte scalar: previously left-padded to 32 bytes and silently accepted.
             var shortKey = EncodingUtils.ToHex(new byte[20]);
 
-            var ex = Assert.Throws<InvalidSM2PrivateKeyException>(() => SM2Util.sign("msg", shortKey));
+            var ex = Assert.Throws<InvalidSM2PrivateKeyException>(() => SM2Util.sign(shortKey, "msg"));
             Assert.IsAssignableFrom<ArgumentException>(ex);
             Assert.IsNotAssignableFrom<RuntimeException>(ex);
 
             var shortKey2 = EncodingUtils.ToHex(new byte[] { 0x01, 0x02, 0x03 });
-            Assert.Throws<InvalidSM2PrivateKeyException>(() => SM2Util.sign("msg", shortKey2));
+            Assert.Throws<InvalidSM2PrivateKeyException>(() => SM2Util.sign(shortKey2, "msg"));
         }
 
         [Fact]
         public void PrivateScalar_Zero_Rejected()
         {
             var zeroKey = EncodingUtils.ToHex(new byte[32]);
-            Assert.Throws<InvalidSM2PrivateKeyException>(() => SM2Util.sign("msg", zeroKey));
+            Assert.Throws<InvalidSM2PrivateKeyException>(() => SM2Util.sign(zeroKey, "msg"));
         }
 
         [Fact]
@@ -238,7 +238,7 @@ namespace Crossmool.Crypto.Tests
             var keyBytes = TestHelper.ScalarBytes(nMinusOne);
             var keyHex = EncodingUtils.ToHex(keyBytes);
 
-            Assert.Throws<InvalidSM2PrivateKeyException>(() => SM2Util.sign("msg", keyHex));
+            Assert.Throws<InvalidSM2PrivateKeyException>(() => SM2Util.sign(keyHex, "msg"));
             Assert.Throws<InvalidSM2PrivateKeyException>(() => SM2Util.exportPrivateKeyPem(keyBytes));
         }
 
@@ -246,7 +246,7 @@ namespace Crossmool.Crypto.Tests
         public void PrivateScalar_N_Rejected()
         {
             var keyBytes = TestHelper.ScalarBytes(TestHelper.CurveN());
-            Assert.Throws<InvalidSM2PrivateKeyException>(() => SM2Util.sign("msg", EncodingUtils.ToHex(keyBytes)));
+            Assert.Throws<InvalidSM2PrivateKeyException>(() => SM2Util.sign(EncodingUtils.ToHex(keyBytes), "msg"));
         }
 
         [Fact]
@@ -257,16 +257,16 @@ namespace Crossmool.Crypto.Tests
             var d = curve.N.Subtract(BigInteger.Two);
             var pubHex = EncodingUtils.ToHex(curve.G.Multiply(d).Normalize().GetEncoded(false));
 
-            var sig = SM2Util.sign("boundary", EncodingUtils.ToHex(TestHelper.ScalarBytes(d)));
-            Assert.True(SM2Util.verify("boundary", sig, pubHex));
+            var sig = SM2Util.sign(EncodingUtils.ToHex(TestHelper.ScalarBytes(d)), "boundary");
+            Assert.True(SM2Util.verify(pubHex, "boundary", sig));
         }
 
         [Fact]
         public void ValidKey_StillAccepted()
         {
             var (priv, pub) = TestHelper.GenerateKeyPair();
-            var sig = SM2Util.sign("msg", priv);
-            Assert.True(SM2Util.verify("msg", sig, pub));
+            var sig = SM2Util.sign(priv, "msg");
+            Assert.True(SM2Util.verify(pub, "msg", sig));
         }
     }
 
@@ -276,11 +276,12 @@ namespace Crossmool.Crypto.Tests
         public void TamperedC3_ThrowsTypedAuthenticationFailure()
         {
             var (priv, pub) = TestHelper.GenerateKeyPair();
-            var ct = EncodingUtils.FromHex(SM2Util.encryptToHex("authenticated payload", pub));
+            var ct = EncodingUtils.FromHex(SM2Util.encryptToHex(pub, "authenticated payload"));
             // C1 = 64 bytes (X||Y), C3 = 32-byte SM3 digest, C2 = payload.
             ct[64 + 5] ^= 0x01;
 
-            var ex = Assert.Throws<InvalidCipherTextException>(() => SM2Util.decrypt(ct, EncodingUtils.FromHex(priv)));
+            var ex = Assert.Throws<SM2AuthenticationException>(() => SM2Util.decrypt(EncodingUtils.FromHex(priv), ct));
+            Assert.IsType<InvalidCipherTextException>(ex.InnerException);
             Assert.IsNotAssignableFrom<ArgumentException>(ex);
             Assert.DoesNotContain(EncodingUtils.ToHex(ct), ex.Message);
         }
@@ -289,9 +290,10 @@ namespace Crossmool.Crypto.Tests
         public void TamperedC2_ThrowsTypedAuthenticationFailure()
         {
             var (priv, pub) = TestHelper.GenerateKeyPair();
-            var ct = EncodingUtils.FromHex(SM2Util.encryptToHex("payload", pub));
+            var ct = EncodingUtils.FromHex(SM2Util.encryptToHex(pub, "payload"));
             ct[^1] ^= 0x01;
-            Assert.Throws<InvalidCipherTextException>(() => SM2Util.decrypt(ct, EncodingUtils.FromHex(priv)));
+            var ex = Assert.Throws<SM2AuthenticationException>(() => SM2Util.decrypt(EncodingUtils.FromHex(priv), ct));
+            Assert.IsType<InvalidCipherTextException>(ex.InnerException);
         }
 
         [Fact]
@@ -299,9 +301,10 @@ namespace Crossmool.Crypto.Tests
         {
             var (privA, pubA) = TestHelper.GenerateKeyPair();
             var (privB, _) = TestHelper.GenerateKeyPair();
-            var ct = EncodingUtils.FromHex(SM2Util.encryptToHex("wrong key", pubA));
+            var ct = EncodingUtils.FromHex(SM2Util.encryptToHex(pubA, "wrong key"));
 
-            var ex = Assert.Throws<InvalidCipherTextException>(() => SM2Util.decrypt(ct, EncodingUtils.FromHex(privB)));
+            var ex = Assert.Throws<SM2AuthenticationException>(() => SM2Util.decrypt(EncodingUtils.FromHex(privB), ct));
+            Assert.IsType<InvalidCipherTextException>(ex.InnerException);
             Assert.IsNotAssignableFrom<ArgumentException>(ex);
             Assert.IsNotAssignableFrom<InvalidSM2PrivateKeyException>(ex);
         }
@@ -311,9 +314,9 @@ namespace Crossmool.Crypto.Tests
         {
             var (priv, pub) = TestHelper.GenerateKeyPair();
             // Empty ciphertext input is an argument error, not an auth error.
-            Assert.Throws<ArgumentNullException>(() => SM2Util.decrypt((byte[])null!, EncodingUtils.FromHex(priv)));
+            Assert.Throws<ArgumentNullException>(() => SM2Util.decrypt(EncodingUtils.FromHex(priv), (byte[])null!));
             // Invalid {d} range is an argument error, not an auth error.
-            Assert.Throws<InvalidSM2PrivateKeyException>(() => SM2Util.decrypt(new byte[97], new byte[32]));
+            Assert.Throws<InvalidSM2PrivateKeyException>(() => SM2Util.decrypt(new byte[32], new byte[97]));
         }
     }
 
@@ -323,16 +326,45 @@ namespace Crossmool.Crypto.Tests
         public void Verify_MalformedDerSignature_ReturnsFalse()
         {
             var (_, pub) = TestHelper.GenerateKeyPair();
-            Assert.False(SM2Util.verify("msg", "30030201", pub));
+            Assert.False(SM2Util.verify(pub, "msg", "30030201"));
         }
 
         [Fact]
         public void Verify_GenuineArgumentError_Propagates()
         {
             var (_, pub) = TestHelper.GenerateKeyPair();
-            var sig = SM2Util.signToHex("msg", TestHelper.GenerateKeyPair().privateKeyHex);
+            var sig = SM2Util.signToHex(TestHelper.GenerateKeyPair().privateKeyHex, "msg");
             // Not a verification result: a programming error must not be swallowed as false.
-            Assert.Throws<ArgumentNullException>(() => SM2Util.verify((byte[])null!, EncodingUtils.FromHex(sig), EncodingUtils.FromHex(pub)));
+            Assert.Throws<ArgumentNullException>(() => SM2Util.verify(EncodingUtils.FromHex(pub), (byte[])null!, EncodingUtils.FromHex(sig)));
+        }
+    }
+
+    public class SM2RawPublicKeyFormatTests
+    {
+        /// <summary>
+        /// A bare 64-byte X||Y record (no 0x04 prefix) is what several crossmool languages
+        /// emit for a "raw" public key; accepting it here is a pure encoding tolerance, not a
+        /// security relaxation, and it must produce the same verification result.
+        /// </summary>
+        [Fact]
+        public void Verify_Raw64BytePublicKeyWithoutPrefix_Accepted()
+        {
+            var (privHex, pubHex) = TestHelper.GenerateKeyPair();
+            var pub65 = EncodingUtils.FromHex(pubHex);
+            Assert.Equal(65, pub65.Length);
+            var raw64 = pub65.Skip(1).ToArray();
+            var sig = SM2Util.signToHex(privHex, "raw64-pubkey");
+
+            Assert.True(SM2Util.verify(EncodingUtils.ToHex(raw64), "raw64-pubkey", sig));
+            Assert.True(SM2Util.verify(EncodingUtils.ToHex(pub65), "raw64-pubkey", sig));
+        }
+
+        /// <summary>A 64-byte record that is not on the curve must still be rejected.</summary>
+        [Fact]
+        public void Verify_Raw64BytePublicKeyOffCurve_Rejected()
+        {
+            var bad = EncodingUtils.ToHex(new byte[64]);
+            Assert.ThrowsAny<Exception>(() => SM2Util.verify(bad, "msg", "3003020100"));
         }
     }
 
@@ -352,12 +384,35 @@ namespace Crossmool.Crypto.Tests
 
     public class SM3HmacTests
     {
-        [Fact] public void Hmac_Roundtrip() { var key = SM3Util.generateHmacKeyToStr(false); var h = SM3Util.hmacToStr("data", key); Assert.Equal(64, h.Length); }
-        [Fact] public void Hmac_Base64() { var key = SM3Util.generateHmacKeyToStr(true); var h = SM3Util.hmacToStr("data", key, true); Assert.True(h.Length > 0); }
+        [Fact] public void Hmac_Roundtrip() { var key = SM3Util.generateHmacKeyToStr(false); var h = SM3Util.hmacToStr(key, "data"); Assert.Equal(64, h.Length); }
+        [Fact] public void Hmac_Base64() { var key = SM3Util.generateHmacKeyToStr(true); var h = SM3Util.hmacToStr(key, "data", true); Assert.True(h.Length > 0); }
         [Fact] public void GenerateHmacKey() { var key = SM3Util.generateHmacKey(32); Assert.Equal(32, key.Length); }
-        [Fact] public void Hmac_Bytes() { var key = SM3Util.generateHmacKey(32); var data = Encoding.UTF8.GetBytes("test"); var mac = SM3Util.hmac(data, key); Assert.Equal(32, mac.Length); }
-        [Fact] public void HmacToStr_Bytes() { var key = SM3Util.generateHmacKey(32); var data = Encoding.UTF8.GetBytes("test"); var h = SM3Util.hmacToStr(data, key); Assert.Equal(64, h.Length); }
-        [Fact] public void Hmac_CrossLanguage_Vector() { var msg = "Hello, 这是跨语言国密互通性测试数据"; var key = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"; Assert.Equal("3e0c629ac18e2ad27415a549707565b0063872d65384e88ee2d1f88735b280f6", SM3Util.hmacToStr(msg, key)); }
+        [Fact] public void Hmac_Bytes() { var key = SM3Util.generateHmacKey(32); var data = Encoding.UTF8.GetBytes("test"); var mac = SM3Util.hmac(key, data); Assert.Equal(32, mac.Length); }
+        [Fact] public void HmacToStr_Bytes() { var key = SM3Util.generateHmacKey(32); var data = Encoding.UTF8.GetBytes("test"); var h = SM3Util.hmacToStr(key, data); Assert.Equal(64, h.Length); }
+        [Fact] public void Hmac_Contract_Vectors() {
+            const string key = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+            var cases = new (string data, string expected)[] {
+                ("跨语言 HMAC-SM3 一致性向量 v1.7.0", "fa87e619cf2727b371cd147ed31b3972757ed61e53a1a441a476d37a70ce289b"),
+                ("", "83dadf1641abcec1b8a7bf570af4d34a74f27ec4f7e7a5594c9e4c4cbeb1ca52"),
+                ("deadbeef", "1b0eee3df49552f262f0391d95735ce07bb34c74f284a37440f483fc5f72ff30"),
+            };
+            foreach (var c in cases) {
+                Assert.Equal(c.expected, SM3Util.hmacToStr(key, c.data));
+            }
+        }
+
+        [Fact] public void Hmac_DataIsUtf8Verbatim() {
+            const string key = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+            var hexLookalike = EncodingUtils.FromHex("deadbeef");
+            var keyBytes = EncodingUtils.FromHex(key);
+            Assert.NotEqual(SM3Util.hmacToStr(key, "deadbeef"), SM3Util.hmacToStr(keyBytes, hexLookalike));
+        }
+
+        [Fact] public void Hmac_KeyWithoutHexOrBase64_Throws() {
+            Assert.ThrowsAny<ArgumentException>(() => SM3Util.hmacToStr("not-a-key", "data"));
+        }
+
+        [Fact] public void Hmac_CrossLanguage_Vector() { var msg = "Hello, 这是跨语言国密互通性测试数据"; var key = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"; Assert.Equal("3e0c629ac18e2ad27415a549707565b0063872d65384e88ee2d1f88735b280f6", SM3Util.hmacToStr(key, msg)); }
     }
 
     public class SM3HmacVerifyTests
@@ -365,51 +420,51 @@ namespace Crossmool.Crypto.Tests
         private const string Key = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
         private const string Data = "Hello, 这是跨语言国密互通性测试数据";
 
-        [Fact] public void HmacVerify_CorrectHex_True() { var mac = SM3Util.hmacToStr(Data, Key); Assert.True(SM3Util.hmacVerify(Data, Key, mac)); }
+        [Fact] public void HmacVerify_CorrectHex_True() { var mac = SM3Util.hmacToStr(Key, Data); Assert.True(SM3Util.hmacVerify(Key, Data, mac)); }
 
         [Fact]
         public void HmacVerify_WrongMac_False()
         {
-            var mac = SM3Util.hmacToStr(Data, Key);
+            var mac = SM3Util.hmacToStr(Key, Data);
             var tampered = mac.Substring(0, mac.Length - 1) + (mac[^1] == '0' ? "1" : "0");
             Assert.NotEqual(mac, tampered);
-            Assert.False(SM3Util.hmacVerify(Data, Key, tampered));
+            Assert.False(SM3Util.hmacVerify(Key, Data, tampered));
         }
 
         [Fact]
         public void HmacVerify_WrongKey_False()
         {
-            var mac = SM3Util.hmacToStr(Data, Key);
+            var mac = SM3Util.hmacToStr(Key, Data);
             const string otherKey = "ff02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
-            Assert.False(SM3Util.hmacVerify(Data, otherKey, mac));
+            Assert.False(SM3Util.hmacVerify(otherKey, Data, mac));
         }
 
         [Fact]
         public void HmacVerify_HexUpperLowerCaseEquivalent()
         {
-            var lower = SM3Util.hmacToStr(Data, Key);
-            Assert.True(SM3Util.hmacVerify(Data, Key, lower));
-            Assert.True(SM3Util.hmacVerify(Data, Key, lower.ToUpperInvariant()));
-            Assert.True(SM3Util.hmacVerify(Data, Key, "  " + lower.ToUpperInvariant() + "  "));
+            var lower = SM3Util.hmacToStr(Key, Data);
+            Assert.True(SM3Util.hmacVerify(Key, Data, lower));
+            Assert.True(SM3Util.hmacVerify(Key, Data, lower.ToUpperInvariant()));
+            Assert.True(SM3Util.hmacVerify(Key, Data, "  " + lower.ToUpperInvariant() + "  "));
         }
 
         [Fact]
         public void HmacVerify_Base64_True()
         {
-            var macBase64 = SM3Util.hmacToStr(Data, Key, true);
-            Assert.True(SM3Util.hmacVerify(Data, Key, macBase64));
+            var macBase64 = SM3Util.hmacToStr(Key, Data, true);
+            Assert.True(SM3Util.hmacVerify(Key, Data, macBase64));
         }
 
         [Fact]
         public void HmacVerify_Base64_Wrong_False()
         {
-            var macBase64 = SM3Util.hmacToStr(Data, Key, true);
+            var macBase64 = SM3Util.hmacToStr(Key, Data, true);
             var bytes = Convert.FromBase64String(macBase64);
             bytes[^1] ^= 0x01;
-            Assert.False(SM3Util.hmacVerify(Data, Key, Convert.ToBase64String(bytes)));
+            Assert.False(SM3Util.hmacVerify(Key, Data, Convert.ToBase64String(bytes)));
         }
 
-        [Fact] public void HmacVerify_EmptyOrMalformed_False() { Assert.False(SM3Util.hmacVerify(Data, Key, "")); Assert.False(SM3Util.hmacVerify(Data, Key, "not-a-mac")); Assert.False(SM3Util.hmacVerify(Data, Key, null!)); }
+        [Fact] public void HmacVerify_EmptyOrMalformed_False() { Assert.False(SM3Util.hmacVerify(Key, Data, "")); Assert.False(SM3Util.hmacVerify(Key, Data, "not-a-mac")); Assert.False(SM3Util.hmacVerify(Key, Data, null!)); }
     }
 
     public class SM4GcmTests
@@ -420,6 +475,6 @@ namespace Crossmool.Crypto.Tests
         [Fact] public void Gcm_EncryptGcmHex() { var key = SM4Util.GenerateKey(); var ct = SM4Util.EncryptGcmHex(key, Encoding.UTF8.GetBytes("Hex")); var pt = SM4Util.DecryptGcm(key, ct); Assert.Equal("Hex", Encoding.UTF8.GetString(pt)); }
         [Fact] public void Gcm_RandomIV() { var key = SM4Util.GenerateKey(); var b = Encoding.UTF8.GetBytes("test"); var ct1 = SM4Util.EncryptGcm(key, b); var ct2 = SM4Util.EncryptGcm(key, b); Assert.NotEqual(ct1, ct2); }
         [Fact] public void GenerateKeyAsHex() { var h = SM4Util.GenerateKeyAsHex(); Assert.Equal(32, h.Length); }
-        [Fact] public void Gcm_Tamper_Throws() { var key = SM4Util.GenerateKey(); var ct = SM4Util.EncryptGcmString(key, "msg", true); var bytes = Convert.FromBase64String(ct); bytes[^1] ^= 0x01; Assert.Throws<InvalidCipherTextException>(() => SM4Util.DecryptGcmToString(key, Convert.ToBase64String(bytes))); }
+        [Fact] public void Gcm_Tamper_Throws() { var key = SM4Util.GenerateKey(); var ct = SM4Util.EncryptGcmString(key, "msg", true); var bytes = Convert.FromBase64String(ct); bytes[^1] ^= 0x01; var ex = Assert.Throws<System.Security.Cryptography.CryptographicException>(() => SM4Util.DecryptGcmToString(key, Convert.ToBase64String(bytes))); Assert.IsType<InvalidCipherTextException>(ex.InnerException); }
     }
 }

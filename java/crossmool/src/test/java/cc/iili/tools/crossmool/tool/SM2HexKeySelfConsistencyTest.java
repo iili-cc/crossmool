@@ -39,8 +39,8 @@ class SM2HexKeySelfConsistencyTest {
     @Test
     void generatedHexKeyPairSignsAndVerifies() {
         SerialKeyPair kp = SM2Util.generateKeyPairHex();
-        String sig = SM2Util.signToHex(MSG, kp.getPrivateKey());
-        assertTrue(SM2Util.verify(MSG, kp.getPublicKey(), sig), "generated hex key pair must sign+verify");
+        String sig = SM2Util.signToHex(kp.getPrivateKey(), MSG);
+        assertTrue(SM2Util.verify(kp.getPublicKey(), MSG, sig), "generated hex key pair must sign+verify");
     }
 
     /**
@@ -51,10 +51,10 @@ class SM2HexKeySelfConsistencyTest {
     void repeatedGeneratedKeyPairsStaySelfConsistent() {
         for (int i = 0; i < 300; i++) {
             SerialKeyPair kp = SM2Util.generateKeyPairHex();
-            String sig = SM2Util.signToHex(MSG, kp.getPrivateKey());
-            assertTrue(SM2Util.verify(MSG, kp.getPublicKey(), sig), "sign/verify failed at round " + i);
-            String ct = SM2Util.encrypt(MSG, kp.getPublicKey());
-            assertEquals(MSG, SM2Util.decrypt(ct, kp.getPrivateKey()), "encrypt/decrypt failed at round " + i);
+            String sig = SM2Util.signToHex(kp.getPrivateKey(), MSG);
+            assertTrue(SM2Util.verify(kp.getPublicKey(), MSG, sig), "sign/verify failed at round " + i);
+            String ct = SM2Util.encrypt(kp.getPublicKey(), MSG);
+            assertEquals(MSG, SM2Util.decrypt(kp.getPrivateKey(), ct), "encrypt/decrypt failed at round " + i);
         }
     }
 
@@ -79,37 +79,37 @@ class SM2HexKeySelfConsistencyTest {
         String pubHex = HexUtil.encodeHexStr(SM2KeyUtil.publicKeyToRawBytes(pub));
         assertTrue(privHex.startsWith("30"), "precondition: raw scalar starts with 0x30");
 
-        String sig = SM2Util.signToHex(MSG, privHex);
-        assertTrue(SM2Util.verify(MSG, pubHex, sig), "0x30-leading raw scalar must sign+verify");
-        String ct = SM2Util.encrypt(MSG, pubHex);
-        assertEquals(MSG, SM2Util.decrypt(ct, privHex), "0x30-leading raw scalar must decrypt");
+        String sig = SM2Util.signToHex(privHex, MSG);
+        assertTrue(SM2Util.verify(pubHex, MSG, sig), "0x30-leading raw scalar must sign+verify");
+        String ct = SM2Util.encrypt(pubHex, MSG);
+        assertEquals(MSG, SM2Util.decrypt(privHex, ct), "0x30-leading raw scalar must decrypt");
     }
 
     @Test
     void tamperedSignatureOrContentFailsVerification() {
         SerialKeyPair kp = SM2Util.generateKeyPairHex();
-        String sig = SM2Util.signToHex(MSG, kp.getPrivateKey());
-        assertTrue(SM2Util.verify(MSG, kp.getPublicKey(), sig));
+        String sig = SM2Util.signToHex(kp.getPrivateKey(), MSG);
+        assertTrue(SM2Util.verify(kp.getPublicKey(), MSG, sig));
 
         byte[] sigBytes = HexUtil.decodeHexStr(sig);
         sigBytes[sigBytes.length / 2] ^= 0x01;
-        assertFalse(SM2Util.verify(MSG, kp.getPublicKey(), HexUtil.encodeHexStr(sigBytes)),
+        assertFalse(SM2Util.verify(kp.getPublicKey(), MSG, HexUtil.encodeHexStr(sigBytes)),
                 "signature with one flipped byte must not verify");
 
-        assertFalse(SM2Util.verify(MSG + "x", kp.getPublicKey(), sig),
+        assertFalse(SM2Util.verify(kp.getPublicKey(), MSG + "x", sig),
                 "tampered content must not verify");
     }
 
     @Test
     void encryptionRoundTripsAndTamperedCiphertextFails() {
         SerialKeyPair kp = SM2Util.generateKeyPairHex();
-        String cipherHex = SM2Util.encrypt(MSG, kp.getPublicKey());
-        assertEquals(MSG, SM2Util.decrypt(cipherHex, kp.getPrivateKey()));
+        String cipherHex = SM2Util.encrypt(kp.getPublicKey(), MSG);
+        assertEquals(MSG, SM2Util.decrypt(kp.getPrivateKey(), cipherHex));
 
         byte[] cipherBytes = HexUtil.decodeHexStr(cipherHex);
         cipherBytes[cipherBytes.length - 1] ^= 0x01;
         assertThrows(RuntimeException.class,
-                () -> SM2Util.decrypt(HexUtil.encodeHexStr(cipherBytes), kp.getPrivateKey()),
+                () -> SM2Util.decrypt(kp.getPrivateKey(), HexUtil.encodeHexStr(cipherBytes)),
                 "tampered ciphertext must fail (C3 integrity check)");
     }
 
@@ -143,9 +143,9 @@ class SM2HexKeySelfConsistencyTest {
 
         // Public API entry points apply the default policy, so the explicit-parameter DER above
         // must not reach an SM2 operation; a named-curve DER pair is used for the cross-form checks.
-        assertThrows(IllegalArgumentException.class, () -> SM2Util.signToHex(MSG, explicitPrivHex),
+        assertThrows(IllegalArgumentException.class, () -> SM2Util.signToHex(explicitPrivHex, MSG),
                 "SM2Util must refuse explicit-parameter DER by default");
-        assertThrows(IllegalArgumentException.class, () -> SM2Util.encrypt(MSG, explicitPubHex),
+        assertThrows(IllegalArgumentException.class, () -> SM2Util.encrypt(explicitPubHex, MSG),
                 "SM2Util must refuse explicit-parameter DER by default");
 
         SerialKeyPair der = SM2Util.generateKeyPairDerHex();
@@ -153,49 +153,49 @@ class SM2HexKeySelfConsistencyTest {
         String derPrivHex = der.getPrivateKey();
 
         // Raw private key -> DER public key, and vice versa.
-        String sigFromRawPriv = SM2Util.signToHex(MSG, der.getPrivateKey());
-        assertTrue(SM2Util.verify(MSG, derPubHex, sigFromRawPriv));
-        String sigFromDerPriv = SM2Util.signToHex(MSG, derPrivHex);
-        assertTrue(SM2Util.verify(MSG, der.getPublicKey(), sigFromDerPriv));
+        String sigFromRawPriv = SM2Util.signToHex(der.getPrivateKey(), MSG);
+        assertTrue(SM2Util.verify(derPubHex, MSG, sigFromRawPriv));
+        String sigFromDerPriv = SM2Util.signToHex(derPrivHex, MSG);
+        assertTrue(SM2Util.verify(der.getPublicKey(), MSG, sigFromDerPriv));
 
         // Both key representations drive the same encrypt/decrypt algorithm.
-        assertEquals(MSG, SM2Util.decrypt(SM2Util.encrypt(MSG, derPubHex), der.getPrivateKey()));
-        assertEquals(MSG, SM2Util.decrypt(SM2Util.encrypt(MSG, der.getPublicKey()), derPrivHex));
+        assertEquals(MSG, SM2Util.decrypt(der.getPrivateKey(), SM2Util.encrypt(derPubHex, MSG)));
+        assertEquals(MSG, SM2Util.decrypt(derPrivHex, SM2Util.encrypt(der.getPublicKey(), MSG)));
 
         // Cross-pair must still fail.
-        assertFalse(SM2Util.verify(MSG, SM2Util.generateKeyPairHex().getPublicKey(), sigFromRawPriv));
+        assertFalse(SM2Util.verify(SM2Util.generateKeyPairHex().getPublicKey(), MSG, sigFromRawPriv));
     }
 
     @Test
     void unprefixedAndBase64FormsAreAccepted() {
         SerialKeyPair kp = SM2Util.generateKeyPairHex();
-        String sig = SM2Util.signToHex(MSG, kp.getPrivateKey());
+        String sig = SM2Util.signToHex(kp.getPrivateKey(), MSG);
 
         String unprefixedPub = kp.getPublicKey().substring(2); // X||Y, 128 hex chars
         assertEquals(128, unprefixedPub.length());
-        assertTrue(SM2Util.verify(MSG, unprefixedPub, sig), "unprefixed 64-byte point must verify");
+        assertTrue(SM2Util.verify(unprefixedPub, MSG, sig), "unprefixed 64-byte point must verify");
 
         SerialKeyPair rawB64 = SM2Util.generateKeyPairBase64();
-        String sigB64 = SM2Util.signToBase64(MSG, rawB64.getPrivateKey());
-        assertTrue(SM2Util.verify(MSG, rawB64.getPublicKey(), sigB64), "raw Base64 keys must verify");
-        assertEquals(MSG, SM2Util.decrypt(SM2Util.encryptToBase64(MSG, rawB64.getPublicKey()), rawB64.getPrivateKey()));
+        String sigB64 = SM2Util.signToBase64(rawB64.getPrivateKey(), MSG);
+        assertTrue(SM2Util.verify(rawB64.getPublicKey(), MSG, sigB64), "raw Base64 keys must verify");
+        assertEquals(MSG, SM2Util.decrypt(rawB64.getPrivateKey(), SM2Util.encryptToBase64(rawB64.getPublicKey(), MSG)));
         // Raw private key supplied as Base64 while the public key is supplied as Hex.
-        assertTrue(SM2Util.verify(MSG, kp.getPublicKey(), SM2Util.signToHex(MSG,
-                Base64.getEncoder().encodeToString(HexUtil.decodeHexStr(kp.getPrivateKey())))));
+        assertTrue(SM2Util.verify(kp.getPublicKey(), MSG, SM2Util.signToHex(
+                Base64.getEncoder().encodeToString(HexUtil.decodeHexStr(kp.getPrivateKey())), MSG)));
 
         SerialKeyPair der = SM2Util.generateKeyPairDerHex();
         String pubPem = SM2Util.exportPublicKeyPem(HexUtil.decodeHexStr(der.getPublicKey()));
         String privPem = SM2Util.exportPrivateKeyPem(HexUtil.decodeHexStr(der.getPrivateKey()));
-        assertTrue(SM2Util.verify(MSG, pubPem, SM2Util.signToHex(MSG, privPem)), "PEM keys must verify");
+        assertTrue(SM2Util.verify(pubPem, MSG, SM2Util.signToHex(privPem, MSG)), "PEM keys must verify");
     }
 
     @Test
     void invalidRawKeysAreStillRejected() {
-        assertThrows(RuntimeException.class, () -> SM2Util.signToHex(MSG,
-                "0000000000000000000000000000000000000000000000000000000000000000"));
-        assertThrows(RuntimeException.class, () -> SM2Util.encrypt(MSG, "04" + "00".repeat(64)));
-        assertThrows(RuntimeException.class, () -> SM2Util.signToHex(MSG, "0011"));
-        assertThrows(RuntimeException.class, () -> SM2Util.verify(MSG, "00", "00"));
-        assertThrows(RuntimeException.class, () -> SM2Util.decrypt("0011", "00"));
+        assertThrows(RuntimeException.class, () -> SM2Util.signToHex(
+                "0000000000000000000000000000000000000000000000000000000000000000", MSG));
+        assertThrows(RuntimeException.class, () -> SM2Util.encrypt("04" + "00".repeat(64), MSG));
+        assertThrows(RuntimeException.class, () -> SM2Util.signToHex("0011", MSG));
+        assertThrows(RuntimeException.class, () -> SM2Util.verify("00", MSG, "00"));
+        assertThrows(RuntimeException.class, () -> SM2Util.decrypt("00", "0011"));
     }
 }

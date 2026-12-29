@@ -109,7 +109,7 @@ std::string SM3Util::generateHmacKeyToStr(int keyLengthInBytes, bool toBase64) {
     }
 }
 
-std::vector<unsigned char> SM3Util::hmac(const std::vector<unsigned char>& data, const std::vector<unsigned char>& key) {
+std::vector<unsigned char> SM3Util::hmac(const std::vector<unsigned char>& key, const std::vector<unsigned char>& data) {
 #ifdef USE_GMSSL
     uint8_t out[SM3_DIGEST_SIZE];
     sm3_hmac(key.data(), key.size(), data.data(), data.size(), out);
@@ -126,7 +126,7 @@ std::vector<unsigned char> SM3Util::hmac(const std::vector<unsigned char>& data,
 #endif
 }
 
-std::vector<unsigned char> SM3Util::hmac(const std::string& data, const std::string& key) {
+std::vector<unsigned char> SM3Util::hmac(const std::string& key, const std::string& data) {
     // Check if key is hex or base64
     bool isKeyHex = HexUtil::isHexString(key);
     bool isKeyBase64 = Base64Util::isBase64String(key);
@@ -141,25 +141,16 @@ std::vector<unsigned char> SM3Util::hmac(const std::string& data, const std::str
     // The decoded HMAC key is secret; wipe our copy on every exit path.
     crossmool::ScopedZero keyGuard(keyBytes.data(), keyBytes.size());
 
-    // Check if data is hex or base64
-    bool isDataHex = HexUtil::isHexString(data);
-    bool isDataBase64 = Base64Util::isBase64String(data);
+    // 跨语言契约（1.7.0 起，8 种语言一致）：data 一律按 UTF-8 原样取字节，
+    // 不做 Hex/Base64 探测（"deadbeef" 是 8 个字符，不是 4 个字节），
+    // 空字符串合法（RFC 2104 允许空消息）。
+    std::vector<unsigned char> dataBytes = StringUtil::stringToBytes(data, "UTF-8");
 
-    std::vector<unsigned char> dataBytes;
-    if (isDataHex) {
-        dataBytes = HexUtil::decodeHexStr(data);
-    } else if (isDataBase64) {
-        dataBytes = Base64Util::decodeBase64Str(data);
-    } else {
-        // Treat as UTF-8 string
-        dataBytes = StringUtil::stringToBytes(data, "UTF-8");
-    }
-
-    return hmac(dataBytes, keyBytes);
+    return hmac(keyBytes, dataBytes);
 }
 
-std::string SM3Util::hmacToStr(const std::vector<unsigned char>& data, const std::vector<unsigned char>& key, bool toBase64) {
-    auto hmacResult = hmac(data, key);
+std::string SM3Util::hmacToStr(const std::vector<unsigned char>& key, const std::vector<unsigned char>& data, bool toBase64) {
+    auto hmacResult = hmac(key, data);
     if (toBase64) {
         return Base64Util::encodeBase64Str(hmacResult);
     } else {
@@ -167,8 +158,8 @@ std::string SM3Util::hmacToStr(const std::vector<unsigned char>& data, const std
     }
 }
 
-std::string SM3Util::hmacToStr(const std::string& data, const std::string& key, bool toBase64) {
-    auto hmacResult = hmac(data, key);
+std::string SM3Util::hmacToStr(const std::string& key, const std::string& data, bool toBase64) {
+    auto hmacResult = hmac(key, data);
     if (toBase64) {
         return Base64Util::encodeBase64Str(hmacResult);
     } else {
@@ -176,8 +167,8 @@ std::string SM3Util::hmacToStr(const std::string& data, const std::string& key, 
     }
 }
 
-bool SM3Util::hmacVerify(const std::string& data, const std::string& key, const std::string& receivedHmac) {
-    auto hmacResult = hmac(data, key);
+bool SM3Util::hmacVerify(const std::string& key, const std::string& data, const std::string& receivedHmac) {
+    auto hmacResult = hmac(key, data);
 
     // Check if receivedHmac is hex or base64
     bool isReceivedHmacHex = HexUtil::isHexString(receivedHmac);
