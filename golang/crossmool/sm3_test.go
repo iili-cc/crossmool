@@ -378,15 +378,21 @@ func TestSM3_GenerateHmacKey_Default(t *testing.T) {
 	}
 }
 
-func TestSM3_GenerateHmacKey_MinLength(t *testing.T) {
-	// Requesting less than 32 should still return 32
-	key, err := GenerateHmacKey(10)
-	if err != nil {
-		t.Fatalf("GenerateHmacKey(10) failed: %v", err)
+func TestSM3_GenerateHmacKey_RejectsShortLength(t *testing.T) {
+	// 1.9.2: `length < 32` is a caller error, not a request to be rounded up.
+	// Silent raising hid bugs and disagreed with the other seven bindings.
+	for _, length := range []int{0, 1, 16, 31} {
+		key, err := GenerateHmacKey(length)
+		if err == nil {
+			t.Fatalf("GenerateHmacKey(%d) should fail, got %d-byte key", length, len(key))
+		}
+		if key != nil {
+			t.Fatalf("GenerateHmacKey(%d) must not return key material on error", length)
+		}
 	}
 
-	if len(key) != 32 {
-		t.Fatalf("GenerateHmacKey(10) should return at least 32 bytes, got %d", len(key))
+	if _, err := GenerateHmacKeyToStr(16, false); err == nil {
+		t.Fatal("GenerateHmacKeyToStr(16) should fail")
 	}
 }
 

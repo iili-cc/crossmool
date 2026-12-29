@@ -237,8 +237,16 @@ CROSSMOOL_API int crossmool_sm2_sign(
  * @param charset Character set (can be NULL)
  * @param signature Signature (HEX or Base64)
  * @return 1 on success, 0 on failure, negative on error
+ *
+ * @deprecated 1.9.2. This legacy return convention collides with the library-wide
+ * CROSSMOOL_SUCCESS == 0: `if (rc == CROSSMOOL_SUCCESS)` reads an INVALID
+ * signature as success (fail-open). Use crossmool_sm2_verify_ex() instead,
+ * which returns 0 = verification ran and reports the verdict through its
+ * `signature_valid` out-parameter.
  */
-CROSSMOOL_API int crossmool_sm2_verify(
+CROSSMOOL_API
+CROSSMOOL_DEPRECATED_MSG("crossmool_sm2_verify: 0 means INVALID signature, not CROSSMOOL_SUCCESS; use crossmool_sm2_verify_ex() instead")
+int crossmool_sm2_verify(
     const char* public_key,
     const char* content,
     const char* charset,
@@ -308,8 +316,17 @@ CROSSMOOL_API int crossmool_sm2_sign_to_base64(
 
 /**
  * SM2 verification (byte array input)
+ *
+ * Same legacy return convention as crossmool_sm2_verify(): 1 = valid,
+ * 0 = invalid, negative = error.
+ *
+ * @deprecated 1.9.2. 0 means INVALID, not CROSSMOOL_SUCCESS, so
+ * `if (rc == CROSSMOOL_SUCCESS)` fails open. Use crossmool_sm2_verify_ex()
+ * (0 = ran, verdict in `signature_valid`) instead.
  */
-CROSSMOOL_API int crossmool_sm2_verify_bytes(
+CROSSMOOL_API
+CROSSMOOL_DEPRECATED_MSG("crossmool_sm2_verify_bytes: 0 means INVALID signature, not CROSSMOOL_SUCCESS; use crossmool_sm2_verify_ex() instead")
+int crossmool_sm2_verify_bytes(
     const char* public_key,
     const unsigned char* content,
     size_t content_len,

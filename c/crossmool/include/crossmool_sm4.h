@@ -73,13 +73,16 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_hex(
  * @param key 密钥（16 字节）
  * @param plaintext 明文数据
  * @param plaintext_len 明文长度
- * @param iv 调用方指定的 IV（12 字节）
+ * @param iv 调用方指定的 IV（12 字节）；**传 NULL 则由库生成随机 12 字节 IV**（1.9.2）
  * @param ciphertext_hex 输出参数，存储 HEX 编码的 IV+密文+Tag
  * @return 成功返回 0，失败返回负数错误码
  * @note ciphertext_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆。
  *       该接口用于跨语言互通测试等需要固定 IV 复现密文的场景；
  *       常规业务请使用 crossmool_sm4_encrypt_gcm_hex() 由库内部生成随机 IV。
  *       1.8.0：参数顺序由 (key, iv, 明文) 改为 (key, 明文, iv)。
+ *       1.9.2：统一规则——iv == NULL（或 iv 长度 0）表示"由库生成随机 12 字节 IV"，
+ *              只有实际传入的 IV 长度不是 12 字节才报参数错误；key/plaintext/
+ *              ciphertext_hex 仍要求非 NULL。IV 始终随密文输出，线格式不变。
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm_hex_iv(
     const unsigned char* key,
@@ -112,13 +115,14 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_base64(
  * @param key 密钥（16 字节）
  * @param plaintext 明文数据
  * @param plaintext_len 明文长度
- * @param iv 调用方指定的 IV（12 字节）
+ * @param iv 调用方指定的 IV（12 字节）；**传 NULL 则由库生成随机 12 字节 IV**（1.9.2）
  * @param ciphertext_base64 输出参数，存储 Base64 编码的 IV+密文+Tag
  * @return 成功返回 0，失败返回负数错误码
  * @note ciphertext_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆。
  *       与 crossmool_sm4_encrypt_gcm_hex_iv() 对称：同一组 (key, 明文, iv)
  *       下，Hex 与 Base64 出口编码的是同一串 IV‖CT‖Tag 字节。
  *       1.8.0：参数顺序由 (key, iv, 明文) 改为 (key, 明文, iv)。
+ *       1.9.2：iv == NULL → 随机 12 字节 IV；线格式不变。
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm_base64_iv(
     const unsigned char* key,
@@ -191,9 +195,10 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_hex_aad(
 /**
  * SM4 GCM 模式加密（返回 HEX 字符串，带 AAD，固定 IV）
  * 1.8.0：参数顺序为 (key, 明文, len, iv, aad)
- * @param iv 调用方指定的 IV（12 字节）
+ * @param iv 调用方指定的 IV（12 字节）；**传 NULL 则由库生成随机 12 字节 IV**（1.9.2）
  * @param aad 附加认证数据，可为 NULL；aad_len 为字节数
  * @note ciphertext_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
+ *       1.9.2：iv == NULL → 随机 IV；IV 随密文输出，线格式 Hex(IV(12)‖CT‖Tag(16)) 不变。
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm_hex_iv_aad(
     const unsigned char* key,
@@ -222,9 +227,10 @@ CROSSMOOL_API int crossmool_sm4_encrypt_gcm_base64_aad(
 /**
  * SM4 GCM 模式加密（返回 Base64 字符串，带 AAD，固定 IV）
  * 1.8.0：参数顺序为 (key, 明文, len, iv, aad)
- * @param iv 调用方指定的 IV（12 字节）
+ * @param iv 调用方指定的 IV（12 字节）；**传 NULL 则由库生成随机 12 字节 IV**（1.9.2）
  * @param aad 附加认证数据，可为 NULL；aad_len 为字节数
  * @note ciphertext_base64 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
+ *       1.9.2：iv == NULL → 随机 IV；IV 随密文输出，线格式 Base64(IV(12)‖CT‖Tag(16)) 不变。
  */
 CROSSMOOL_API int crossmool_sm4_encrypt_gcm_base64_iv_aad(
     const unsigned char* key,

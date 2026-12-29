@@ -72,8 +72,12 @@ func HMACToStr(key string, data string, toBase64 bool) (string, error) {
 // minHMACKeyLength is the smallest key length GenerateHmacKey will emit.
 const minHMACKeyLength = 32
 
-// GenerateHmacKey generates `length` cryptographically random key bytes,
-// raising the request to at least 32 bytes.
+// GenerateHmacKey generates `length` cryptographically random key bytes.
+//
+// `length` must be at least 32 bytes: HMAC-SM3 keys shorter than the 32-byte
+// SM3 digest weaken the PRF, and 1.9.2 rejects them instead of silently raising
+// the request (silent raising hid caller bugs and disagreed with the other
+// seven language bindings, which all reject `length < 32`).
 //
 // The error returned by crypto/rand is propagated: a key is only ever returned
 // when the entropy source succeeded. Failure never degrades into a zeroed or
@@ -81,7 +85,10 @@ const minHMACKeyLength = 32
 // with no secrecy at all.
 func GenerateHmacKey(length int) ([]byte, error) {
 	if length < minHMACKeyLength {
-		length = minHMACKeyLength
+		return nil, fmt.Errorf(
+			"HMAC-SM3 key length must be at least %d bytes, got %d",
+			minHMACKeyLength, length,
+		)
 	}
 	b := make([]byte, length)
 	if _, err := rand.Read(b); err != nil {

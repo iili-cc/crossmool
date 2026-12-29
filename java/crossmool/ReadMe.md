@@ -16,7 +16,28 @@ String cipher = SM2Util.encrypt(publicKeyHex, "hello 国密");
 String plain  = SM2Util.decrypt(privateKeyHex, cipher);
 ```
 
-> **1.9.1（当前）**：无 API、无行为变化，仅 POM 版本推进到 `1.9.1` 并纳入三道门禁；1.9.0 的内部重构与 §6.3 缺失重载补齐原样保留。
+> **1.9.2（当前）**：无新增公开成员、无参数顺序变化，但有一处**行为变更**——`SM4Util` 带 `iv` 形参的 GCM 入口（`encryptGcmHex` / `encryptGcmBase64` / `encryptGcmNative` / `encryptGcmJca` 及其 AAD 变体）在 `iv == null` 或 `new byte[0]` 时改为**生成随机 12 字节 IV**（1.9.1 及更早：空数组抛 `IllegalArgumentException`）；`iv` 非空且不是 12 字节仍抛 `IllegalArgumentException("GCM IV must be 12 bytes")`。IV 始终随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` 不变。依赖：`bcprov-jdk18on` 1.82 → 1.87。
+
+## 1.9.2 变更（IV 空值统一 + 依赖升级）
+
+1.9.2 对 Java 的公开方法签名、参数顺序、返回类型、异常类型与线格式与 1.9.1 **完全一致**，只有下面两件事。
+
+### 1. IV 传 `null` / 空数组 = 随机 IV（行为变更）
+
+带 `iv` 形参的 GCM 入口（`encryptGcmHex`、`encryptGcmBase64`、`encryptGcmNative`、`encryptGcmJca`，含 `_aad` 变体）统一走内部 `resolveGcmIv(iv)`：
+
+| `iv` 实参 | 1.9.2 行为 | 1.9.1 及更早 |
+|---|---|---|
+| `null` | 生成随机 12 字节 IV | 生成随机 12 字节 IV（不变） |
+| `new byte[0]`（长度 0） | 生成随机 12 字节 IV | 抛 `IllegalArgumentException("GCM IV must be 12 bytes")` |
+| 长度恰为 12 | 原样使用（内部 `clone()`） | 原样使用 |
+| 非空且 ≠12 | 抛 `IllegalArgumentException`（`"GCM IV must be 12 bytes"`） | 同上 |
+
+IV 一律随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` 不变。影响面：只有"本来就传空数组并准备接异常"的调用点；固定 12 字节 IV（复现向量）与不带 `iv` 形参的入口行为完全不变。
+
+### 2. 依赖
+
+`bcprov-jdk18on` 1.82 → 1.87（1.82 在 OSV 中无 CVE 记录，属例行跟进；审计口径见 [userdoc/1.9.2-cve-audit.md](../../userdoc/1.9.2-cve-audit.md)）。用例数 95 → 97（新增 IV 空值语义回归）。
 
 ## 1.9.0 变更（公开 API 一字不变，只收敛内部实现）
 
@@ -55,7 +76,7 @@ String plain  = SM2Util.decrypt(privateKeyHex, cipher);
 <dependency>
   <groupId>cc.iili.tools</groupId>
   <artifactId>crossmool</artifactId>
-  <version>1.9.1</version>
+  <version>1.9.2</version>
 </dependency>
 ```
 

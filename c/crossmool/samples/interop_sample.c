@@ -94,10 +94,12 @@ int main(void)
     printf("  → 将此签名和公钥复制到其他语言版本 verify() 即可验签\n\n");
 
     /* 自验证 */
-    int verify_result = crossmool_sm2_verify(keypair->public_key_hex, data, NULL,
-                                              signature_hex);
+    /* 1.9.2: 旧 crossmool_sm2_verify() 已废弃，改用 _verify_ex（0 = 已执行） */
+    int verify_valid = -1;
+    int verify_ret = crossmool_sm2_verify_ex(keypair->public_key_hex, data, NULL,
+                                             signature_hex, &verify_valid);
     printf("  Self-Verify       ::: %s\n\n",
-           verify_result == 1 ? "PASS" : "FAIL");
+           (verify_ret == CROSSMOOL_SUCCESS && verify_valid == 1) ? "PASS" : "FAIL");
     crossmool_free(signature_hex);
 
     /* ==================== 5. SM3 摘要 ==================== */

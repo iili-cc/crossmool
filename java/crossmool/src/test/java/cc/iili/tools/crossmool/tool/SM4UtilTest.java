@@ -156,6 +156,59 @@ class SM4UtilTest {
         assertTrue(error.getMessage().contains("12"), error.getMessage());
     }
 
+    /**
+     * Library-wide rule: an "absent" IV is {@code null} <b>or</b> {@code new byte[0]}; both must
+     * yield a random 12-byte IV, while any other length is rejected. The zero-length case must
+     * therefore succeed, produce a fresh random IV per call (visible as a distinct first 24 hex
+     * chars = 12 IV bytes) and still decrypt back to the plaintext.
+     */
+    @Test
+    void emptyIvFallsBackToRandomTwelveByteIv() {
+        byte[] plainBytes = PLAIN_TEXT.getBytes(StandardCharsets.UTF_8);
+        String first = SM4Util.encryptGcmHex(FIXED_KEY, plainBytes, new byte[0]);
+        String second = SM4Util.encryptGcmHex(FIXED_KEY, plainBytes, new byte[0]);
+
+        // The IV is always emitted in front of the ciphertext: 12 bytes = 24 hex chars.
+        assertTrue(first.length() > 24, "ciphertext must carry the IV prefix");
+        assertEquals((12 + plainBytes.length + 16) * 2, first.length());
+        assertTrue(!first.substring(0, 24).equals(second.substring(0, 24)),
+                "an empty IV must be replaced by a fresh random IV on every call");
+        assertTrue(!first.equals(second), "two random-IV ciphertexts must differ");
+
+        assertArrayEquals(plainBytes, SM4Util.decryptToBytes(FIXED_KEY, first));
+        assertEquals(PLAIN_TEXT, SM4Util.decrypt(HexUtil.encodeHexStr(FIXED_KEY), first));
+
+        // The Base64 / native entry points inherit the same rule.
+        assertArrayEquals(plainBytes, SM4Util.decryptGcmNative(FIXED_KEY,
+                SM4Util.encryptGcmBase64(FIXED_KEY, plainBytes, new byte[0])));
+        assertArrayEquals(plainBytes, SM4Util.decryptGcmNative(FIXED_KEY,
+                SM4Util.encryptGcmNative(FIXED_KEY, plainBytes, new byte[0])));
+        assertEquals(PLAIN_TEXT, SM4Util.decryptGcmJca(FIXED_KEY,
+                SM4Util.encryptGcmJca(FIXED_KEY, PLAIN_TEXT, new byte[0])));
+    }
+
+    /** AAD variant of the empty-IV rule: random IV plus the AAD still bound by the tag. */
+    @Test
+    void emptyIvWithAadFallsBackToRandomTwelveByteIv() {
+        byte[] plainBytes = PLAIN_TEXT.getBytes(StandardCharsets.UTF_8);
+        byte[] aad = "tenant-42".getBytes(StandardCharsets.UTF_8);
+        String first = SM4Util.encryptGcmHex(FIXED_KEY, plainBytes, new byte[0], aad);
+        String second = SM4Util.encryptGcmHex(FIXED_KEY, plainBytes, new byte[0], aad);
+
+        assertEquals((12 + plainBytes.length + 16) * 2, first.length());
+        assertTrue(!first.substring(0, 24).equals(second.substring(0, 24)),
+                "an empty IV must be replaced by a fresh random IV on every call");
+        assertArrayEquals(plainBytes, SM4Util.decryptToBytes(FIXED_KEY, first, aad));
+
+        // Empty IV does not weaken the AAD: the tag still rejects a wrong/absent AAD.
+        assertThrows(SecurityException.class, () -> SM4Util.decryptToBytes(FIXED_KEY, first),
+                "a ciphertext sealed with AAD must not decrypt without it");
+
+        // Base64 twin behaves identically.
+        String base64 = SM4Util.encryptGcmBase64(FIXED_KEY, plainBytes, new byte[0], aad);
+        assertArrayEquals(plainBytes, SM4Util.decryptGcm(FIXED_KEY, base64, aad));
+    }
+
     // ========================
     // SM4-CBC / SM4-ECB（已废弃，仅兼容老系统）——向量见 testcase/sm4-modes/vectors.json
     // ========================

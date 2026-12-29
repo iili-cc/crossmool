@@ -88,6 +88,9 @@ pub fn encrypt_gcm_with_aad(
 /// Returns Hex(IV + ciphertext + Tag) by default, or Base64 if to_base64=true.
 /// 参数顺序 `(key, plain, iv, aad, to_base64)`。
 /// 不需要 AAD 时调用不带 `_with_aad` 的同族函数，内部即 `aad = b""`。
+/// 1.9.2 统一规则 R1：`iv` 为空切片（`&[]`，长度为 0）时视作"未提供 IV"，
+/// 内部随机生成 12 字节 IV 继续；其它非 12 字节长度返回 Err。
+/// 无论哪种情况 IV 都随密文输出，线格式不变。
 pub fn encrypt_gcm_iv_with_aad(
     key: &[u8],
     plain: &[u8],
@@ -96,9 +99,18 @@ pub fn encrypt_gcm_iv_with_aad(
     to_base64: bool,
 ) -> Result<String, String> {
     validate_key(key)?;
-    if iv.len() != GCM_IV_LEN {
-        return Err(format!("GCM IV must be {} bytes", GCM_IV_LEN));
-    }
+    // 空切片 → 随机 12 字节 IV；其它非 12 字节长度仍是错误（错误消息形态不变）。
+    // 随机 IV 必须落到局部 Vec 再借用，避免临时值生命周期问题。
+    let random_iv;
+    let iv: &[u8] = if iv.is_empty() {
+        random_iv = random_gcm_iv()?;
+        &random_iv
+    } else {
+        if iv.len() != GCM_IV_LEN {
+            return Err(format!("GCM IV must be {} bytes", GCM_IV_LEN));
+        }
+        iv
+    };
 
     let (ciphertext, tag) = gcm_encrypt(key, iv, plain, aad)?;
 
@@ -120,7 +132,8 @@ pub fn encrypt_gcm(key: &[u8], plain: &[u8], to_base64: bool) -> Result<String, 
 }
 
 /// Encrypt using SM4-GCM with a specific IV.
-/// Returns Hex(IV + ciphertext + Tag) by default, or Base64 if to_base64=true
+/// Returns Hex(IV + ciphertext + Tag) by default, or Base64 if to_base64=true.
+/// 1.9.2 统一规则 R1：`iv` 为空切片时随机生成 12 字节 IV；其它非 12 字节长度返回 Err。
 pub fn encrypt_gcm_with_iv(
     key: &[u8],
     plain: &[u8],
@@ -136,6 +149,7 @@ pub fn encrypt_gcm_hex(key: &[u8], plain: &[u8]) -> Result<String, String> {
 }
 
 /// Encrypt using SM4-GCM with a specific IV, always output Hex
+/// 1.9.2 统一规则 R1：`iv` 为空切片时随机生成 12 字节 IV；其它非 12 字节长度返回 Err。
 pub fn encrypt_gcm_hex_with_iv(key: &[u8], plain: &[u8], iv: &[u8]) -> Result<String, String> {
     encrypt_gcm_iv_with_aad(key, plain, iv, b"", false)
 }
@@ -146,6 +160,7 @@ pub fn encrypt_gcm_base64(key: &[u8], plain: &[u8]) -> Result<String, String> {
 }
 
 /// Encrypt using SM4-GCM with a specific IV, always output Base64 (compatibility alias)
+/// 1.9.2 统一规则 R1：`iv` 为空切片时随机生成 12 字节 IV；其它非 12 字节长度返回 Err。
 pub fn encrypt_gcm_base64_with_iv(key: &[u8], plain: &[u8], iv: &[u8]) -> Result<String, String> {
     encrypt_gcm_iv_with_aad(key, plain, iv, b"", true)
 }
@@ -157,6 +172,7 @@ pub fn encrypt_gcm_hex_with_aad(key: &[u8], plain: &[u8], aad: &[u8]) -> Result<
 }
 
 /// Encrypt using SM4-GCM with a specific IV, always output Hex, with optional AAD
+/// 1.9.2 统一规则 R1：`iv` 为空切片时随机生成 12 字节 IV；其它非 12 字节长度返回 Err。
 /// 不需要 AAD 时调用不带 `_with_aad` 的同族函数，内部即 `aad = b""`。
 pub fn encrypt_gcm_hex_iv_with_aad(
     key: &[u8],
@@ -174,6 +190,7 @@ pub fn encrypt_gcm_base64_with_aad(key: &[u8], plain: &[u8], aad: &[u8]) -> Resu
 }
 
 /// Encrypt using SM4-GCM with a specific IV, always output Base64, with optional AAD
+/// 1.9.2 统一规则 R1：`iv` 为空切片时随机生成 12 字节 IV；其它非 12 字节长度返回 Err。
 /// 不需要 AAD 时调用不带 `_with_aad` 的同族函数，内部即 `aad = b""`。
 pub fn encrypt_gcm_base64_iv_with_aad(
     key: &[u8],
@@ -659,6 +676,74 @@ mod tests {
         assert!(encoding::is_hex(&encrypted));
         let decrypted = decrypt_gcm_from_hex(&key, &encrypted).unwrap();
         assert_eq!(decrypted, plain);
+    }
+
+    // ========================
+    // SM4-GCM 区 1.9.2 统一规则 R1：空 IV（空切片 / 长度 0）→ 随机 12 字节 IV
+    // ========================
+
+    /// 固定 IV 入口传空切片：必须走随机 12 字节 IV，加密成功且可解回原文；
+    /// 输出线格式仍是 IV(12)‖CT‖Tag(16)；两次调用取到的 IV 不同。
+    #[test]
+    fn test_gcm_empty_iv_uses_random_iv() {
+        let key = aad_test_key();
+        let plain = b"Hello, empty-IV GCM!";
+
+        let enc1 = encrypt_gcm_with_iv(&key, plain, &[], false).unwrap();
+        let enc2 = encrypt_gcm_with_iv(&key, plain, &[], false).unwrap();
+
+        assert_eq!(hex::decode(&enc1).unwrap().len(), 12 + plain.len() + 16);
+        assert_eq!(decrypt_gcm_from_hex(&key, &enc1).unwrap(), plain);
+        assert_eq!(decrypt_gcm_from_hex(&key, &enc2).unwrap(), plain);
+        // 前 24 个 hex 字符即 IV：两次调用必须不同（随机 IV 生效）
+        assert_ne!(enc1[..24], enc2[..24]);
+
+        // Base64 入口同样接受空切片
+        let enc_b64 = encrypt_gcm_base64_with_iv(&key, plain, &[]).unwrap();
+        assert_eq!(decrypt_gcm_base64(&key, &enc_b64).unwrap(), plain);
+    }
+
+    /// 带 AAD 的固定 IV 入口传空切片：随机 12 字节 IV + AAD 参与 Tag；
+    /// 解密需要同一 AAD，空 AAD 解密必须失败。
+    #[test]
+    fn test_gcm_empty_iv_with_aad_uses_random_iv() {
+        let key = aad_test_key();
+        let plain = b"payload with aad and empty iv";
+        let aad = b"header:tenant=42";
+
+        let enc1 = encrypt_gcm_hex_iv_with_aad(&key, plain, &[], aad).unwrap();
+        let enc2 = encrypt_gcm_hex_iv_with_aad(&key, plain, &[], aad).unwrap();
+
+        assert_eq!(hex::decode(&enc1).unwrap().len(), 12 + plain.len() + 16);
+        assert_eq!(decrypt_gcm_from_hex_with_aad(&key, &enc1, aad).unwrap(), plain);
+        assert_eq!(decrypt_gcm_from_hex_with_aad(&key, &enc2, aad).unwrap(), plain);
+        assert_ne!(enc1[..24], enc2[..24]);
+        // AAD 不一致 ⇒ Err，绝不返回明文
+        assert!(decrypt_gcm_from_hex_with_aad(&key, &enc1, b"").is_err());
+
+        // Base64 + AAD 入口同样接受空切片
+        let enc_b64 = encrypt_gcm_base64_iv_with_aad(&key, plain, &[], aad).unwrap();
+        assert_eq!(decrypt_gcm_base64_with_aad(&key, &enc_b64, aad).unwrap(), plain);
+    }
+
+    /// 空切片之外的非 12 字节长度仍必须是错误（15 / 17 等），且错误消息形态保持
+    /// "GCM IV must be 12 bytes"。
+    #[test]
+    fn test_gcm_invalid_iv_length_still_rejected() {
+        let key = aad_test_key();
+        let plain = b"invalid iv length";
+
+        for bad_len in [15usize, 17] {
+            let bad_iv = vec![0u8; bad_len];
+
+            let err = encrypt_gcm_with_iv(&key, plain, &bad_iv, false).unwrap_err();
+            assert_eq!(err, format!("GCM IV must be {} bytes", GCM_IV_LEN));
+
+            assert!(encrypt_gcm_hex_with_iv(&key, plain, &bad_iv).is_err());
+            assert!(encrypt_gcm_base64_with_iv(&key, plain, &bad_iv).is_err());
+            assert!(encrypt_gcm_hex_iv_with_aad(&key, plain, &bad_iv, b"aad").is_err());
+            assert!(encrypt_gcm_base64_iv_with_aad(&key, plain, &bad_iv, b"aad").is_err());
+        }
     }
 
     // ========================

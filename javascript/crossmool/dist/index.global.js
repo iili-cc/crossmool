@@ -54,7 +54,7 @@ var CrossmoolCrypto = (() => {
     encryptEcb: () => encryptEcb,
     encryptEcbHex: () => encryptEcbHex,
     generateCbcIv: () => generateCbcIv,
-    hexToBytes: () => hexToBytes2,
+    hexToBytes: () => hexToBytes3,
     isBase64String: () => isBase64String,
     isHexString: () => isHexString,
     sm2PrivateKeyToRawHex: () => sm2PrivateKeyToRawHex,
@@ -1581,10 +1581,10 @@ var CrossmoolCrypto = (() => {
           return this;
         if (clearCofactor)
           return clearCofactor(Point, this);
-        return this.multiplyUnsafe(cofactor);
+        return cofactor < Fn.ORDER ? this.multiplyUnsafe(cofactor) : wnaf._unsafeLadder(this, cofactor);
       }
       isSmallOrder() {
-        return this.multiplyUnsafe(cofactor).is0();
+        return this.clearCofactor().is0();
       }
       toBytes(isCompressed = true) {
         _abool2(isCompressed, "isCompressed");
@@ -2070,6 +2070,41 @@ var CrossmoolCrypto = (() => {
   }
   function createView(arr) {
     return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
+  }
+  var hasHexBuiltin2 = /* @__PURE__ */ (() => (
+    // @ts-ignore
+    typeof Uint8Array.from([]).toHex === "function" && typeof Uint8Array.fromHex === "function"
+  ))();
+  var asciis2 = { _0: 48, _9: 57, A: 65, F: 70, a: 97, f: 102 };
+  function asciiToBase162(ch) {
+    if (ch >= asciis2._0 && ch <= asciis2._9)
+      return ch - asciis2._0;
+    if (ch >= asciis2.A && ch <= asciis2.F)
+      return ch - (asciis2.A - 10);
+    if (ch >= asciis2.a && ch <= asciis2.f)
+      return ch - (asciis2.a - 10);
+    return;
+  }
+  function hexToBytes2(hex) {
+    if (typeof hex !== "string")
+      throw new Error("hex string expected, got " + typeof hex);
+    if (hasHexBuiltin2)
+      return Uint8Array.fromHex(hex);
+    const hl = hex.length;
+    const al = hl / 2;
+    if (hl % 2)
+      throw new Error("hex string expected, got unpadded hex of length " + hl);
+    const array = new Uint8Array(al);
+    for (let ai = 0, hi = 0; ai < al; ai++, hi += 2) {
+      const n1 = asciiToBase162(hex.charCodeAt(hi));
+      const n2 = asciiToBase162(hex.charCodeAt(hi + 1));
+      if (n1 === void 0 || n2 === void 0) {
+        const char = hex[hi] + hex[hi + 1];
+        throw new Error('hex string expected, got non-hex character "' + char + '" at index ' + hi);
+      }
+      array[ai] = n1 * 16 + n2;
+    }
+    return array;
   }
   function utf8ToBytes2(str) {
     if (typeof str !== "string")
@@ -3629,26 +3664,35 @@ var CrossmoolCrypto = (() => {
       }
     }
   }
+  function decodeHex(data, name) {
+    try {
+      return hexToBytes2(data);
+    } catch {
+      throw new Error(`${name} is invalid`);
+    }
+  }
   function incrementCounter(counter) {
-    for (let i = counter.length - 1; i >= 0; i--) {
+    for (let i = counter.length - 1; i >= counter.length - 4; i--) {
       counter[i]++;
       if (counter[i] !== 0)
         break;
     }
   }
   function sm4Gcm(inArray, key, ivArray, aadArray, cryptFlag, tagArray) {
-    const tagLength = 16;
+    if (cryptFlag === DECRYPT && (!tagArray || tagArray.length !== 16)) {
+      throw new Error("GCM decryption requires a 16-byte authentication tag");
+    }
     function deriveKeys() {
       const roundKey2 = new Uint32Array(ROUND);
       sms4KeyExt(key, roundKey2, 1);
       const authKey = new Uint8Array(16).fill(0);
       const h2 = new Uint8Array(16);
       sms4Crypt(authKey, h2, roundKey2);
-      let j02;
+      let j0;
       if (ivArray.length === 12) {
-        j02 = new Uint8Array(16);
-        j02.set(ivArray, 0);
-        j02[15] = 1;
+        j0 = new Uint8Array(16);
+        j0.set(ivArray, 0);
+        j0[15] = 1;
       } else {
         const g = ghash.create(h2);
         g.update(ivArray);
@@ -3656,13 +3700,13 @@ var CrossmoolCrypto = (() => {
         const view = createView(lenIv);
         setBigUint64(view, 8, BigInt(ivArray.length * 8), false);
         g.update(lenIv);
-        j02 = g.digest();
+        j0 = g.digest();
       }
-      const counter2 = new Uint8Array(j02);
+      const counter2 = new Uint8Array(j0);
       incrementCounter(counter2);
       const tagMask2 = new Uint8Array(16);
-      sms4Crypt(j02, tagMask2, roundKey2);
-      return { roundKey: roundKey2, h: h2, j0: j02, counter: counter2, tagMask: tagMask2 };
+      sms4Crypt(j0, tagMask2, roundKey2);
+      return { roundKey: roundKey2, h: h2, j0, counter: counter2, tagMask: tagMask2 };
     }
     function computeTag(h2, data) {
       const aadLength = aadArray.length;
@@ -3679,8 +3723,8 @@ var CrossmoolCrypto = (() => {
       g.update(lenBlock);
       return g.digest();
     }
-    const { roundKey, h, j0, counter, tagMask } = deriveKeys();
-    if (cryptFlag === DECRYPT && tagArray) {
+    const { roundKey, h, counter, tagMask } = deriveKeys();
+    if (cryptFlag === DECRYPT) {
       const calculatedTag = computeTag(h, inArray);
       for (let i = 0; i < 16; i++) {
         calculatedTag[i] ^= tagMask[i];
@@ -3733,55 +3777,41 @@ var CrossmoolCrypto = (() => {
       outputTag,
       tag
     } = options;
+    if (typeof key === "string")
+      key = decodeHex(key, "key");
+    if (key.length !== BLOCK)
+      throw new Error("key is invalid");
+    if (mode === "cbc" || mode === "gcm") {
+      if (iv == null)
+        throw new Error(`iv is required for ${mode} mode`);
+      if (typeof iv === "string")
+        iv = decodeHex(iv, "iv");
+      if (mode === "cbc" ? iv.length !== BLOCK : iv.length === 0) {
+        throw new Error("iv is invalid");
+      }
+    }
     if (mode === "gcm") {
-      const keyArray = typeof key === "string" ? hexToArray(key) : Uint8Array.from(key);
-      const ivArray = typeof iv === "string" ? hexToArray(iv) : Uint8Array.from(iv);
-      const aadArray = associatedData ? typeof associatedData === "string" ? hexToArray(associatedData) : Uint8Array.from(associatedData) : new Uint8Array(0);
+      const keyArray = Uint8Array.from(key);
+      const ivArray = Uint8Array.from(iv);
+      const aadArray = associatedData ? typeof associatedData === "string" ? decodeHex(associatedData, "associatedData") : Uint8Array.from(associatedData) : new Uint8Array(0);
       let inputArray;
       if (typeof inArray === "string") {
         if (cryptFlag !== DECRYPT) {
           inputArray = utf8ToArray(inArray);
         } else {
-          inputArray = hexToArray(inArray);
+          inputArray = decodeHex(inArray, "ciphertext");
         }
       } else {
         inputArray = Uint8Array.from(inArray);
       }
-      const tagArray = tag ? typeof tag === "string" ? hexToArray(tag) : Uint8Array.from(tag) : void 0;
+      const tagArray = tag == null ? void 0 : typeof tag === "string" ? decodeHex(tag, "tag") : Uint8Array.from(tag);
       const result = sm4Gcm(inputArray, keyArray, ivArray, aadArray, cryptFlag, tagArray);
-      if (output === "array") {
-        if (outputTag && cryptFlag !== DECRYPT) {
-          return result;
-        }
-        return result.output;
-      } else {
-        if (outputTag && cryptFlag !== DECRYPT) {
-          return {
-            output: bytesToHex3(result.output),
-            tag: result.tag ? bytesToHex3(result.tag) : void 0
-          };
-        }
-        if (cryptFlag !== DECRYPT) {
-          return {
-            output: bytesToHex3(result.output),
-            tag: result.tag ? bytesToHex3(result.tag) : void 0
-          };
-        } else {
-          return arrayToUtf8(result.output);
-        }
+      if (cryptFlag !== DECRYPT) {
+        if (output === "array")
+          return outputTag ? result : result.output;
+        return { output: bytesToHex3(result.output), tag: bytesToHex3(result.tag) };
       }
-    }
-    if (mode === "cbc") {
-      if (typeof iv === "string")
-        iv = hexToArray(iv);
-      if (iv.length !== 128 / 8) {
-        throw new Error("iv is invalid");
-      }
-    }
-    if (typeof key === "string")
-      key = hexToArray(key);
-    if (key.length !== 128 / 8) {
-      throw new Error("key is invalid");
+      return output === "array" ? result.output : arrayToUtf8(result.output);
     }
     if (typeof inArray === "string") {
       if (cryptFlag !== DECRYPT) {
@@ -3877,7 +3907,7 @@ var CrossmoolCrypto = (() => {
       return false;
     }
   }
-  function hexToBytes2(hex) {
+  function hexToBytes3(hex) {
     const s = hex.trim();
     if (!isHexString(s)) throw new Error("Invalid hex string");
     const out = new Uint8Array(s.length / 2);
@@ -3950,7 +3980,7 @@ var CrossmoolCrypto = (() => {
   }
   function decodeHexOrBase64ToBytes(input) {
     const enc = detectStringEncoding(input);
-    if (enc === "hex") return hexToBytes2(input);
+    if (enc === "hex") return hexToBytes3(input);
     if (enc === "base64") return base64ToBytes(input);
     throw new Error("Input must be hex or base64 string");
   }
@@ -4102,7 +4132,7 @@ var CrossmoolCrypto = (() => {
   }
   function encodePublicKeyToDer(pubHex) {
     const raw = ensureUncompressedPublicKeyHex(pubHex);
-    const pubPoint = hexToBytes2(raw);
+    const pubPoint = hexToBytes3(raw);
     const algSeq = encodeSequence(concatArrays(
       encodeOID(OID_EC_PUBLIC_KEY),
       encodeOID(OID_SM2_CURVE)
@@ -4114,8 +4144,8 @@ var CrossmoolCrypto = (() => {
     return bytesToHex4(spki);
   }
   function encodePrivateKeyToDer(privHex, pubHex) {
-    const d = hexToBytes2(ensureRawPrivateKeyHex(privHex));
-    const pubPoint = hexToBytes2(ensureUncompressedPublicKeyHex(pubHex));
+    const d = hexToBytes3(ensureRawPrivateKeyHex(privHex));
+    const pubPoint = hexToBytes3(ensureUncompressedPublicKeyHex(pubHex));
     const ecPrivKey = encodeSequence(concatArrays(
       encodeInteger(new Uint8Array([1])),
       // version = 1
@@ -4166,7 +4196,7 @@ var CrossmoolCrypto = (() => {
   function leftPadHexToBytes(hex, lengthBytes) {
     const s = hex.trim().toLowerCase();
     if (!isHexString(s)) throw new Error("Invalid hex");
-    const bytes = hexToBytes2(s);
+    const bytes = hexToBytes3(s);
     if (bytes.length > lengthBytes) {
       const isPositivePad = bytes.length === lengthBytes + 1 && bytes[0] === 0;
       if (!isPositivePad) {
@@ -4371,7 +4401,7 @@ var CrossmoolCrypto = (() => {
   }
   function readDerSignatureScalars(sigHex) {
     try {
-      const top = new DerReader(hexToBytes2(sigHex));
+      const top = new DerReader(hexToBytes3(sigHex));
       const seq = top.readSequence();
       if (!top.eof()) return null;
       const r = bytesToBigInt(seq.readIntegerBytes());
@@ -4432,8 +4462,8 @@ var CrossmoolCrypto = (() => {
       assertCsprngAvailable();
       const kp = sm2_exports.generateKeyPairHex();
       return {
-        publicKey: bytesToBase64(hexToBytes2(kp.publicKey)),
-        privateKey: bytesToBase64(hexToBytes2(kp.privateKey))
+        publicKey: bytesToBase64(hexToBytes3(kp.publicKey)),
+        privateKey: bytesToBase64(hexToBytes3(kp.privateKey))
       };
     }
     /**
@@ -4454,7 +4484,7 @@ var CrossmoolCrypto = (() => {
      * 04 || C1(X||Y) || C3 || C2, i.e. the same bytes as `encryptToHex`.
      */
     static encryptToBytes(publicKey, content) {
-      return hexToBytes2(this.encryptToHex(publicKey, content));
+      return hexToBytes3(this.encryptToHex(publicKey, content));
     }
     static encryptToHex(publicKey, content) {
       assertEncryptPlaintextNotEmpty(content);
@@ -4466,7 +4496,7 @@ var CrossmoolCrypto = (() => {
     }
     static encryptToBase64(publicKey, content) {
       const hex = this.encryptToHex(publicKey, content);
-      return bytesToBase64(hexToBytes2(hex));
+      return bytesToBase64(hexToBytes3(hex));
     }
     static encrypt(publicKey, content, toBase64 = false) {
       return toBase64 ? this.encryptToBase64(publicKey, content) : this.encryptToHex(publicKey, content);
@@ -4490,7 +4520,7 @@ var CrossmoolCrypto = (() => {
       const privHex = sm2PrivateKeyToRawHex(privateKey);
       assertCsprngAvailable();
       const sigHex = sm2_exports.doSignature(content, privHex, { der: true, hash: true, userId: USER_ID });
-      return hexToBytes2(sigHex);
+      return hexToBytes3(sigHex);
     }
     static signToHex(privateKey, content) {
       const privHex = sm2PrivateKeyToRawHex(privateKey);
@@ -4503,7 +4533,7 @@ var CrossmoolCrypto = (() => {
     }
     static signToBase64(privateKey, content) {
       const sigHex = this.signToHex(privateKey, content);
-      return bytesToBase64(hexToBytes2(sigHex));
+      return bytesToBase64(hexToBytes3(sigHex));
     }
     static sign(privateKey, content, toBase64 = false) {
       return toBase64 ? this.signToBase64(privateKey, content) : this.signToHex(privateKey, content);
@@ -4547,7 +4577,7 @@ var CrossmoolCrypto = (() => {
      * @param pubDerHex hex string of X.509 SubjectPublicKeyInfo DER
      */
     static exportPublicKeyPEM(pubDerHex) {
-      const der = hexToBytes2(pubDerHex);
+      const der = hexToBytes3(pubDerHex);
       return derToPEM("PUBLIC KEY", der);
     }
     /**
@@ -4555,7 +4585,7 @@ var CrossmoolCrypto = (() => {
      * @param privDerHex hex string of PKCS#8 PrivateKeyInfo DER
      */
     static exportPrivateKeyPEM(privDerHex) {
-      const der = hexToBytes2(privDerHex);
+      const der = hexToBytes3(privDerHex);
       return derToPEM("PRIVATE KEY", der);
     }
     /**
@@ -4599,7 +4629,7 @@ var CrossmoolCrypto = (() => {
   var SM3Util = class {
     static digestToBytes(input) {
       const hex = sm32(input);
-      return hexToBytes2(hex);
+      return hexToBytes3(hex);
     }
     static digestToHex(input) {
       const bytes = typeof input === "string" ? utf8ToBytes3(input) : input;
@@ -4607,7 +4637,7 @@ var CrossmoolCrypto = (() => {
     }
     static digestToBase64(input) {
       const hex = this.digestToHex(input);
-      return bytesToBase64(hexToBytes2(hex));
+      return bytesToBase64(hexToBytes3(hex));
     }
     static digestFromBase64ToHex(base64) {
       return bytesToHex4(this.digestToBytes(base64ToBytes(base64)));
@@ -4686,7 +4716,7 @@ var CrossmoolCrypto = (() => {
       const enc = detectStringEncoding(receivedHmac);
       let receivedBytes;
       if (enc === "hex") {
-        receivedBytes = hexToBytes2(receivedHmac);
+        receivedBytes = hexToBytes3(receivedHmac);
       } else if (enc === "base64") {
         receivedBytes = base64ToBytes(receivedHmac);
       } else {
@@ -4861,7 +4891,7 @@ var CrossmoolCrypto = (() => {
       return bytesToBase64(this.generateKeyBytes());
     }
     static parseHexKey(hexKey) {
-      return hexToBytes2(hexKey);
+      return hexToBytes3(hexKey);
     }
     static generateGcmIV() {
       const iv = new Uint8Array(GCM_IV_SIZE);
@@ -4881,9 +4911,10 @@ var CrossmoolCrypto = (() => {
      * Returns Hex(IV[12] + ciphertext + Tag[16]) by default, or Base64 if toBase64=true.
      * @param key 16-byte key, or its Hex/Base64 string form
      * @param plaintext plaintext bytes
-     * @param iv optional 12-byte IV; omitting it, passing `undefined` and passing
-     *           `null` are equivalent and generate a random IV. A non-null IV of
-     *           any other length still throws.
+     * @param iv optional 12-byte IV; omitting it, passing `undefined`, passing
+     *           `null` and passing an empty `Uint8Array` are all equivalent and
+     *           generate a random 12-byte IV. Any other non-12-byte length still
+     *           throws.
      * @param aad optional additional authenticated data, authenticated but not encrypted.
      *            Omitting it, passing `undefined` and passing `null` are all the same
      *            "no AAD" call path: the shared GCM core receives an empty
@@ -4892,7 +4923,7 @@ var CrossmoolCrypto = (() => {
      */
     static encryptGcm(key, plaintext, iv, aad, toBase64 = false) {
       const k = normalizeKeyBytes(key);
-      const actualIv = iv ?? _SM4Util.generateGcmIV();
+      const actualIv = iv == null || iv.length === 0 ? _SM4Util.generateGcmIV() : iv;
       if (actualIv.length !== GCM_IV_SIZE) {
         throw new Error(`GCM IV must be ${GCM_IV_SIZE} bytes`);
       }
@@ -4908,23 +4939,25 @@ var CrossmoolCrypto = (() => {
      * `(key, plaintext, iv?, aad?, toBase64)` — aad before the encoding switch.
      *
      * `iv` follows the same rule as {@link encryptGcm}: omitting it, passing
-     * `undefined` and passing `null` all generate a random IV; a non-null IV whose
-     * length is not 12 bytes throws.
-     * @param iv 12-byte IV, or `null`/`undefined` to generate a random one
+     * `undefined`, passing `null` and passing an empty `Uint8Array` all generate a
+     * random 12-byte IV; an IV whose length is not 12 bytes throws.
+     * @param iv 12-byte IV, or `null`/`undefined`/empty `Uint8Array` to generate a random one
      */
     static encryptGcmWithIv(key, plaintext, iv, aad, toBase64 = false) {
       return this.encryptGcm(key, plaintext, iv, aad, toBase64);
     }
     /**
      * SM4 GCM encryption, always returns Hex.
-     * `iv`: omitted / `undefined` / `null` → random IV; wrong non-null length throws.
+     * `iv`: omitted / `undefined` / `null` / empty `Uint8Array` → random 12-byte IV;
+     * any other length throws.
      */
     static encryptGcmHex(key, plaintext, iv, aad) {
       return this.encryptGcm(key, plaintext, iv, aad, false);
     }
     /**
      * SM4 GCM encryption, always returns Base64.
-     * `iv`: omitted / `undefined` / `null` → random IV; wrong non-null length throws.
+     * `iv`: omitted / `undefined` / `null` / empty `Uint8Array` → random 12-byte IV;
+     * any other length throws.
      */
     static encryptGcmBase64(key, plaintext, iv, aad) {
       return this.encryptGcm(key, plaintext, iv, aad, true);
@@ -4949,7 +4982,7 @@ var CrossmoolCrypto = (() => {
      */
     static decryptGcmFromHex(key, ciphertextHex, aad) {
       const k = normalizeKeyBytes(key);
-      const data = hexToBytes2(ciphertextHex);
+      const data = hexToBytes3(ciphertextHex);
       return gcmDecryptCore(data, k, normalizeAad(aad));
     }
     /**
@@ -4963,7 +4996,8 @@ var CrossmoolCrypto = (() => {
     /**
      * SM4 GCM encrypt a UTF-8 string, returns Hex by default or Base64 if toBase64=true.
      * Canonical order `(key, plainText, iv?, aad?, toBase64)`: the encoding switch is last.
-     * `iv`: omitted / `undefined` / `null` → random IV; wrong non-null length throws.
+     * `iv`: omitted / `undefined` / `null` / empty `Uint8Array` → random 12-byte IV;
+     * any other length throws.
      */
     static encryptGcmString(key, plainText, iv, aad, toBase64 = false) {
       return _SM4Util.encryptGcm(key, utf8ToBytes3(plainText), iv, aad, toBase64);
@@ -5137,7 +5171,7 @@ var CrossmoolCrypto = (() => {
   }
   function decryptCbcToBytes(key, cipherHex) {
     const keyBytes = normalizeKeyBytes(key);
-    return cbcDecryptCore(hexToBytes2(cipherHex), keyBytes);
+    return cbcDecryptCore(hexToBytes3(cipherHex), keyBytes);
   }
   function encryptEcb(key, plain) {
     return bytesToHex4(ecbEncryptCore(normalizePlainBytes(plain), normalizeKeyBytes(key)));
@@ -5150,7 +5184,7 @@ var CrossmoolCrypto = (() => {
   }
   function decryptEcbToBytes(key, cipherHex) {
     const keyBytes = normalizeKeyBytes(key);
-    return ecbDecryptCore(hexToBytes2(cipherHex), keyBytes);
+    return ecbDecryptCore(hexToBytes3(cipherHex), keyBytes);
   }
   function tagEquals(a, b) {
     if (a.length !== b.length) return false;

@@ -11,7 +11,36 @@ one language can be consumed by another.
 - SM4: GCM with a 96-bit IV and a 128-bit tag, wire format `Hex(IV||CT||Tag)`.
 - SM3/HMAC-SM3: 32-byte digest, HEX by default.
 
-> **1.9.1 (current)**: no API change. Only `const Version` moves to `"1.9.1"`; the `1.9.0` IV rule (nil/empty IV → random) is unchanged.
+> **1.9.2 (current)**: one breaking signature change and one dependency bump.
+> `GenerateHmacKey` / `GenerateHmacKeyToStr` now **return an `error`** as their last value
+> (`([]byte, error)` / `(string, error)`): a requested HMAC key length below 32 bytes is an
+> explicit error instead of being silently raised to 32. Callers that pass `>= 32` only need
+> to handle the extra return value. `go.mod`'s `go` directive moves to `1.26.0` and the
+> indirect `golang.org/x/crypto` moves to `v0.62.0`. The 1.9.0 IV rule (nil/empty IV →
+> random) is unchanged.
+
+> ⚠️ **行为变更（Go HMAC 密钥长度）**：`GenerateHmacKey(length)` 与
+> `GenerateHmacKeyToStr(length, toBase64)` 的签名在 1.9.2 变为
+> `func GenerateHmacKey(length int) ([]byte, error)` /
+> `func GenerateHmacKeyToStr(length int, toBase64 bool) (string, error)`。
+> 1.9.1 及更早：`length < 32` 会被**静默抬到 32** 并返回密钥；1.9.2 起返回
+> `error`（`"HMAC-SM3 key length must be at least 32 bytes, got N"`）。
+> 影响面：只有"故意传 `< 32` 并依赖静默补齐"的调用点；`length >= 32` 的产物逐字节不变。
+> 这是本版唯一需要改调用代码的改动——`go build` 会直接报错，不会静默错下去。
+
+## 1.9.2 changes (HMAC key length returns an error + dependency bump)
+
+1.9.2 keeps every SM4/SM2 name, argument order, wire format and the 1.9.0 IV rule. Two things move:
+
+1. **`GenerateHmacKey` / `GenerateHmacKeyToStr` return an `error`.** Requested length `< 32` bytes is now an explicit error; 1.9.1 and earlier clamped it up to 32 silently, which is why a caller could end up with a key weaker than the documentation promised, and why Go disagreed with the other seven languages (which always rejected `< 32`). `length >= 32` produces exactly the same key bytes as before.
+
+   ```go
+   key, err := cm.GenerateHmacKey(32)          // ok
+   if err != nil { /* length < 32, or CSPRNG failure */ }
+   keyHex, err := cm.GenerateHmacKeyToStr(32, false)   // 64 hex chars
+   ```
+
+2. **Dependencies.** `go.mod`'s `go` directive moves `1.24.0` → `1.26.0`, and the indirect `golang.org/x/crypto` moves `v0.48.0` → `v0.62.0` (audit trail in [userdoc/1.9.2-cve-audit.md](../../userdoc/1.9.2-cve-audit.md)). Test count stays **101** (`go test ./...`).
 
 ## 1.9.0 changes (new string decrypt entry + one unified IV rule)
 
@@ -67,7 +96,7 @@ one of these instead:
 
 ```go
 // go.mod - same repository
-require cc.iili.tools/crossmool v1.9.1
+require cc.iili.tools/crossmool v1.9.2
 replace cc.iili.tools/crossmool => ../crossmool/golang/crossmool
 ```
 
@@ -128,8 +157,14 @@ func main() {
 
 	// 5. SM3 digest and HMAC-SM3 (HMAC is key-first too)
 	digest := cm.DigestHex([]byte(msg))                        // 64 hex chars
-	hmacKey, err := cm.GenerateHmacKeyToStr(32, false)         // 64 hex chars
+	hmacKey, err := cm.GenerateHmacKeyToStr(32, false)         // 64 hex chars; 1.9.2 起返回 error
+	if err != nil {
+		panic(err)   // 只有 length < 32 才会走到这里
+	}
 	mac, err := cm.HMACToStr(hmacKey, msg, false)
+	if err != nil {
+		panic(err)
+	}
 	ok, err = cm.HMACVerify(hmacKey, msg, mac)
 	fmt.Println(digest, ok, err)
 

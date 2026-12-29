@@ -274,10 +274,105 @@ namespace Crossmool.Crypto.Tests
             Assert.Throws<ArgumentNullException>(() => SM4Util.EncryptGcm(null!, plain, aad, false));
             Assert.Throws<ArgumentException>(() => SM4Util.EncryptGcm(new byte[15], plain, aad, false));
             Assert.Throws<ArgumentNullException>(() => SM4Util.EncryptGcm(key, null!, aad, false));
-            Assert.Throws<ArgumentNullException>(() => SM4Util.EncryptGcmWithIV(key, plain, null!, aad, false));
+            // 1.9.2 统一规则 R1：null IV 不再抛 ArgumentNullException，退化为随机 12 字节 IV
+            // （随机性与往返见下方 GcmIv_NullOrEmptyArray_* 用例）；16 字节等非法长度仍必须抛。
+            var nullIvCt = SM4Util.EncryptGcmWithIV(key, plain, null!, aad, false);
+            Assert.Equal(plain, SM4Util.DecryptGcm(key, nullIvCt, aad));
             Assert.Throws<ArgumentException>(() => SM4Util.EncryptGcmWithIV(key, plain, new byte[16], aad, false));
             Assert.Throws<ArgumentNullException>(() => SM4Util.DecryptGcm(key, null!, aad));
             Assert.Throws<ArgumentException>(() => SM4Util.DecryptGcm(key, "00112233", aad)); // 过短
+        }
+
+        // ==================================================================
+        // 1.9.2 统一规则 R1：未提供 IV（null / 空数组）→ 随机 12 字节 IV
+        // ------------------------------------------------------------------
+        // 「未提供 IV」和「不提供 IV」必须是同一件事：IV 随密文输出
+        // （Hex|Base64(IV[12] ‖ 密文 ‖ Tag[16])），所以随机 IV 是安全默认。
+        // 只有「提供了 IV 但不是 12 字节」才算参数错误。
+        // ==================================================================
+
+        [Fact]
+        public void GcmIv_NullOrEmptyArray_UsesRandom12ByteIv()
+        {
+            var key = SM4Util.GenerateKey();
+            var plain = Encoding.UTF8.GetBytes("null or empty iv");
+            var aad = Encoding.UTF8.GetBytes("ctx-r1");
+
+            var nullIv1 = SM4Util.EncryptGcmWithIV(key, plain, null!, aad, false);
+            var nullIv2 = SM4Util.EncryptGcmWithIV(key, plain, null!, aad, false);
+            var emptyIv1 = SM4Util.EncryptGcmWithIV(key, plain, Array.Empty<byte>(), aad, false);
+            var emptyIv2 = SM4Util.EncryptGcmWithIV(key, plain, new byte[0], aad, false);
+
+            // 线格式不变：IV(12) + 密文（与明文等长）+ Tag(16)
+            foreach (var ct in new[] { nullIv1, nullIv2, emptyIv1, emptyIv2 })
+            {
+                Assert.Equal(12 + plain.Length + 16, ct.Length / 2);
+                Assert.Equal(plain, SM4Util.DecryptGcm(key, ct, aad));
+                Assert.Equal(plain, SM4Util.DecryptGcmFromHex(key, ct, aad));
+            }
+
+            // 12 字节 IV = 前 24 个 hex 字符：两次调用抽出的 IV 必须不同（确实是随机，不是全零/复用）
+            Assert.NotEqual(nullIv1[..24], nullIv2[..24]);
+            Assert.NotEqual(emptyIv1[..24], emptyIv2[..24]);
+            Assert.NotEqual(nullIv1[..24], emptyIv1[..24]);
+            Assert.NotEqual(nullIv1, nullIv2);
+
+            // 抽出的 IV 复算必须逐字节复现：证明「空 IV」走的就是「随机 IV + 正常加密」，
+            // 与 EncryptGcm / EncryptGcmWithIV(iv) 是同一条路径，没有第二套实现
+            Assert.Equal(nullIv1, SM4Util.EncryptGcmWithIV(key, plain, EncodingUtils.FromHex(nullIv1)[..12], aad, false));
+            Assert.Equal(emptyIv1, SM4Util.EncryptGcmWithIV(key, plain, EncodingUtils.FromHex(emptyIv1)[..12], aad, false));
+
+            // Base64 分支同样支持 null / 空数组 IV
+            var b64 = SM4Util.EncryptGcmWithIV(key, plain, Array.Empty<byte>(), aad, true);
+            Assert.Equal(plain, SM4Util.DecryptGcm(key, b64, aad, TextFormat.Base64));
+            Assert.NotEqual(b64, SM4Util.EncryptGcmWithIV(key, plain, Array.Empty<byte>(), aad, true));
+
+            // 无 AAD 单项重载（3 参）同样按 R1 处理，并与「随机 IV + 空 AAD」等价
+            var noAadNullIv = SM4Util.EncryptGcmWithIV(key, plain, null!);
+            Assert.Equal(plain, SM4Util.DecryptGcm(key, noAadNullIv));
+            Assert.Equal(noAadNullIv, SM4Util.EncryptGcmWithIV(key, plain, EncodingUtils.FromHex(noAadNullIv)[..12], false));
+
+            // 非法长度在两条重载上仍然抛 ArgumentException（R1 只放宽 null / 零长度）
+            var lengthEx = Assert.Throws<ArgumentException>(() => SM4Util.EncryptGcmWithIV(key, plain, new byte[16], aad, false));
+            Assert.Contains("GCM IV must be 12 bytes", lengthEx.Message);
+            Assert.Throws<ArgumentException>(() => SM4Util.EncryptGcmWithIV(key, plain, new byte[1]));
+            Assert.Throws<ArgumentException>(() => SM4Util.EncryptGcmWithIV(key, plain, new byte[11], aad, false));
+            Assert.Throws<ArgumentException>(() => SM4Util.EncryptGcmWithIV(key, plain, new byte[13], aad, false));
+        }
+
+        [Fact]
+        public void GcmIv_EmptyWithAad_StillBindsAad()
+        {
+            var key = SM4Util.GenerateKey();
+            var plain = Encoding.UTF8.GetBytes("empty iv with aad");
+            var aad = Encoding.UTF8.GetBytes("metadata-utf8");
+
+            var ctNull = SM4Util.EncryptGcmWithIV(key, plain, null!, aad, false);
+            var ctEmpty = SM4Util.EncryptGcmWithIV(key, plain, Array.Empty<byte>(), aad, false);
+
+            // null 与空数组同语义（都退化成随机 IV），所以两次 IV 不同
+            Assert.NotEqual(ctNull[..24], ctEmpty[..24]);
+
+            // 同一 AAD 能解回明文（多种入口）
+            Assert.Equal(plain, SM4Util.DecryptGcm(key, ctNull, aad));
+            Assert.Equal(plain, SM4Util.DecryptGcm(key, ctEmpty, aad));
+            Assert.Equal(plain, SM4Util.DecryptGcmFromHex(key, ctEmpty, aad));
+            Assert.Equal("empty iv with aad", SM4Util.DecryptGcmToString(key, ctEmpty, "metadata-utf8"));
+
+            // AAD 仍然参与 Tag：AAD 缺失或改掉必须失败，绝不返回明文
+            Assert.Throws<CryptographicException>(() => SM4Util.DecryptGcm(key, ctEmpty));
+            Assert.Throws<CryptographicException>(() => SM4Util.DecryptGcm(key, ctEmpty, Encoding.UTF8.GetBytes("metadata-other")));
+            Assert.Throws<CryptographicException>(() => SM4Util.DecryptGcmFromHex(key, ctNull, Array.Empty<byte>()));
+
+            // 抽出的 IV 复算：空 IV + AAD 与「固定 IV + AAD」逐字节一致（同一算法、同一 AAD 语义）
+            var iv = EncodingUtils.FromHex(ctEmpty)[..12];
+            Assert.Equal(ctEmpty, SM4Util.EncryptGcmWithIV(key, plain, iv, aad, false));
+            Assert.NotEqual(ctEmpty, SM4Util.EncryptGcmWithIV(key, plain, iv, Encoding.UTF8.GetBytes("metadata-other"), false));
+
+            // 与随机 IV 的 AAD 契约入口（EncryptGcm(key, plain, aad)）同语义
+            var randomIvAad = SM4Util.EncryptGcm(key, plain, aad, false);
+            Assert.Equal(randomIvAad, SM4Util.EncryptGcmWithIV(key, plain, EncodingUtils.FromHex(randomIvAad)[..12], aad, false));
+            Assert.Equal(plain, SM4Util.DecryptGcm(key, randomIvAad, aad));
         }
 
         // ==================================================================

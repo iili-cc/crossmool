@@ -1024,9 +1024,10 @@ var SM4Util = class _SM4Util {
    * Returns Hex(IV[12] + ciphertext + Tag[16]) by default, or Base64 if toBase64=true.
    * @param key 16-byte key, or its Hex/Base64 string form
    * @param plaintext plaintext bytes
-   * @param iv optional 12-byte IV; omitting it, passing `undefined` and passing
-   *           `null` are equivalent and generate a random IV. A non-null IV of
-   *           any other length still throws.
+   * @param iv optional 12-byte IV; omitting it, passing `undefined`, passing
+   *           `null` and passing an empty `Uint8Array` are all equivalent and
+   *           generate a random 12-byte IV. Any other non-12-byte length still
+   *           throws.
    * @param aad optional additional authenticated data, authenticated but not encrypted.
    *            Omitting it, passing `undefined` and passing `null` are all the same
    *            "no AAD" call path: the shared GCM core receives an empty
@@ -1035,7 +1036,7 @@ var SM4Util = class _SM4Util {
    */
   static encryptGcm(key, plaintext, iv, aad, toBase64 = false) {
     const k = normalizeKeyBytes(key);
-    const actualIv = iv ?? _SM4Util.generateGcmIV();
+    const actualIv = iv == null || iv.length === 0 ? _SM4Util.generateGcmIV() : iv;
     if (actualIv.length !== GCM_IV_SIZE) {
       throw new Error(`GCM IV must be ${GCM_IV_SIZE} bytes`);
     }
@@ -1051,23 +1052,25 @@ var SM4Util = class _SM4Util {
    * `(key, plaintext, iv?, aad?, toBase64)` — aad before the encoding switch.
    *
    * `iv` follows the same rule as {@link encryptGcm}: omitting it, passing
-   * `undefined` and passing `null` all generate a random IV; a non-null IV whose
-   * length is not 12 bytes throws.
-   * @param iv 12-byte IV, or `null`/`undefined` to generate a random one
+   * `undefined`, passing `null` and passing an empty `Uint8Array` all generate a
+   * random 12-byte IV; an IV whose length is not 12 bytes throws.
+   * @param iv 12-byte IV, or `null`/`undefined`/empty `Uint8Array` to generate a random one
    */
   static encryptGcmWithIv(key, plaintext, iv, aad, toBase64 = false) {
     return this.encryptGcm(key, plaintext, iv, aad, toBase64);
   }
   /**
    * SM4 GCM encryption, always returns Hex.
-   * `iv`: omitted / `undefined` / `null` → random IV; wrong non-null length throws.
+   * `iv`: omitted / `undefined` / `null` / empty `Uint8Array` → random 12-byte IV;
+   * any other length throws.
    */
   static encryptGcmHex(key, plaintext, iv, aad) {
     return this.encryptGcm(key, plaintext, iv, aad, false);
   }
   /**
    * SM4 GCM encryption, always returns Base64.
-   * `iv`: omitted / `undefined` / `null` → random IV; wrong non-null length throws.
+   * `iv`: omitted / `undefined` / `null` / empty `Uint8Array` → random 12-byte IV;
+   * any other length throws.
    */
   static encryptGcmBase64(key, plaintext, iv, aad) {
     return this.encryptGcm(key, plaintext, iv, aad, true);
@@ -1106,7 +1109,8 @@ var SM4Util = class _SM4Util {
   /**
    * SM4 GCM encrypt a UTF-8 string, returns Hex by default or Base64 if toBase64=true.
    * Canonical order `(key, plainText, iv?, aad?, toBase64)`: the encoding switch is last.
-   * `iv`: omitted / `undefined` / `null` → random IV; wrong non-null length throws.
+   * `iv`: omitted / `undefined` / `null` / empty `Uint8Array` → random 12-byte IV;
+   * any other length throws.
    */
   static encryptGcmString(key, plainText, iv, aad, toBase64 = false) {
     return _SM4Util.encryptGcm(key, utf8ToBytes(plainText), iv, aad, toBase64);

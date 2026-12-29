@@ -22,6 +22,10 @@ public:
      * 实现方向（1.8.0 起统一）：随机 12 字节 IV → encryptGcmWithAad(key, input, iv,
      * 空 AAD, toBase64)。即所有「不传 AAD」入口都是「委托带 AAD 的版本 + 空 AAD」，
      * 真正的 GCM 逻辑只存在于 *WithAad 里。
+     *
+     * 1.9.2：本函数不接受调用方 IV，IV 恒为随机 12 字节；需要指定 IV 请用
+     *        encryptGcmWithIv / encryptGcmWithAad。空 IV → 随机 12 字节；
+     *        非 12 字节抛 std::invalid_argument（对接受 IV 的入口一致生效）。
      */
     static std::string encryptGcm(const std::vector<unsigned char>& key, const std::vector<unsigned char>& input, bool toBase64 = false);
 
@@ -54,6 +58,10 @@ public:
      *
      * 实现方向（1.8.0 起统一）：等价于 encryptGcmWithAad(key, input, iv, 空 AAD,
      * toBase64)；本函数不再自带 GCM 逻辑。
+     *
+     * 1.9.2：空 IV（空 vector 或长度 0）→ 库内部随机生成 12 字节 IV；其它非
+     *        12 字节长度抛 std::invalid_argument。无论哪种情况，实际使用的 IV
+     *        都随密文输出，线格式不变。
      */
     static std::string encryptGcmWithIv(const std::vector<unsigned char>& key,
                                         const std::vector<unsigned char>& input,
@@ -109,6 +117,10 @@ public:
      *       ——**删除**。那里没有“空 AAD/空数据”的合理语义，静默取 false 只会
      *       让调用方误判输出编码，故直接变成 C2280 编译错误。
      *   → 传 AAD 用第四参（花括号或容器都行）；选编码请显式写 true / false。
+     *
+     * 1.9.2：空 IV（空 vector 或长度 0）→ 库内部随机生成 12 字节 IV；其它非
+     *        12 字节长度抛 std::invalid_argument。随机生成的 IV 与传入 IV 一样
+     *        会写进输出前缀，线格式 Hex|Base64(IV(12) ‖ CT ‖ Tag(16)) 不变。
      */
     static std::string encryptGcmWithAad(const std::vector<unsigned char>& key,
                                          const std::vector<unsigned char>& input,
@@ -142,6 +154,9 @@ public:
      *       std::initializer_list 重载**转发**成 std::vector<unsigned char>：
      *       空花括号 = 空 AAD，非空花括号 = 那串字节 AAD，语义正确且无歧义。
      *       想选输出编码请在 aad 之后显式写 true/false，或直接用本重载。
+     *
+     * 1.9.2：空 IV（空 vector 或长度 0）→ 库内部随机生成 12 字节 IV；其它非
+     *        12 字节长度抛 std::invalid_argument。IV 始终随密文输出。
      */
     static std::string encryptGcmWithAad(const std::vector<unsigned char>& key,
                                          const std::vector<unsigned char>& input,
@@ -195,6 +210,10 @@ public:
     /**
      * SM4 GCM 加密（字符串输入，UTF-8 编码，带 AAD，随机 IV）
      * @param aad 附加认证数据（UTF-8 字节直传，不做编码转换）
+     *
+     * 1.9.2：字符串入口不接受 IV，IV 恒为库内部生成的随机 12 字节；接受 IV 的
+     *        字节入口规则为「空 IV → 随机 12 字节；非 12 字节抛 std::invalid_argument」。
+     *        IV 始终随密文输出，线格式不变。
      */
     static std::string encryptGcmStringWithAad(const std::vector<unsigned char>& key,
                                                const std::string& plainText,

@@ -10,6 +10,16 @@ extern "C" {
 
 #define CROSSMOOL_SM3_DIGEST_SIZE 32  // SM3 杂凑值长度（32 字节）
 
+/* HMAC-SM3 随机密钥的最小长度（1.9.2）
+ *
+ * 与 C++/C#/Java/JS/Python/Rust 统一：crossmool_sm3_generate_hmac_key() 与
+ * crossmool_sm3_generate_hmac_key_hex() 要求 key_length >= 32 字节，否则
+ * 返回 CROSSMOOL_ERR_INVALID_PARAM。32 字节 = HMAC 的块长门槛与 SM3 摘要
+ * 长度，短于此长度的随机密钥熵不足，且会让 HMAC 的密钥填充走退化分支。
+ * （1.9.1 及更早的 C 实现只拒绝 0，1–31 会正常返回，与本头文件注释矛盾。）
+ */
+#define CROSSMOOL_SM3_MIN_HMAC_KEY_LENGTH 32
+
 /* ====================================================
  * 杂凑计算
  * ==================================================== */
@@ -81,10 +91,12 @@ CROSSMOOL_API int crossmool_sm3_digest_str_to_base64(
 
 /**
  * 生成 HMAC-SM3 密钥
- * @param key_length 密钥长度（字节，至少 32）
+ * @param key_length 密钥长度（字节，至少 CROSSMOOL_SM3_MIN_HMAC_KEY_LENGTH = 32）
  * @param key 输出参数，存储生成的密钥
- * @return 成功返回 0，失败返回负数错误码
+ * @return 成功返回 0；key_length < 32 或 key == NULL 返回 CROSSMOOL_ERR_INVALID_PARAM，
+ *         其它失败返回负数错误码
  * @note key 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
+ * @note 1.9.2：与其它 7 种语言统一，key_length < 32 一律报 CROSSMOOL_ERR_INVALID_PARAM
  */
 CROSSMOOL_API int crossmool_sm3_generate_hmac_key(
     size_t key_length,
@@ -99,10 +111,13 @@ CROSSMOOL_API int crossmool_sm3_generate_hmac_key(
  * 该函数一步完成，密钥可直接写入数据库/配置文件，也可直接传给
  * crossmool_sm3_hmac_str / crossmool_sm3_hmac_verify。
  *
- * @param key_length 密钥长度（字节，至少 32，推荐 32）
+ * @param key_length 密钥长度（字节，至少 CROSSMOOL_SM3_MIN_HMAC_KEY_LENGTH = 32，推荐 32）
  * @param key_hex 输出参数，存储 HEX 密钥字符串（小写，长度为 2*key_length）
- * @return 成功返回 0，失败返回负数错误码
+ * @return 成功返回 0；key_length < 32 或 key_hex == NULL 返回 CROSSMOOL_ERR_INVALID_PARAM，
+ *         其它失败返回负数错误码
  * @note key_hex 由库内分配，必须用 crossmool_free() 释放；直接用 free() 在跨 CRT / 不同 VS 运行时版本下会破坏堆
+ * @note 1.9.2：key_length < 32 的限制由 crossmool_sm3_generate_hmac_key() 继承，
+ *       本函数不再单独判断，行为与裸字节版本完全一致
  */
 CROSSMOOL_API int crossmool_sm3_generate_hmac_key_hex(
     size_t key_length,

@@ -3,7 +3,13 @@
 > 本文档为 Crossmool 跨语言国密工具集（SM2 / SM3 / SM4）的公有函数接口规范。
 > 涵盖 8 种编程语言实现：C、C++、C#、Java、Python、Go、Rust、JavaScript。
 >
-> **版本**: v1.0 | **文档日期**: 2026-06-29 | **对应产品版本**: **1.9.1（现行；1.9.1 相对 1.9.0 无 API 变化）**
+> **版本**: v1.0 | **文档日期**: 2026-06-29 | **对应产品版本**: **1.9.2（现行；1.9.2 相对 1.9.1 无参数顺序/签名变化，但有两处行为变更：SM4-GCM 的 IV 空值统一为随机 IV、Go `GenerateHmacKey*` 在 `length < 32` 时返回 `error`）**
+>
+> ⚠️ **1.9.2 行为变更摘要（细则已并入对应语言小节）**：
+> 1. **IV 空值 = 随机 IV（8 语言统一）**：C `iv == NULL`、C++ 空 `std::vector<unsigned char>`、C# `null`/`Array.Empty<byte>()`、Java `null`/`new byte[0]`、JS `new Uint8Array(0)`、Python `iv=b''`、Rust `&[]` 由「报错」改为「随机 12 字节 IV」；非空且 ≠12 字节仍显式报错；IV 始终随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` 不变。Go 自 1.9.0 起即为随机，本项无变化。
+> 2. **Go HMAC 密钥长度**：`GenerateHmacKey(length int) ([]byte, error)` / `GenerateHmacKeyToStr(length int, toBase64 bool) (string, error)`，`length < 32` 由「静默抬到 32」改为返回 `error`（其余 7 种语言一直就是 `< 32` 报错）。
+> 3. **C 验签弃用**：`crossmool_sm2_verify()` / `crossmool_sm2_verify_bytes()` 自 1.9.2 起标注弃用（返回 0 同时表示「签名无效」与 `CROSSMOOL_SUCCESS`，是 fail-open 陷阱），行为不变，建议改用 `crossmool_sm2_verify_ex()` / `crossmool_sm2_verify_decrypt()`；2.0.0 移除。
+> 4. **C++ 花括号兜底**：`SM3Util::generateHmacKey({})` / `digestToStr("abc", {})` / `SM2Util::sign(key, content, {})` 等 5 处花括号会静默绑到 `bool` 形参的成员已 `= delete`，改为编译期报错（MSVC `C2280`）。
 >
 > ⚠️ **1.5.0 增量说明（2026-12-24）**：下列 1.5.0 新增/变更的签名已并入正文各语言小节（本轮 1.8.0 回填时逐条对齐源码），规范原文仍见 [`contract-1.5.0.md`](contract-1.5.0.md)、[`1.5.0-release-notes.md`](1.5.0-release-notes.md)：
 >
@@ -165,7 +171,7 @@ Crossmool 是一个基于国密算法（SM2 / SM3 / SM4）的跨语言工具集�
 | 不适用 | CBC / ECB **不支持** AAD（仅为老系统兼容，已在 API 层废弃，见第 11 章） |
 | 不传 aad 的写法 | 每门语言都有一条「不传 aad」的等价入口：C/Go/Rust 是同族不带 `_aad` / `WithAAD` / `_with_aad` 的函数，C++/C#/Java 是少传 aad 的同名重载，JS 直接省略参数（或传 `undefined`/`null`），Python 用默认 `b''`。它们**只是带 aad 版本的薄包装**（内部传空值），不得复制密码逻辑；8 语言完整对照表见 [`1.9.0-canonical-api.md` §6](1.9.0-canonical-api.md) |
 
-**AAD 与 IV 是两套规则，别混用**：本节只约束 `aad`。`iv` 的「缺省是什么意思」在 1.9.0 **并未**全语言统一——Go（`nil` / 空切片 = 随机）与 JavaScript（省略 / `undefined` / `null` = 随机）把缺省解释为随机 IV；C / C++ / C# / Rust 的带 IV 入口仍要求**恰好 12 字节**（传空值报错，要随机就用不带 IV 形参的入口）；Python 用**关键字专用** `iv=None` 表示随机。语义细节以各语言小节为准。
+**AAD 与 IV 是两套规则，别混用**：本节只约束 `aad`。`iv` 的「缺省是什么意思」在 **1.9.2 已全语言统一**：省略 / `NULL` / `null` / `nil` / `None` / 长度 0 的数组或切片都表示**随机 12 字节 IV**；给了 IV 但不是 12 字节则一律显式报错（C++ `std::invalid_argument("SM4 GCM IV must be 12 bytes (96 bits)")`、C# `ArgumentException("GCM IV must be 12 bytes")`、Java `IllegalArgumentException("GCM IV must be 12 bytes")`、JS `GCM IV must be 12 bytes`、Python `ValueError('SM4 GCM IV must be 12 bytes')`、Rust `Err("GCM IV must be 12 bytes")`、C `CROSSMOOL_ERR_INVALID_PARAM`）。1.9.1 及更早不是这样：Go（1.9.0 起）与 JavaScript（`null`）把缺省当随机，但 C / C++ / C# / Java / JS 的空数组、Python 的 `iv=b''`、Rust 的 `&[]` 都**报错**——同一个「没给 IV」的意图得到两种结果，1.9.2 把这一处拉平。线格式不受影响，IV 始终随密文输出。逐语言落地表见 [`1.9.0-canonical-api.md` §6.1 之后](1.9.0-canonical-api.md)。
 
 **要不要用 AAD？按这四问决定，默认答案是"不用"**（普通业务报文占绝大多数，传 AAD 只是给自己的互通埋一个必须两侧严格对齐的隐性契约）：
 
@@ -451,7 +457,8 @@ SM2 验签。
 | **入参** | `public_key` — 公钥（HEX 或 Base64） |
 | | `content` — 原始数据, `charset` — 字符集 |
 | | `signature` — 签名（HEX 或 Base64） |
-| **返回值** | 验证成功返回 1，失败返回 0，错误返回负数 |
+| **返回值** | 验证成功返回 1，签名无效返回 0，执行/参数错误返回负数 |
+| **⚠️ 1.9.2 弃用** | 本函数自 1.9.2 起标注 `CROSSMOOL_DEPRECATED`：返回值 0 同时表示「签名无效」与 `CROSSMOOL_SUCCESS`（`0`），按 `if (ret != CROSSMOOL_SUCCESS) 失败` 的惯用写法会把**验签失败当成功**（fail-open）。行为与 ABI 不变，**建议改用 `crossmool_sm2_verify_ex()`**（返回 0 = 已执行，结论在 `int* signature_valid`）或 `crossmool_sm2_verify_decrypt()`（0 = 成功，验签不过返回 `CROSSMOOL_ERR_SIGN_VERIFY`）；本函数计划在 2.0.0 移除 |
 
 ##### `crossmool_sm2_sign_bytes`
 
@@ -472,6 +479,8 @@ SM2 签名（字节数组输入，返回字节数组）。
 | 字段 | 描述 |
 |------|------|
 | **签名** | `int crossmool_sm2_verify_bytes(const char* public_key, const unsigned char* content, size_t content_len, const char* signature)` |
+| **返回值** | 1 = 签名有效；0 = 签名无效；负数 = 执行/参数错误 |
+| **⚠️ 1.9.2 弃用** | 与 `crossmool_sm2_verify()` 同一 fail-open 陷阱（0 既表示无效又等于 `CROSSMOOL_SUCCESS`），自 1.9.2 起标注 `CROSSMOOL_DEPRECATED`；建议改用 `crossmool_sm2_verify_ex()`，2.0.0 移除 |
 
 ---
 
@@ -597,8 +606,9 @@ crossmool_free(digest_hex);
 | 字段 | 描述 |
 |------|------|
 | **签名** | `int crossmool_sm3_generate_hmac_key(size_t key_length, unsigned char** key)` |
-| **入参** | `key_length` — 密钥长度（至少 32 字节） |
+| **入参** | `key_length` — 密钥长度（**至少 32 字节**；下限常量 `CROSSMOOL_SM3_MIN_HMAC_KEY_LENGTH` = 32） |
 | **出参** | `key` — 生成的密钥 |
+| **返回值** | 成功返回 0；`key_length < 32` 返回 `CROSSMOOL_ERR_INVALID_PARAM`（8 语言统一口径） |
 | **注意** | 调用者需调用 `crossmool_free()` 释放 `key`；不要用 `free()`（跨 CRT / 不同 VS 运行时版本会破坏堆） |
 
 ##### `crossmool_sm3_hmac`
@@ -1682,7 +1692,7 @@ ct2 = SM4Util.encrypt_gcm_string(key, "Hello", iv=b"\x00" * 12, aad=b"orderId=1"
 # ct3 = SM4Util.encrypt_gcm_string(key, "Hello", b"orderId=1", True, b"\x00"*12)  # ❌ TypeError
 ```
 
-`iv=None`（默认）= 随机 12 字节 IV；给了 IV 就**必须**正好 12 字节，否则抛 `ValueError('SM4 GCM IV must be 12 bytes')`。固定 IV 只用于可复现场景（已知答案测试、跨语言夹具、老报文互通），生产调用方必须省略。
+`iv=None`（默认）或 `iv=b''`（长度 0，**1.9.2 起**）= 随机 12 字节 IV；给了非空 IV 就**必须**正好 12 字节，否则抛 `ValueError('SM4 GCM IV must be 12 bytes')`。固定 IV 只用于可复现场景（已知答案测试、跨语言夹具、老报文互通），生产调用方必须省略。
 
 **调用示例**：
 
@@ -1807,8 +1817,8 @@ fmt.Println(valid)  // true
 | `HMAC` | `func HMAC(key, data []byte) []byte` | HMAC 字节 |
 | **`HMACToStr` ⭐** | `func HMACToStr(key string, data string, toBase64 bool) (string, error)` | HEX/Base64 HMAC |
 | `HMACVerify` | `func HMACVerify(key string, data string, receivedHmac string) (bool, error)` | 验证结果 |
-| `GenerateHmacKey` | `func GenerateHmacKey(length int) []byte` | 随机密钥（≥32字节） |
-| `GenerateHmacKeyToStr` | `func GenerateHmacKeyToStr(length int, toBase64 bool) string` | HEX/Base64 密钥 |
+| `GenerateHmacKey` | `func GenerateHmacKey(length int) ([]byte, error)` | 随机密钥（`length ≥ 32`；不足返回 `error`） |
+| `GenerateHmacKeyToStr` | `func GenerateHmacKeyToStr(length int, toBase64 bool) (string, error)` | HEX/Base64 密钥（同上下限） |
 
 **调用示例**：
 
@@ -1816,9 +1826,14 @@ fmt.Println(valid)  // true
 hash := crossmool.DigestToStr("Hello, SM3!", false)
 fmt.Println(hash)  // HEX 杂凑值
 
-key := crossmool.GenerateHmacKey(32)
+key, err := crossmool.GenerateHmacKey(32)   // 1.9.2 起返回 error
+if err != nil {
+    log.Fatal(err)   // length < 32
+}
 mac, _ := crossmool.HMACToStr(EncodeHex(key), "data", false)
 ```
+
+> **⚠️ 1.9.2 行为变更（Go）**：`GenerateHmacKey` / `GenerateHmacKeyToStr` 的返回类型由 `[]byte` / `string` 变为 `([]byte, error)` / `(string, error)`。`length < 32` 在 1.9.1 及更早会被**静默抬到 32** 并返回密钥（与文档写的「至少 32 字节」不符，也与另外 7 种语言的行为相反），1.9.2 起返回 `error`：`"HMAC-SM3 key length must be at least 32 bytes, got N"`。`length ≥ 32` 产出的密钥逐字节不变；调用点必须处理新增的错误返回值（编译器会强制）。
 
 ---
 
@@ -1858,6 +1873,8 @@ Go 的 AAD 入口把 `aad` 放在明文/密文之后、`toBase64` 之前（参�
 | 非空且 ≠12 | 返回错误：`GCM IV must be 12 bytes (or nil/empty for a random IV), got N` | 返回错误（措辞不同） |
 
 即：`EncryptGcmWithIV(key, plain, nil, false)` 在 1.8.0 会失败，在 1.9.0 会**成功**并自动随机 IV。曾经靠「传 nil 报错」做参数校验的调用方需注意这一变化（IV 不复用的安全要求不变：生产必须传 `nil` 让库生成）。变更前只有 `EncryptGcm`（内部传 `nil`）和 `EncryptGcmWithAAD` 把 `nil` 当随机，`EncryptGcmWithIV` / `EncryptGcmWithIVAndAAD` 直接报错——「`nil` 是什么意思」取决于函数名，调用方无法从签名推断；1.9.0 把这处不对称收敛为一条规则。
+
+> **1.9.2 补充（Go 本身无变化）**：1.9.2 把这条「空值 = 随机 12 字节 IV」的规则推广到**其余 7 种语言**（C `iv == NULL`、C++ 空 vector、C# `null`/`Array.Empty`、Java `null`/`new byte[0]`、JS 空 `Uint8Array`、Python `iv=b''`、Rust `&[]`），非空且不是 12 字节的 IV 在 8 种语言里一律显式报错。因此本表第 1 行在 1.9.2 是**全语言一致**的口径，跨语言移植可以直接照搬；Go 自 1.9.0 起就是该行为，无需改动。
 
 **调用示例**：
 
@@ -2050,7 +2067,7 @@ let valid = sm2::verify_with_public_pem(&keypair.public_key_pem, b"Hello", &sig)
 
 Rust 的 `aad` 位于 `iv`（或明文）之后、`to_base64` 之前（参数序 `key → data → iv → aad → to_base64`，语义见 [2.5](#25-sm4-gcm-可选-aad-契约8-语言一致)），空切片 `&[]` / `b""` = 无 AAD；全部返回 `Result<_, String>`，AAD 不一致时是 `Err(String)`，不返回明文。
 
-**IV 规则（与 C / C++ / C# 一致，1.9.0 未变）**：带 `iv` 形参的入口（`encrypt_gcm_with_iv`、`encrypt_gcm_hex_with_iv`、`encrypt_gcm_base64_with_iv`、`encrypt_gcm_iv_with_aad`、`encrypt_gcm_hex_iv_with_aad`、`encrypt_gcm_base64_iv_with_aad`）**要求 `iv.len() == 12`**，否则返回 `Err("GCM IV must be 12 bytes")`；传 `&[]` **不是**「随机 IV」，而是错误——要随机 IV 就用不带 `iv` 形参的版本（`encrypt_gcm` / `encrypt_gcm_hex` / `encrypt_gcm_with_aad` …）。这一点与 Go / JavaScript 的 `nil`/`null` 语义**不同**，跨语言移植时别照搬。
+**IV 规则（1.9.2 起与 C / C++ / C# / Java / JS / Python 完全一致）**：带 `iv` 形参的入口（`encrypt_gcm_with_iv`、`encrypt_gcm_hex_with_iv`、`encrypt_gcm_base64_with_iv`、`encrypt_gcm_iv_with_aad`、`encrypt_gcm_hex_iv_with_aad`、`encrypt_gcm_base64_iv_with_aad`）传 `&[]` = **随机 12 字节 IV**（1.9.1 及更早是 `Err`，**行为变更**）；IV 非空且 `iv.len() != 12` 返回 `Err("GCM IV must be 12 bytes")`。要随机 IV 也可以用不带 `iv` 形参的版本（`encrypt_gcm` / `encrypt_gcm_hex` / `encrypt_gcm_with_aad` …），两者结果一致。IV 始终随密文输出，线格式 `Hex/Base64(IV[12]‖CT‖Tag[16])` 不变。
 
 **调用示例**：
 
@@ -2071,7 +2088,7 @@ assert_eq!(crossmool::decrypt_gcm_from_hex(&key, &via_module).unwrap(), b"Hello,
 let sealed = sm4::encrypt_gcm_string_with_aad(&key, "Hello, SM4!", b"orderId=20261228", false).unwrap();
 let opened = sm4::decrypt_gcm_to_string_with_aad(&key, &sealed, b"orderId=20261228").unwrap();
 
-// 固定 IV：长度必须恰为 12，传 &[] 是错误而不是「随机」
+// 固定 IV：长度为 12 时按给定值使用；传 &[] 在 1.9.2 起表示「随机 IV」，非空非 12 字节仍是错误
 let fixed = sm4::encrypt_gcm_hex_with_iv(&key, b"Hello, SM4!", &[0u8; 12]).unwrap();
 ```
 

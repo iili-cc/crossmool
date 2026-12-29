@@ -104,9 +104,10 @@ declare class SM4Util {
      * Returns Hex(IV[12] + ciphertext + Tag[16]) by default, or Base64 if toBase64=true.
      * @param key 16-byte key, or its Hex/Base64 string form
      * @param plaintext plaintext bytes
-     * @param iv optional 12-byte IV; omitting it, passing `undefined` and passing
-     *           `null` are equivalent and generate a random IV. A non-null IV of
-     *           any other length still throws.
+     * @param iv optional 12-byte IV; omitting it, passing `undefined`, passing
+     *           `null` and passing an empty `Uint8Array` are all equivalent and
+     *           generate a random 12-byte IV. Any other non-12-byte length still
+     *           throws.
      * @param aad optional additional authenticated data, authenticated but not encrypted.
      *            Omitting it, passing `undefined` and passing `null` are all the same
      *            "no AAD" call path: the shared GCM core receives an empty
@@ -123,19 +124,21 @@ declare class SM4Util {
      * `(key, plaintext, iv?, aad?, toBase64)` — aad before the encoding switch.
      *
      * `iv` follows the same rule as {@link encryptGcm}: omitting it, passing
-     * `undefined` and passing `null` all generate a random IV; a non-null IV whose
-     * length is not 12 bytes throws.
-     * @param iv 12-byte IV, or `null`/`undefined` to generate a random one
+     * `undefined`, passing `null` and passing an empty `Uint8Array` all generate a
+     * random 12-byte IV; an IV whose length is not 12 bytes throws.
+     * @param iv 12-byte IV, or `null`/`undefined`/empty `Uint8Array` to generate a random one
      */
     static encryptGcmWithIv(key: Uint8Array | string, plaintext: Uint8Array, iv?: Uint8Array | null, aad?: Uint8Array | null, toBase64?: boolean): string;
     /**
      * SM4 GCM encryption, always returns Hex.
-     * `iv`: omitted / `undefined` / `null` → random IV; wrong non-null length throws.
+     * `iv`: omitted / `undefined` / `null` / empty `Uint8Array` → random 12-byte IV;
+     * any other length throws.
      */
     static encryptGcmHex(key: Uint8Array | string, plaintext: Uint8Array, iv?: Uint8Array | null, aad?: Uint8Array | null): string;
     /**
      * SM4 GCM encryption, always returns Base64.
-     * `iv`: omitted / `undefined` / `null` → random IV; wrong non-null length throws.
+     * `iv`: omitted / `undefined` / `null` / empty `Uint8Array` → random 12-byte IV;
+     * any other length throws.
      */
     static encryptGcmBase64(key: Uint8Array | string, plaintext: Uint8Array, iv?: Uint8Array | null, aad?: Uint8Array | null): string;
     /**
@@ -160,7 +163,8 @@ declare class SM4Util {
     /**
      * SM4 GCM encrypt a UTF-8 string, returns Hex by default or Base64 if toBase64=true.
      * Canonical order `(key, plainText, iv?, aad?, toBase64)`: the encoding switch is last.
-     * `iv`: omitted / `undefined` / `null` → random IV; wrong non-null length throws.
+     * `iv`: omitted / `undefined` / `null` / empty `Uint8Array` → random 12-byte IV;
+     * any other length throws.
      */
     static encryptGcmString(key: Uint8Array | string, plainText: string, iv?: Uint8Array | null, aad?: Uint8Array | null, toBase64?: boolean): string;
     /**
@@ -183,9 +187,10 @@ declare class SM4Util {
      * for a fixed IV.
      * @param key 16-byte key, or its Hex/Base64 string form
      * @param plaintext plaintext bytes
-     * @param iv optional 12-byte IV; omitting it, passing `undefined` and passing
-     *           `null` are equivalent and generate a random IV. A non-null IV of
-     *           any other length still throws.
+     * @param iv optional 12-byte IV; omitting it, passing `undefined`, passing
+     *           `null` and passing an empty `Uint8Array` are all equivalent and
+     *           generate a random 12-byte IV. Any other non-12-byte length still
+     *           throws.
      * @param aad optional additional authenticated data (authenticated, not encrypted, not on the wire)
      */
     static encryptGcmWithAad(key: Uint8Array | string, plaintext: Uint8Array, iv?: Uint8Array | null): string;
@@ -193,7 +198,8 @@ declare class SM4Util {
     /**
      * SM4 GCM encryption with AAD, always returns Hex. Same shape as
      * {@link encryptGcmWithAad}; kept as an explicit encoding-named alias.
-     * `iv`: omitted / `undefined` / `null` → random IV; wrong non-null length throws.
+     * `iv`: omitted / `undefined` / `null` / empty `Uint8Array` → random 12-byte IV;
+     * any other length throws.
      */
     static encryptGcmWithAadHex(key: Uint8Array | string, plaintext: Uint8Array, iv?: Uint8Array | null): string;
     static encryptGcmWithAadHex(key: Uint8Array | string, plaintext: Uint8Array, iv: Uint8Array | null | undefined, aad: Uint8Array | null | undefined): string;
@@ -201,7 +207,8 @@ declare class SM4Util {
      * SM4 GCM encryption with AAD, always returns Base64(IV[12] ‖ CT ‖ Tag[16]).
      * Covers the base64 + AAD combination, including a caller-supplied fixed IV.
      * Omitting `aad` is the "no AAD" path and equals passing the empty AAD.
-     * `iv`: omitted / `undefined` / `null` → random IV; wrong non-null length throws.
+     * `iv`: omitted / `undefined` / `null` / empty `Uint8Array` → random 12-byte IV;
+     * any other length throws.
      */
     static encryptGcmWithAadBase64(key: Uint8Array | string, plaintext: Uint8Array, iv?: Uint8Array | null): string;
     static encryptGcmWithAadBase64(key: Uint8Array | string, plaintext: Uint8Array, iv: Uint8Array | null | undefined, aad: Uint8Array | null | undefined): string;
@@ -226,13 +233,15 @@ declare class SM4Util {
      * SM4 GCM encrypt a UTF-8 string with AAD, `(key, text, iv?, aad?)`, returns Hex.
      * Use {@link encryptGcmStringWithAadBase64} for Base64.
      * Omitting `aad` is the "no AAD" path and equals passing the empty AAD.
-     * `iv`: omitted / `undefined` / `null` → random IV; wrong non-null length throws.
+     * `iv`: omitted / `undefined` / `null` / empty `Uint8Array` → random 12-byte IV;
+     * any other length throws.
      */
     static encryptGcmStringWithAad(key: Uint8Array | string, plainText: string, iv?: Uint8Array | null): string;
     static encryptGcmStringWithAad(key: Uint8Array | string, plainText: string, iv: Uint8Array | null | undefined, aad: Uint8Array | null | undefined): string;
     /**
      * SM4 GCM encrypt a UTF-8 string with AAD, returns Base64. Omitted `aad` = empty AAD.
-     * `iv`: omitted / `undefined` / `null` → random IV; wrong non-null length throws.
+     * `iv`: omitted / `undefined` / `null` / empty `Uint8Array` → random 12-byte IV;
+     * any other length throws.
      */
     static encryptGcmStringWithAadBase64(key: Uint8Array | string, plainText: string, iv?: Uint8Array | null): string;
     static encryptGcmStringWithAadBase64(key: Uint8Array | string, plainText: string, iv: Uint8Array | null | undefined, aad: Uint8Array | null | undefined): string;

@@ -95,11 +95,16 @@ namespace Crossmool.Crypto
         /// <summary>
         /// SM4 GCM 加密（指定 IV，无 AAD），默认返回 Hex(IV[12] + 密文 + Tag[16])。
         /// </summary>
+        /// <param name="iv">
+        /// 12 字节 GCM IV。1.9.2 统一规则 R1：<c>null</c> 或空数组 → 随机 12 字节 IV；
+        /// 其它长度抛 <see cref="ArgumentException"/>（消息 "GCM IV must be 12 bytes"）。
+        /// IV 始终随密文输出，因此「不提供 IV」等价于 <see cref="EncryptGcm(byte[], byte[], bool)"/>。
+        /// </param>
         /// <remarks>
         /// 无 AAD 路径委托 <see cref="EncryptGcmWithIV(byte[], byte[], byte[], byte[], bool)"/>
         /// 并传 <c>null</c>，不复制加密逻辑。
         /// </remarks>
-        public static string EncryptGcmWithIV(byte[] key, byte[] plaintext, byte[] iv, bool toBase64 = false)
+        public static string EncryptGcmWithIV(byte[] key, byte[] plaintext, byte[]? iv, bool toBase64 = false)
         {
             return EncryptGcmWithIV(key, plaintext, iv, (byte[]?)null, toBase64);
         }
@@ -107,6 +112,12 @@ namespace Crossmool.Crypto
         /// <summary>
         /// SM4 GCM 加密（指定 IV，带 AAD），返回 Hex(IV[12] + 密文 + Tag[16]) 或 Base64。
         /// </summary>
+        /// <param name="iv">
+        /// 12 字节 GCM IV。1.9.2 统一规则 R1：<c>null</c> 或空数组 → 随机 12 字节 IV；
+        /// 其它长度抛 <see cref="ArgumentException"/>（消息 "GCM IV must be 12 bytes"）。
+        /// IV 始终随密文输出，故「不提供 IV」与 <see cref="EncryptGcm(byte[], byte[], byte[], bool)"/>
+        /// 行为一致（同样随机 IV）。
+        /// </param>
         /// <param name="aad">
         /// 附加认证数据的<b>原始字节</b>（非 Hex/Base64 文本），语义见
         /// <see cref="EncryptGcm(byte[], byte[], byte[], bool)"/>：不进入线格式，
@@ -119,7 +130,7 @@ namespace Crossmool.Crypto
         /// <c>EncryptGcmWithIV(key, plain, iv, aad)</c>；<c>EncryptGcmWithIV(key, plain, iv, null)</c>
         /// 唯一解析到本重载（= 无 AAD）。
         /// </remarks>
-        public static string EncryptGcmWithIV(byte[] key, byte[] plaintext, byte[] iv, byte[]? aad, bool toBase64 = false)
+        public static string EncryptGcmWithIV(byte[] key, byte[] plaintext, byte[]? iv, byte[]? aad, bool toBase64 = false)
         {
             return EncryptGcmRaw(key, plaintext, iv, aad, toBase64);
         }
@@ -251,6 +262,23 @@ namespace Crossmool.Crypto
         }
 
         /// <summary>
+        /// 1.9.2 统一规则 R1：归一化 GCM IV。
+        /// 未提供 IV（<c>null</c> 或长度 0）→ 随机 12 字节 IV（<see cref="NewRandomGcmIv"/>）；
+        /// 其它非 12 字节长度 → <see cref="ArgumentException"/>。
+        /// </summary>
+        /// <remarks>
+        /// 因为 IV 始终随密文输出（线格式 <c>Hex|Base64(IV[12] ‖ 密文 ‖ Tag[16])</c>），
+        /// 「不提供 IV」可以安全地退化为随机 IV；随机 IV 是安全默认，且八种语言对同一入参
+        /// 必须给出同一结论。解密侧不经过本方法：IV 从密文前 12 字节解析，恒为 12 字节。
+        /// </remarks>
+        private static byte[] ResolveGcmIv(byte[]? iv)
+        {
+            if (iv == null || iv.Length == 0) return NewRandomGcmIv();
+            if (iv.Length != GcmIvSize) throw new ArgumentException("GCM IV must be 12 bytes", nameof(iv));
+            return iv;
+        }
+
+        /// <summary>
         /// 随机生成 12 字节 GCM IV（每次调用独立缓冲区，调用方拥有所有权）。
         /// </summary>
         private static byte[] NewRandomGcmIv()
@@ -264,16 +292,20 @@ namespace Crossmool.Crypto
         /// SM4-GCM 加密并组装线格式 Hex/Base64(IV[12] ‖ 密文 ‖ Tag[16])。
         /// AAD 不进入线格式。
         /// </summary>
-        private static string EncryptGcmRaw(byte[] key, byte[] plaintext, byte[] iv, byte[]? aad, bool toBase64)
+        private static string EncryptGcmRaw(byte[] key, byte[] plaintext, byte[]? iv, byte[]? aad, bool toBase64)
         {
             if (plaintext == null) throw new ArgumentNullException(nameof(plaintext));
 
-            var sealedBytes = GcmProcessCore(true, key, plaintext, iv, aad);
+            // 1.9.2 统一规则 R1：null / 空数组 → 随机 12 字节 IV，其它长度抛 ArgumentException。
+            // 必须在这里归一化：线格式要求「随密文输出的 IV」就是实际参与运算的那个 IV。
+            var gcmIv = ResolveGcmIv(iv);
+
+            var sealedBytes = GcmProcessCore(true, key, plaintext, gcmIv, aad);
 
             // 组合: IV(12) + 密文(含Tag)
-            var combined = new byte[iv.Length + sealedBytes.Length];
-            Buffer.BlockCopy(iv, 0, combined, 0, iv.Length);
-            Buffer.BlockCopy(sealedBytes, 0, combined, iv.Length, sealedBytes.Length);
+            var combined = new byte[gcmIv.Length + sealedBytes.Length];
+            Buffer.BlockCopy(gcmIv, 0, combined, 0, gcmIv.Length);
+            Buffer.BlockCopy(sealedBytes, 0, combined, gcmIv.Length, sealedBytes.Length);
 
             return toBase64 ? EncodingUtils.ToBase64(combined) : EncodingUtils.ToHex(combined);
         }
@@ -288,13 +320,15 @@ namespace Crossmool.Crypto
         /// <see cref="AeadParameters"/> 构造，与 1.5.x 的历史实现完全一致，
         /// 因此空 AAD 与不带 AAD 的密文逐字节相同。
         /// </remarks>
-        private static byte[] GcmProcessCore(bool forEncryption, byte[] key, byte[] input, byte[] iv, byte[]? aad)
+        private static byte[] GcmProcessCore(bool forEncryption, byte[] key, byte[] input, byte[]? iv, byte[]? aad)
         {
             if (key == null) throw new ArgumentNullException(nameof(key));
             if (key.Length != 16) throw new ArgumentException("SM4 key must be 16 bytes (128-bit)", nameof(key));
             if (input == null) throw new ArgumentNullException(nameof(input));
-            if (iv == null) throw new ArgumentNullException(nameof(iv));
-            if (iv.Length != GcmIvSize) throw new ArgumentException("GCM IV must be 12 bytes", nameof(iv));
+
+            // 1.9.2 统一规则 R1（全库一致）：未提供 IV（null 或长度 0）→ 随机 12 字节 IV；
+            // 其它非 12 字节长度 → ArgumentException。IV 始终随密文输出，线格式不变。
+            iv = ResolveGcmIv(iv);
 
             var cipher = new GcmBlockCipher(new SM4Engine());
             var keyParameter = new KeyParameter(key);

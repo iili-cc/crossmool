@@ -351,6 +351,8 @@ describe('SM4 GCM — the omitted-AAD path is the same core with empty AAD', () 
 //    IV. Before 1.9.0 `aad: null` was accepted but `iv: null` reached the
 //    12-byte length check and threw, so the two neighbouring optional byte
 //    parameters disagreed. Only a non-null IV of the wrong length still throws.
+// 1.9.2 extends the same rule (R1): *no IV* means omitted / `undefined` / `null`
+//    *or a zero-length `Uint8Array`* → random 12-byte IV; any other length throws.
 // 2. The empty AAD is no longer a module-level shared `Uint8Array`. A shared
 //    typed array cannot be made reliably read-only (its elements stay writable
 //    and Object.freeze throws on it), so the "no AAD" value is created fresh on
@@ -420,8 +422,8 @@ describe('SM4 GCM 1.9.0 — iv: null is "generate a random IV", like omitted iv'
     expect(embeddedIvHex(SM4Util.encryptGcm(KEY, pt))).not.toBe(bytesToHex(IV));
   });
 
-  test('a non-null IV of the wrong length still throws (null is the only lenient value)', () => {
-    for (const bad of [new Uint8Array(0), new Uint8Array(11), new Uint8Array(13), new Uint8Array(16)]) {
+  test('a non-null IV of the wrong length still throws (null/undefined/empty are the only lenient values)', () => {
+    for (const bad of [new Uint8Array(11), new Uint8Array(13), new Uint8Array(15), new Uint8Array(16), new Uint8Array(17)]) {
       expect(() => SM4Util.encryptGcm(KEY, pt, bad)).toThrow(/GCM IV must be 12 bytes/);
       expect(() => SM4Util.encryptGcmWithIv(KEY, pt, bad)).toThrow(/GCM IV must be 12 bytes/);
       expect(() => SM4Util.encryptGcmHex(KEY, pt, bad)).toThrow(/GCM IV must be 12 bytes/);
@@ -429,6 +431,53 @@ describe('SM4 GCM 1.9.0 — iv: null is "generate a random IV", like omitted iv'
       expect(() => SM4Util.encryptGcmWithAad(KEY, pt, bad, aad)).toThrow(/GCM IV must be 12 bytes/);
       expect(() => SM4Util.encryptGcmString(KEY, text, bad)).toThrow(/GCM IV must be 12 bytes/);
     }
+  });
+
+  // 1.9.2 rule R1: an IV of length 0 is "not provided" — the same random-IV path
+  // as omitted / undefined / null — while every other non-12-byte length throws.
+  test('an empty Uint8Array iv is the random-IV path, not an error', () => {
+    const ctA = SM4Util.encryptGcm(KEY, pt, new Uint8Array(0));
+    const ctB = SM4Util.encryptGcm(KEY, pt, new Uint8Array(0));
+    expect(ctA.length).toBe(wireLen * 2);
+    expect(embeddedIvHex(ctA)).not.toBe(bytesToHex(IV));
+    // Random, not reused: two empty-IV calls must not share an IV.
+    expect(embeddedIvHex(ctA)).not.toBe(embeddedIvHex(ctB));
+    expect(bytesToUtf8(SM4Util.decryptGcm(KEY, ctA))).toBe(text);
+
+    // Every entry point that reaches the shared GCM core takes the same path.
+    const cases: Array<[string, string, boolean]> = [
+      ['encryptGcmWithIv', SM4Util.encryptGcmWithIv(KEY, pt, new Uint8Array(0)), false],
+      ['encryptGcmHex', SM4Util.encryptGcmHex(KEY, pt, new Uint8Array(0)), false],
+      ['encryptGcmBase64', SM4Util.encryptGcmBase64(KEY, pt, new Uint8Array(0)), true],
+      ['encryptGcmWithAad', SM4Util.encryptGcmWithAad(KEY, pt, new Uint8Array(0)), false],
+      ['encryptGcmWithAadHex', SM4Util.encryptGcmWithAadHex(KEY, pt, new Uint8Array(0)), false],
+      ['encryptGcmWithAadBase64', SM4Util.encryptGcmWithAadBase64(KEY, pt, new Uint8Array(0)), true],
+      ['encryptGcmString', SM4Util.encryptGcmString(KEY, text, new Uint8Array(0)), false],
+      ['encryptGcmStringWithAad', SM4Util.encryptGcmStringWithAad(KEY, text, new Uint8Array(0)), false],
+      [
+        'encryptGcmStringWithAadBase64',
+        SM4Util.encryptGcmStringWithAadBase64(KEY, text, new Uint8Array(0)),
+        true
+      ]
+    ];
+    for (const [name, wire, isBase64] of cases) {
+      const wireHex = isBase64 ? bytesToHex(base64ToBytes(wire)) : wire;
+      expect(wireHex.length, name).toBe(wireLen * 2);
+      expect(embeddedIvHex(wireHex), name).not.toBe(bytesToHex(IV));
+      expect(bytesToUtf8(SM4Util.decryptGcm(KEY, wire)), name).toBe(text);
+    }
+  });
+
+  test('encryptGcm with an empty Uint8Array iv and a non-empty AAD succeeds', () => {
+    // Guards the parameter positions too: slot 3 is `iv`, slot 4 is `aad`, so an
+    // empty IV must not swallow (or be confused with) the real AAD.
+    const ct = SM4Util.encryptGcm(KEY, pt, new Uint8Array(0), aad);
+    expect(ct.length).toBe(wireLen * 2);
+    expect(embeddedIvHex(ct)).not.toBe(bytesToHex(IV));
+    expect(bytesToUtf8(SM4Util.decryptGcm(KEY, ct, aad))).toBe(text);
+    // The AAD is still authenticated: without it the payload must not open.
+    expect(() => SM4Util.decryptGcm(KEY, ct)).toThrow(/authentication failed/);
+    expect(() => SM4Util.decryptGcm(KEY, ct, new Uint8Array(0))).toThrow(/authentication failed/);
   });
 });
 

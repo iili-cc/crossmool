@@ -481,13 +481,70 @@ def test_encrypt_gcm_string_legacy_positional_calls_unchanged():
 
 
 def test_encrypt_gcm_string_iv_length_is_validated():
-    """固定 IV 必须是 12 字节；长度不对直接报错，不静默截断。"""
+    """固定 IV 必须是 12 字节；非 12 且非空的长度直接报错，不静默截断。
+
+    1.9.2 统一规则 R1：``iv=b''`` 不再报错（视为未提供 IV，随机 12 字节），
+    但 16 字节之类的真实错误长度仍然必须拒绝。
+    """
     with pytest.raises(ValueError, match='IV must be 12 bytes'):
         SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=b'\x00' * 16)
     with pytest.raises(ValueError, match='IV must be 12 bytes'):
-        SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=b'')
+        SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=b'\x00' * 11)
     assert SM4Util.decrypt_gcm_to_string(
         KEY, SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=IV)) == STRING_PT
+
+
+def test_encrypt_gcm_string_empty_iv_uses_random_nonce():
+    """R1（1.9.2）：``iv=b''`` = 未提供 IV → 随机 12 字节，两次不同且都能解回原文。"""
+    first = SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=b'')
+    second = SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=b'')
+
+    # 线格式不变：IV[12] ‖ CT ‖ Tag[16]
+    assert len(bytes.fromhex(first)) == 12 + len(STRING_PT.encode('utf-8')) + 16
+    assert first[:24] != second[:24], 'empty IV must be replaced by a random nonce'
+    assert SM4Util.decrypt_gcm_to_string(KEY, first) == STRING_PT
+    assert SM4Util.decrypt_gcm_to_string(KEY, second) == STRING_PT
+
+
+def test_encrypt_gcm_empty_iv_with_aad_uses_random_nonce():
+    """R1：空 IV + AAD 同样走向随机 12 字节，Tag 仍认证 AAD。"""
+    pt = STRING_PT.encode('utf-8')
+    first = SM4Util.encrypt_gcm(KEY, pt, iv=b'', aad=AAD)
+    second = SM4Util.encrypt_gcm(KEY, pt, iv=b'', aad=AAD)
+
+    assert first[:24] != second[:24], 'empty IV must be replaced by a random nonce'
+    assert SM4Util.decrypt_gcm(KEY, first, aad=AAD) == pt
+    assert SM4Util.decrypt_gcm(KEY, second, aad=AAD) == pt
+    with pytest.raises(ValueError, match='authentication failed'):
+        SM4Util.decrypt_gcm(KEY, first)
+
+
+@pytest.mark.parametrize('name', [
+    'encrypt_gcm',
+    'encrypt_gcm_hex',
+    'encrypt_gcm_base64',
+    'encrypt_gcm_string',
+    'encrypt_gcm_string_with_iv',
+    'encrypt_gcm_string_with_iv_base64',
+])
+def test_all_gcm_entries_accept_empty_iv_as_random(name):
+    """所有入口自动继承 R1：``iv=b''`` 成功、随机 12 字节、可解密回原文。"""
+    pt_bytes = STRING_PT.encode('utf-8')
+    calls = {
+        'encrypt_gcm': lambda: SM4Util.encrypt_gcm(KEY, pt_bytes, iv=b''),
+        'encrypt_gcm_hex': lambda: SM4Util.encrypt_gcm_hex(KEY, pt_bytes, iv=b''),
+        'encrypt_gcm_base64': lambda: SM4Util.encrypt_gcm_base64(KEY, pt_bytes, iv=b''),
+        'encrypt_gcm_string': lambda: SM4Util.encrypt_gcm_string(KEY, STRING_PT, iv=b''),
+        'encrypt_gcm_string_with_iv': lambda: SM4Util.encrypt_gcm_string_with_iv(
+            KEY, STRING_PT, iv=b''),
+        'encrypt_gcm_string_with_iv_base64': lambda: SM4Util.encrypt_gcm_string_with_iv_base64(
+            KEY, STRING_PT, iv=b''),
+    }
+    first = calls[name]()
+    second = calls[name]()
+    assert first != second, name
+    assert SM4Util.decrypt_gcm(KEY, first) == pt_bytes, name
+    assert SM4Util.decrypt_gcm(KEY, second) == pt_bytes, name
 
 
 @pytest.mark.parametrize('name', [

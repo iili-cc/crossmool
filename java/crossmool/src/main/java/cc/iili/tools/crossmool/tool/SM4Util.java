@@ -156,12 +156,17 @@ public class SM4Util {
 	 * Resolve the IV for a GCM operation: a random IV when none is supplied, otherwise a
 	 * defensive copy of the caller's array after checking its length.
 	 *
-	 * @param iv caller-supplied IV, may be null
+	 * <p>{@code null} or {@code new byte[0]} means "no IV supplied" and yields a random 12-byte
+	 * IV; any other length that is not 12 bytes throws {@link IllegalArgumentException}. The
+	 * permissive empty-array handling matches the library-wide rule of the other language
+	 * bindings, and the wire format stays {@code Hex|Base64(IV(12) || CT || Tag(16))}.
+	 *
+	 * @param iv caller-supplied IV, may be null or empty
 	 * @return a 12-byte IV owned by this class
-	 * @throws IllegalArgumentException if iv is supplied but is not 12 bytes long
+	 * @throws IllegalArgumentException if iv is supplied, non-empty and not 12 bytes long
 	 */
 	private static byte[] resolveGcmIv(byte[] iv) {
-		if (iv == null) {
+		if (iv == null || iv.length == 0) {
 			return generateGcmIv();
 		}
 		if (iv.length != GCM_IV_LENGTH_BYTES) {
@@ -216,7 +221,8 @@ public class SM4Util {
 	 *
 	 * @param key 16-byte secret key
 	 * @param input plaintext
-	 * @param iv    optional, a random IV is generated automatically if null
+	 * @param iv    optional; {@code null} or {@code new byte[0]} generates a random 12-byte IV,
+	 *              any other non-12-byte length throws {@link IllegalArgumentException}
 	 * @return Base64-encoded IV + ciphertext
 	 * @deprecated legacy entry point kept for existing callers; output is Base64 only.
 	 *             Use {@link #encryptGcmHex(byte[], byte[], byte[])} or
@@ -242,7 +248,8 @@ public class SM4Util {
 	 *
 	 * @param key   16-byte secret key
 	 * @param input plaintext
-	 * @param iv    optional, a random IV is generated automatically if null
+	 * @param iv    optional; {@code null} or {@code new byte[0]} generates a random 12-byte IV,
+	 *              any other non-12-byte length throws {@link IllegalArgumentException}
 	 * @param aad   additional authenticated data; null or empty means "no AAD"
 	 * @return Base64-encoded IV + ciphertext + tag
 	 * @throws IllegalArgumentException if the key length or the IV length is invalid
@@ -381,7 +388,8 @@ public class SM4Util {
 	 *
 	 * @param key       16-byte secret key
 	 * @param plainText plaintext string
-	 * @param iv        optional, a random IV is generated automatically if null
+	 * @param iv        optional; {@code null} or {@code new byte[0]} generates a random 12-byte IV,
+	 *                  any other non-12-byte length throws {@link IllegalArgumentException}
 	 * @return Base64-encoded IV + ciphertext
 	 * @deprecated legacy JCA entry point kept for existing callers; output is Base64 only and
 	 *             the plaintext must be UTF-8 text. Use
@@ -403,7 +411,8 @@ public class SM4Util {
 	 *
 	 * @param key       16-byte secret key
 	 * @param plainText plaintext string (UTF-8)
-	 * @param iv        optional, a random IV is generated automatically if null
+	 * @param iv        optional; {@code null} or {@code new byte[0]} generates a random 12-byte IV,
+	 *                  any other non-12-byte length throws {@link IllegalArgumentException}
 	 * @param aad       additional authenticated data; null or empty means "no AAD"
 	 * @return Base64-encoded IV + ciphertext + tag
 	 * @throws IllegalArgumentException if the key length or the IV length is invalid
@@ -628,7 +637,9 @@ public class SM4Util {
 	 *
 	 * @param key       16-byte secret key
 	 * @param plaintext plaintext byte array
-	 * @param iv        12-byte IV; null means a random IV is generated
+	 * @param iv        12-byte IV; {@code null} or {@code new byte[0]} means a random 12-byte IV
+	 *                 is generated, any other non-12-byte length throws
+	 *                 {@link IllegalArgumentException}
 	 * @return Hex string of IV || ciphertext || tag
 	 * @throws IllegalArgumentException if the key length or the IV length is invalid
 	 */
@@ -647,7 +658,9 @@ public class SM4Util {
 	 *
 	 * @param key       16-byte secret key
 	 * @param plaintext plaintext byte array
-	 * @param iv        12-byte IV; null means a random IV is generated
+	 * @param iv        12-byte IV; {@code null} or {@code new byte[0]} means a random 12-byte IV
+	 *                 is generated, any other non-12-byte length throws
+	 *                 {@link IllegalArgumentException}
 	 * @param aad       additional authenticated data; null or empty means "no AAD"
 	 * @return Hex string of IV || ciphertext || tag
 	 * @throws IllegalArgumentException if the key length or the IV length is invalid
@@ -661,7 +674,9 @@ public class SM4Util {
 	 *
 	 * @param key       16-byte secret key
 	 * @param plaintext plaintext byte array
-	 * @param iv        12-byte IV; null means a random IV is generated
+	 * @param iv        12-byte IV; {@code null} or {@code new byte[0]} means a random 12-byte IV
+	 *                 is generated, any other non-12-byte length throws
+	 *                 {@link IllegalArgumentException}
 	 * @return Base64 string of IV || ciphertext || tag
 	 * @throws IllegalArgumentException if the key length or the IV length is invalid
 	 */
@@ -678,7 +693,9 @@ public class SM4Util {
 	 *
 	 * @param key       16-byte secret key
 	 * @param plaintext plaintext byte array
-	 * @param iv        12-byte IV; null means a random IV is generated
+	 * @param iv        12-byte IV; {@code null} or {@code new byte[0]} means a random 12-byte IV
+	 *                 is generated, any other non-12-byte length throws
+	 *                 {@link IllegalArgumentException}
 	 * @param aad       additional authenticated data; null or empty means "no AAD"
 	 * @return Base64 string of IV || ciphertext || tag
 	 * @throws IllegalArgumentException if the key length or the IV length is invalid
@@ -692,7 +709,7 @@ public class SM4Util {
 	 *
 	 * @param key       16-byte secret key
 	 * @param plaintext the plaintext bytes
-	 * @param iv        12-byte IV, or null to generate a random one
+	 * @param iv        12-byte IV, or null/empty to generate a random one
 	 * @param aad       normalized AAD (null or non-empty); authenticated by the tag, never encoded
 	 * @param toBase64  true for Base64 output, false for Hex output
 	 * @return the encoded IV || ciphertext || tag

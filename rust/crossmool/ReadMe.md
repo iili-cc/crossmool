@@ -9,7 +9,15 @@ crossmool 是一个 SM2 / SM3 / SM4 工具箱，命名取自 cross **sm** **tool
 
 一句话：傻瓜式使用，不用自己去做封装和选择。目前覆盖 Java、Python、JavaScript、Go、Rust、C++、C、C# 八种语言。
 
-> **1.9.1（当前）**：无 API、无行为变化；只有 `Cargo.toml` 版本推进到 `1.9.1`。1.9.0 的 re-export 与旧路径保留策略不变。
+> **1.9.2（当前）**：无新增公开函数、无参数顺序变化，但有**一处行为变更**——6 个带 `iv` 形参的 GCM 入口（`encrypt_gcm_with_iv`、`encrypt_gcm_hex_with_iv`、`encrypt_gcm_base64_with_iv`、`encrypt_gcm_iv_with_aad`、`encrypt_gcm_hex_iv_with_aad`、`encrypt_gcm_base64_iv_with_aad`）传 `&[]` 时改为**生成随机 12 字节 IV**（1.9.1 及更早返回 `Err`）；其它非 12 字节长度仍返回 `Err("GCM IV must be 12 bytes")`。IV 始终随密文输出，线格式不变。依赖 crates 不变。
+
+## 1.9.2 变更（空 IV 切片 = 随机 IV）
+
+1.9.2 不改任何函数名、参数顺序、`Result<T, String>` 返回与线格式，只统一了一处空值口径。
+
+1. **`&[]` 现在等同"不给 IV"（行为变更）**：`encrypt_gcm_with_iv` / `encrypt_gcm_hex_with_iv` / `encrypt_gcm_base64_with_iv` 与三个 `*_iv_with_aad` 入口在 IV 切片为空时生成随机 12 字节 IV；1.9.1 及更早对空切片返回 `Err`，同一个"没有 IV"的意图在 Rust 侧直接失败，而另外 7 种语言是按随机 IV 处理。
+2. **非 12 字节仍报错**：IV 非空且长度 ≠ 12 时照旧返回 `Err("GCM IV must be 12 bytes")`，错误文案不变。IV 一律随密文输出，线格式 `Hex/Base64(IV[12]‖CT‖Tag[16])` 不变。
+3. **依赖与用例**：crate 依赖栈保持 1.9.1 状态未变（审计口径见 [userdoc/1.9.2-cve-audit.md](../../userdoc/1.9.2-cve-audit.md)）；实测用例数 58 → **61**（`cargo test`）。
 
 ## 1.9.0 变更（re-export 补齐，旧路径一个不删）
 
@@ -50,7 +58,7 @@ crossmool 是一个 SM2 / SM3 / SM4 工具箱，命名取自 cross **sm** **tool
 
 ```toml
 [dependencies]
-crossmool = { version = "1.9.1", path = "../crossmool" }          # 同仓库内使用
+crossmool = { version = "1.9.2", path = "../crossmool" }          # 同仓库内使用
 ```
 
 （`git = ...` 形式的引用要等正式发布并打 tag 后才可用，现在请用 path 或 `.crate`。）
@@ -59,7 +67,7 @@ crossmool = { version = "1.9.1", path = "../crossmool" }          # 同仓库内
 
 ```bash
 cd rust/crossmool && cargo package --allow-dirty
-# target/package/crossmool-1.9.1.crate
+# target/package/crossmool-1.9.2.crate
 ```
 
 环境要求：Rust 1.95.0 或以上。
@@ -258,9 +266,13 @@ fn legacy_cbc_ecb() -> Result<(), String> {
 
 ```bash
 cd rust/crossmool
-cargo test                       # 58 个 lib 用例（另含集成用例；无文档测试）
-cargo package --allow-dirty      # 产出 target/package/crossmool-1.9.1.crate
+cargo test                       # 61 个 lib 用例（另含集成用例；无文档测试）
+cargo package --allow-dirty      # 产出 target/package/crossmool-1.9.2.crate
 ```
+
+## 1.9.1 变更（Rust）
+
+- 版本号对齐 1.9.1，与其它 7 种语言同一发布批次；公开函数、参数顺序、`Result` 返回、错误文案与线格式一律不变（当时的 banner 原文即「无 API、无行为变化，只推进 `Cargo.toml`」）。
 
 ## 1.8.0 变更（Rust）
 

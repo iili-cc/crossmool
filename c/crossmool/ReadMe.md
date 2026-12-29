@@ -12,7 +12,44 @@ C 语言实现的国密算法（SM2、SM3、SM4）工具库，基于 GmSSL 开�
 - **字符集支持**: 默认 UTF-8，支持其他常用字符集
 - **跨平台**: 代码为 C99/C20 兼容写法；**已验证工具链为 MSVC（VS 2019+/VS 2022/VS 2026）**，GCC/Clang 需自行编译 GmSSL 后使用，尚未在发布流程中验证
 
-> **1.9.1（当前）**：无 API、无头文件语义变化；只修打包与教学代码——`samples/*.c` 的 54 处裸 `free()` 全部换成 `crossmool_free()`，归还包括 `crossmool_sm2_keypair_free()` / `crossmool_sm2_cipher_sig_pair_free()`（不要写成 `*_crossmool_free`，那是编不过的）；`testcase/` 改为「只收能重跑门禁的最小集」后，版本/漂移/矩阵三道门禁首次进入源码管理。
+> **1.9.2（当前）**：公开函数一个不删、参数顺序一个不改，但有两处**行为/编译期**变化与一处文档级口径统一：（1）`crossmool_sm4_*_gcm_*_iv*` 四个带 IV 形参的入口，`iv == NULL` 现在表示「由库生成随机 12 字节 IV」（1.9.1 及更早返回 `CROSSMOOL_ERR_INVALID_PARAM`）；（2）`crossmool_sm2_verify()` / `crossmool_sm2_verify_bytes()` 标记为**编译期弃用**（`CROSSMOOL_DEPRECATED_MSG`），返回值语义不变，但 `0` 表示「签名不成立」而不是成功——`if (rc == CROSSMOOL_SUCCESS)` 是 fail-open，请改用 `crossmool_sm2_verify_ex()`；（3）`crossmool_sm3_generate_hmac_key()` / `_hex()` 的 `key_length < 32` 一律返回 `CROSSMOOL_ERR_INVALID_PARAM`（对齐另外 7 种语言），新增常量 `CROSSMOOL_SM3_MIN_HMAC_KEY_LENGTH`。详见下方「1.9.2 变更」。
+
+## 1.9.2 变更（IV 空值统一 / 验签弃用 / HMAC 密钥长度）
+
+1.9.2 的 C 公开函数名、参数顺序、错误码、线格式与 ABI **全部不变**；改动集中在三处「同一件事在不同语言里有不同答案」的地方。
+
+### 1. IV 传 `NULL` = 随机 IV（行为变更）
+
+四个入口：`crossmool_sm4_encrypt_gcm_hex_iv`、`_hex_iv_aad`、`_base64_iv`、`_base64_iv_aad`。
+
+| `iv` 实参 | 1.9.2 行为 | 1.9.1 及更早 |
+|---|---|---|
+| `NULL`（含长度 0） | 由库生成随机 12 字节 IV | 返回 `CROSSMOOL_ERR_INVALID_PARAM` |
+| 12 字节 | 原样使用 | 原样使用 |
+| 非 12 字节 | 返回 `CROSSMOOL_ERR_INVALID_PARAM` | 返回 `CROSSMOOL_ERR_INVALID_PARAM` |
+
+IV 一律随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` **不变**。影响面：只有"本来就传 `NULL` 并准备接错误码"的调用点；固定 IV 复现向量与随机 IV 入口（不带 `_iv` 的那批）行为完全不变。
+
+### 2. 验签结论怎么读（`crossmool_sm2_verify()` 弃用）
+
+`crossmool_sm2_verify()` 与 `crossmool_sm2_verify_bytes()` 沿用 OpenSSL 风格：**1 = 签名有效 / 0 = 签名不成立 / 负数 = 出错**。问题在于 `CROSSMOOL_SUCCESS == 0`，于是 `if (rc == CROSSMOOL_SUCCESS)` 会把「签名不成立」读成成功（fail-open）。1.9.2 给这两个函数加了编译期弃用属性（MSVC `__declspec(deprecated)`、GCC/Clang `__attribute__((deprecated))`，可用 `CROSSMOOL_ALLOW_DEPRECATED` 关闭告警），**返回值与 ABI 不变**，计划在 2.0.0 移除。
+
+| 函数 | 返回/判据 | 状态 |
+|---|---|---|
+| `crossmool_sm2_verify()` | 1 = 有效，0 = 不成立，负 = 错误 | **1.9.2 起弃用**，编译告警 |
+| `crossmool_sm2_verify_bytes()` | 同上 | **1.9.2 起弃用**，编译告警 |
+| `crossmool_sm2_verify_ex()` ✅ 推荐 | 返回 0 = 已执行完毕，结论在出参 `int* signature_valid`（1 = 有效 / 0 = 不成立） | 未弃用 |
+| `crossmool_sm2_verify_decrypt()` | 返回 0 = 成功；签名不成立返回 `CROSSMOOL_ERR_SIGN_VERIFY` | 未弃用 |
+
+**不要把 `0` 当成功**：调用 `crossmool_sm2_verify*` 时必须写成 `rc == 1` 才算通过（并单独判断 `rc < 0`）；更推荐直接换成 `crossmool_sm2_verify_ex()`，按 `rc == CROSSMOOL_SUCCESS && signature_valid == 1` 判断。
+
+### 3. HMAC 密钥长度下限 32 字节（对齐 8 语言）
+
+`crossmool_sm3_generate_hmac_key(key_length, &key)` 与 `crossmool_sm3_generate_hmac_key_hex(key_length, &key_hex)`：`key_length < CROSSMOOL_SM3_MIN_HMAC_KEY_LENGTH`（32）时返回 `CROSSMOOL_ERR_INVALID_PARAM`。1.9.1 及更早这两个函数只拦 `0`，`1..31` 会返回一把**短于头文件注释所述**的密钥，与另外 7 种语言「`< 32` 直接报错」的口径矛盾；1.9.2 统一为报错，不再静默发短密钥。`key_length >= 32` 的行为不变。
+
+### 4. 依赖
+
+C 侧的 GmSSL 是**随仓库带的源码**，没有可对齐的版本坐标，本轮 CVE 审计**未覆盖**它（这一点在 [userdoc/1.9.2-cve-audit.md](../../userdoc/1.9.2-cve-audit.md) 中如实记录），本轮未升级、未打补丁。
 
 ## 1.9.0 变更（只固化所有权与成功判据，公开 API 不变）
 
@@ -202,8 +239,11 @@ if (rc != CROSSMOOL_SUCCESS) {
     printf("Signature valid!\n");
 }
 
-/* 兼容旧代码：crossmool_sm2_verify() 仍然返回 1/0，
- * 但要注意它的 0 同时表示"签名无效"和"参数错误"，不要写成 if (rc) 判断错误 */
+/* 兼容旧代码：crossmool_sm2_verify() 仍然返回 1/0/负数
+ * （1 = 签名有效，0 = 签名不成立，负 = 出错）。
+ * 1.9.2 起它被标记为弃用（编译告警），因为 0 与 CROSSMOOL_SUCCESS 撞车：
+ * 写成 if (rc == CROSSMOOL_SUCCESS) 会把"签名不成立"当成成功（fail-open）。
+ * 必须写成 rc == 1 才算通过；建议直接改用上面的 verify_ex。 */
 crossmool_free(signature_hex);
 ```
 
@@ -275,9 +315,9 @@ AAD 只进 Tag、不进密文，所以**不能随密文传给对端，必须由�
 | 函数 | 用途 |
 |------|------|
 | `crossmool_sm4_encrypt_gcm_hex_aad` | 随机 IV + Hex 输出；**只在确实需要 AAD 时用**，普通业务报文默认走不带 `_aad` 的 `crossmool_sm4_encrypt_gcm_hex` |
-| `crossmool_sm4_encrypt_gcm_hex_iv_aad` | 固定 IV + Hex 输出，只用于复现向量 |
+| `crossmool_sm4_encrypt_gcm_hex_iv_aad` | 固定 IV + Hex 输出，只用于复现向量；**1.9.2 起 `iv = NULL` = 随机 IV**（不再报错） |
 | `crossmool_sm4_encrypt_gcm_base64_aad` | 随机 IV + Base64 输出 |
-| `crossmool_sm4_encrypt_gcm_base64_iv_aad` | 固定 IV + Base64 输出 |
+| `crossmool_sm4_encrypt_gcm_base64_iv_aad` | 固定 IV + Base64 输出；**1.9.2 起 `iv = NULL` = 随机 IV**（不再报错） |
 | `crossmool_sm4_decrypt_gcm_hex_aad` | 解 Hex 记录；AAD 不一致返回 `CROSSMOOL_ERR_ENCRYPT_DECRYPT` |
 | `crossmool_sm4_decrypt_gcm_base64_aad` | 解 Base64 记录；语义同上 |
 | `crossmool_sm4_encrypt_gcm_str_hex_aad` | UTF-8 字符串明文 → Hex 记录（长度由 `strlen` 决定） |
@@ -306,6 +346,8 @@ crossmool_free(opened);
 ```
 
 `aad` 传 `NULL` 时 `aad_len` 必须为 `0`，否则返回 `CROSSMOOL_ERR_INVALID_PARAM`。
+
+> **IV 与 AAD 是两套规则。** 带 IV 形参的四个入口（`crossmool_sm4_encrypt_gcm_hex_iv`、`_hex_iv_aad`、`_base64_iv`、`_base64_iv_aad`）自 **1.9.2** 起：`iv = NULL`（或长度 0）= 由库生成随机 12 字节 IV（1.9.1 及更早返回 `CROSSMOOL_ERR_INVALID_PARAM`），`iv` 非 12 字节仍返回 `CROSSMOOL_ERR_INVALID_PARAM`。IV 一律随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` 不变；固定 IV 只用于复现向量。
 
 **AAD 默认不用。** 只有「上下文不随密文一起传输、但接收方能用同样规则确定性重算、且需要防止重放或把该上下文绑到密文」时才带 AAD（典型：报文头里的 `orderId`、协议版本号）；拿不准就传 `NULL`，空 AAD 与不带 AAD 逐字节相同。完整决策规则见 `userdoc/public_function_specification.md` §2.5，8 语言逐入口调用样例见 `userdoc/sm4-gcm-call-samples.md`，背景与门禁见 `userdoc/1.7.0-release-notes.md` §4.1。
 
@@ -387,7 +429,7 @@ crossmool_sm2_cipher_sig_pair_free(pair);   /* 这是指针版，可以安全调
 - `crossmool_sm2_encrypt()`: 加密
 - `crossmool_sm2_decrypt()`: 解密
 - `crossmool_sm2_sign()`: 签名
-- `crossmool_sm2_verify()`: 验签，返回 **1 有效 / 0 无效或参数错误**（旧接口，语义含糊）
+- `crossmool_sm2_verify()`: 验签，返回 **1 有效 / 0 签名不成立 / 负数出错**；**1.9.2 起标记弃用**（编译告警），不要写成 `rc == CROSSMOOL_SUCCESS`
 - `crossmool_sm2_verify_ex()`: 验签，`0=执行成功（结论在 valid）` / `<0=执行失败`（**推荐**）
 - `crossmool_sm2_encrypt_sign()`: 加密并签名（返回 `cipher_sig_pair_t*`）
 - `crossmool_sm2_verify_decrypt()`: 验签并解密
@@ -398,8 +440,8 @@ crossmool_sm2_cipher_sig_pair_free(pair);   /* 这是指针版，可以安全调
 - `crossmool_sm3_digest()`: 杂凑计算
 - `crossmool_sm3_hmac()`: HMAC 计算
 - `crossmool_sm3_hmac_verify()`: HMAC 验证（1 一致 / 0 不一致）
-- `crossmool_sm3_generate_hmac_key()`: 生成原始字节密钥
-- `crossmool_sm3_generate_hmac_key_hex()`: 生成可直接使用的 HEX 密钥串（1.5.1 新增）
+- `crossmool_sm3_generate_hmac_key()`: 生成原始字节密钥（`key_length >= 32`，否则 `CROSSMOOL_ERR_INVALID_PARAM`）
+- `crossmool_sm3_generate_hmac_key_hex()`: 生成可直接使用的 HEX 密钥串（1.5.1 新增；`key_length >= 32`，同上）
 
 ### SM4 API
 
@@ -525,7 +567,7 @@ GPLv3 License
 
 ## 标准发布包结构
 
-crossmool-1.9.1-x64/
+crossmool-1.9.2-x64/
 ├── include/
 │   ├── crossmool.h
 │   ├── crossmool_error.h

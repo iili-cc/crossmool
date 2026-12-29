@@ -6,7 +6,7 @@
 
 	<groupId>cc.iili.tools</groupId>
 	<artifactId>crossmool</artifactId>
-	<version>1.9.1</version>
+	<version>1.9.2</version>
 	<packaging>jar</packaging>
 	<name>crossmool</name>
 	<description>crossmool</description>
@@ -55,7 +55,7 @@
 		<dependency>
 			<groupId>org.bouncycastle</groupId>
 			<artifactId>bcprov-jdk18on</artifactId>
-			<version>1.82</version>
+			<version>1.87</version>
 		</dependency>
         <dependency>
             <groupId>com.google.code.gson</groupId>

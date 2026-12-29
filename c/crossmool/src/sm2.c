@@ -1,3 +1,6 @@
+/* 1.9.2：本文件必须继续实现 crossmool_sm2_verify() / crossmool_sm2_verify_bytes()
+ * （它们的原型已标为废弃），因此在这里关闭弃用告警；外部调用方仍会收到告警。 */
+#define CROSSMOOL_ALLOW_DEPRECATED
 #include "crossmool_sm2.h"
 #include "crossmool_util.h"
 /* 禁用 GmSSL 的 error_print()/fprintf(stderr) 宏，

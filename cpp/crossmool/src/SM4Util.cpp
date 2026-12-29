@@ -125,8 +125,18 @@ std::string SM4Util::encryptGcmWithAad(const std::vector<unsigned char>& key,
     if (key.size() != 16) {
         throw std::invalid_argument("SM4 key must be 16 bytes (128 bits)");
     }
-    if (iv.size() != GCM_IV_SIZE) {
+    /* 1.9.2 R1：空 IV（空 vector / 长度 0）表示「调用方不指定 IV」→ 现场生成
+     * 随机 12 字节 IV（复用 randomGcmIv()，与 encryptGcmStringWithAad 同一实现）。
+     * 其它非 12 字节长度仍然抛 std::invalid_argument，绝不静默截断或补零。
+     * IV 始终随密文输出，线格式不因本规则变化：
+     *   Hex|Base64(IV(12) ‖ CT ‖ Tag(16))。 */
+    std::vector<unsigned char> effectiveIv;
+    if (iv.empty()) {
+        effectiveIv = randomGcmIv();
+    } else if (iv.size() != GCM_IV_SIZE) {
         throw std::invalid_argument("SM4 GCM IV must be 12 bytes (96 bits)");
+    } else {
+        effectiveIv = iv;
     }
 
     /* GCM 加密 */
@@ -143,7 +153,7 @@ std::string SM4Util::encryptGcmWithAad(const std::vector<unsigned char>& key,
 
     int ret = sm4_gcm_encrypt(
         &sm4_key,
-        iv.data(), iv.size(),
+        effectiveIv.data(), effectiveIv.size(),
         aadPtr, aad.size(),
         input.data(), input.size(),
         ciphertext.data(),
@@ -155,10 +165,10 @@ std::string SM4Util::encryptGcmWithAad(const std::vector<unsigned char>& key,
         throw std::runtime_error("SM4 GCM encryption failed");
     }
 
-    /* 组合: IV(12) + 密文 + Tag(16) */
+    /* 组合: IV(12) + 密文 + Tag(16)——effectiveIv 是实际生效的 IV（可能是随机生成的） */
     std::vector<unsigned char> combined;
-    combined.reserve(iv.size() + ciphertext.size() + GCM_TAG_SIZE);
-    combined.insert(combined.end(), iv.begin(), iv.end());
+    combined.reserve(effectiveIv.size() + ciphertext.size() + GCM_TAG_SIZE);
+    combined.insert(combined.end(), effectiveIv.begin(), effectiveIv.end());
     combined.insert(combined.end(), ciphertext.begin(), ciphertext.end());
     combined.insert(combined.end(), tag, tag + GCM_TAG_SIZE);
 

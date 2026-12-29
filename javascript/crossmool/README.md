@@ -16,7 +16,32 @@ JavaScript, Go, Rust, C, C++, C#).
   PEM import/export, HEX (default) and Base64 encodings
 - **TypeScript-first** — full type declarations, ESM + CommonJS + IIFE (browser) builds
 
-> **1.9.1 (current)**: no API change. `package.json` version only; the 1.9.0 rule (`iv: null` / `undefined` / omitted → random IV) still holds, and `dist/` is rebuilt from the same sources.
+> **1.9.2 (current)**: one behaviour change and a dev-toolchain upgrade. An **empty** `Uint8Array` (`new Uint8Array(0)`) IV now means "generate a random 12-byte IV" in the whole GCM family, matching omitted / `undefined` / `null`; 1.9.1 and earlier threw on an empty array. A non-empty IV that is not 12 bytes still throws `GCM IV must be 12 bytes`, and the wire format `Hex|Base64(IV[12]‖CT‖Tag[16])` is unchanged. Dev tooling: `vitest` 2.1.9 → 5.1.2 with a transitive `esbuild` override to 0.28.2 (`npm audit` reports 0 vulnerabilities). The `dist/` + lockfile discipline below is unchanged.
+
+## 1.9.2 changes (empty IV = random IV + dev-toolchain upgrade)
+
+1.9.2 leaves every function name, argument order, exported type and wire format from 1.9.1 alone.
+
+1. **An empty IV array means "random IV" (behaviour change).** In the GCM family —
+   `SM4Util.encryptGcm`, `encryptGcmWithIv`, `encryptGcmHex`, `encryptGcmBase64`,
+   `encryptGcmString`, `encryptGcmWithAad`, `encryptGcmWithAadHex`, `encryptGcmWithAadBase64`,
+   `encryptGcmStringWithAad` and `encryptGcmStringWithAadBase64` (all of them delegate to
+   `encryptGcm`, which normalises the IV once) —
+   `new Uint8Array(0)` is treated exactly like omitting the argument / `undefined` / `null`:
+   the library generates a random 12-byte IV. 1.9.1 and earlier threw
+   `GCM IV must be 12 bytes` for a zero-length array, so "read an optional env/config IV and
+   pass it straight through" behaviour is now uniform across the eight languages.
+   A supplied non-empty IV of any length other than 12 bytes still throws the same error text.
+
+2. **Nothing else moves on the API.** `aad` stays the 4th parameter, the wire format stays
+   `Hex|Base64(IV[12]‖CT‖Tag[16])`, `iv` stays `Uint8Array | null`, and Hex/Base64 output is
+   byte-identical for the same key/IV/plaintext/aad.
+
+3. **Dev toolchain.** `vitest` 2.1.9 → 5.1.2, plus a `package.json` `overrides` entry pinning
+   the transitive `esbuild` to 0.28.2 (`npm audit`: 0 vulnerabilities; audit trail in
+   [userdoc/1.9.2-cve-audit.md](../../userdoc/1.9.2-cve-audit.md)). Runtime dependencies are
+   unchanged: `sm-crypto-v2` keeps its exact pin, so `dist/` output vectors are unaffected.
+   Test count: **149** (`npm test`).
 
 ## 1.9.0 changes (`iv` accepts `null`; signature-identical otherwise)
 
@@ -70,7 +95,7 @@ types, thrown errors and wire formats are unchanged.
 ## Installation
 
 ```bash
-npm install crossmool@1.9.1
+npm install crossmool@1.9.2
 ```
 
 ## Quick start

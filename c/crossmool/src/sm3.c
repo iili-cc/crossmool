@@ -276,13 +276,13 @@ int crossmool_sm3_digest_to_base64(const unsigned char* data, size_t data_len, c
 
 /**
  * 生成 HMAC-SM3 密钥
- * @param key_length 密钥长度（字节，建议 ≥ 32）
+ * @param key_length 密钥长度（字节，至少 CROSSMOOL_SM3_MIN_HMAC_KEY_LENGTH = 32）
  * @param key 输出参数，存储生成的密钥
- * @return 成功返回 0，失败返回负数错误码
+ * @return 成功返回 0，失败返回负数错误码；key_length < 32 返回 CROSSMOOL_ERR_INVALID_PARAM
  * @note 调用者需调用 free() 释放 key 内存
  */
 int crossmool_sm3_generate_hmac_key(size_t key_length, unsigned char** key) {
-    if (key == NULL || key_length == 0) {
+    if (key == NULL || key_length < CROSSMOOL_SM3_MIN_HMAC_KEY_LENGTH) {
         return CROSSMOOL_ERR_INVALID_PARAM;
     }
 

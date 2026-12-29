@@ -257,6 +257,7 @@ int crossmool_sm4_encrypt_gcm_hex_aad(
  * @return 成功返回 0，失败返回负数错误码
  * @note 该接口用于跨语言互通测试等需要固定 IV 复现密文的场景，
  *       常规业务请使用 crossmool_sm4_encrypt_gcm_hex() 由库内部生成随机 IV。
+ * @note 1.9.2：iv 传 NULL 等价于"由库生成随机 12 字节 IV"，其余参数仍不可为 NULL。
  */
 int crossmool_sm4_encrypt_gcm_hex_iv(
     const unsigned char* key,
@@ -273,10 +274,13 @@ int crossmool_sm4_encrypt_gcm_hex_iv(
  * SM4 GCM 模式加密（使用调用方指定的 IV，返回 HEX 字符串，带 AAD）
  *
  * 1.8.0：参数顺序为 (key, 明文, len, iv, aad)
- * @param iv 调用方指定的 IV（12 字节）
+ * 1.9.2：iv == NULL 表示"由库生成随机 12 字节 IV"，与随机 IV 入口一致；
+ *        其它参数（key/plaintext/ciphertext_hex）仍要求非 NULL。
+ * @param iv 调用方指定的 IV（12 字节）；传 NULL 则由库内部生成随机 IV
  * @param aad 附加认证数据，可为 NULL
  * @param aad_len AAD 字节数，aad 为 NULL 时必须为 0
  * @note aad 为空时与 crossmool_sm4_encrypt_gcm_hex_iv() 逐字节相同。
+ * @note IV 始终随密文输出，线格式不变：Hex(IV(12)‖CT‖Tag(16))。
  */
 int crossmool_sm4_encrypt_gcm_hex_iv_aad(
     const unsigned char* key,
@@ -287,15 +291,29 @@ int crossmool_sm4_encrypt_gcm_hex_iv_aad(
     size_t aad_len,
     char** ciphertext_hex
 ) {
-    if (key == NULL || iv == NULL || plaintext == NULL || ciphertext_hex == NULL) {
+    unsigned char random_iv[CROSSMOOL_SM4_GCM_IV_SIZE];
+    int ret;
+
+    if (key == NULL || plaintext == NULL || ciphertext_hex == NULL) {
         return CROSSMOOL_ERR_INVALID_PARAM;
     }
     if (aad == NULL && aad_len != 0) {
         return CROSSMOOL_ERR_INVALID_PARAM;
     }
 
-    return sm4_gcm_encrypt_hex_with_iv(key, iv, aad, aad_len,
-                                       plaintext, plaintext_len, ciphertext_hex);
+    /* 1.9.2 统一规则：iv == NULL → 使用随机 12 字节 IV（与其它 7 种语言一致） */
+    if (iv == NULL) {
+        ret = crossmool_sm4_generate_iv(random_iv);
+        if (ret != CROSSMOOL_SUCCESS) {
+            return ret;
+        }
+        iv = random_iv;
+    }
+
+    ret = sm4_gcm_encrypt_hex_with_iv(key, iv, aad, aad_len,
+                                      plaintext, plaintext_len, ciphertext_hex);
+    crossmool_secure_zero(random_iv, sizeof(random_iv));
+    return ret;
 }
 
 /**
@@ -418,6 +436,7 @@ int crossmool_sm4_encrypt_gcm_base64_aad(
  * 与 crossmool_sm4_encrypt_gcm_hex_iv() 对称，用于需要固定 IV 复现
  * 向量的场景；常规业务请用 crossmool_sm4_encrypt_gcm_base64()。
  * 1.8.0：参数顺序为 (key, 明文, len, iv, out)
+ * 1.9.2：iv 传 NULL 等价于"由库生成随机 12 字节 IV"，其余参数仍不可为 NULL。
  */
 int crossmool_sm4_encrypt_gcm_base64_iv(
     const unsigned char* key,
@@ -434,7 +453,11 @@ int crossmool_sm4_encrypt_gcm_base64_iv(
  * SM4 GCM 模式加密（使用调用方指定的 IV，返回 Base64 字符串，带 AAD）
  *
  * 1.8.0：参数顺序为 (key, 明文, len, iv, aad)
+ * 1.9.2：iv == NULL 表示"由库生成随机 12 字节 IV"，与随机 IV 入口一致；
+ *        其它参数（key/plaintext/ciphertext_base64）仍要求非 NULL。
+ * @param iv 调用方指定的 IV（12 字节）；传 NULL 则由库内部生成随机 IV
  * @note aad 为空时与 crossmool_sm4_encrypt_gcm_base64_iv() 逐字节相同。
+ * @note IV 始终随密文输出，线格式不变：Base64(IV(12)‖CT‖Tag(16))。
  */
 int crossmool_sm4_encrypt_gcm_base64_iv_aad(
     const unsigned char* key,
@@ -445,15 +468,29 @@ int crossmool_sm4_encrypt_gcm_base64_iv_aad(
     size_t aad_len,
     char** ciphertext_base64
 ) {
-    if (key == NULL || iv == NULL || plaintext == NULL || ciphertext_base64 == NULL) {
+    unsigned char random_iv[CROSSMOOL_SM4_GCM_IV_SIZE];
+    int ret;
+
+    if (key == NULL || plaintext == NULL || ciphertext_base64 == NULL) {
         return CROSSMOOL_ERR_INVALID_PARAM;
     }
     if (aad == NULL && aad_len != 0) {
         return CROSSMOOL_ERR_INVALID_PARAM;
     }
 
-    return sm4_gcm_encrypt_base64_with_iv(key, iv, aad, aad_len,
-                                          plaintext, plaintext_len, ciphertext_base64);
+    /* 1.9.2 统一规则：iv == NULL → 使用随机 12 字节 IV（与其它 7 种语言一致） */
+    if (iv == NULL) {
+        ret = crossmool_sm4_generate_iv(random_iv);
+        if (ret != CROSSMOOL_SUCCESS) {
+            return ret;
+        }
+        iv = random_iv;
+    }
+
+    ret = sm4_gcm_encrypt_base64_with_iv(key, iv, aad, aad_len,
+                                         plaintext, plaintext_len, ciphertext_base64);
+    crossmool_secure_zero(random_iv, sizeof(random_iv));
+    return ret;
 }
 
 /**

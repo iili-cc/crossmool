@@ -448,7 +448,13 @@ class SM4Util:
         （:func:`_normalize_aad` 把 ``None`` 与 ``b''`` 统一成 ``b''``），
         输出逐字节相同，线格式不因是否传 AAD 而改变。
 
-        ``iv`` 默认 ``None``（随机 IV）。固定 IV 仅用于可复现场景
+        ``iv`` 默认 ``None``（随机 IV）。1.9.2 统一规则 R1：``iv`` 为 ``None``
+        或长度为 0（``b''``）都视为"未提供 IV"，由 CSPRNG 生成 12 字节随机 IV；
+        其它非 12 字节长度一律抛 ``ValueError``（消息含 ``12 bytes``），绝不静默
+        截断或补零。IV 始终随密文输出，线格式恒为
+        ``Hex|Base64(IV[12] ‖ CT ‖ Tag[16])``。
+
+        固定 IV 仅用于可复现场景
         （已知答案测试、跨语言夹具、老报文互通）；生产调用方必须省略，同一密钥
         重复使用 IV 会同时摧毁 GCM 的机密性与真实性。
         """
@@ -456,7 +462,7 @@ class SM4Util:
             raise ValueError('SM4 key must be 16 bytes')
 
         aad = _normalize_aad(aad)
-        if iv is None:
+        if iv is None or len(iv) == 0:
             iv = urandom(GCM_IV_SIZE)
         elif len(iv) != GCM_IV_SIZE:
             raise ValueError('SM4 GCM IV must be 12 bytes')
@@ -516,7 +522,8 @@ class SM4Util:
         ``aad`` 不传（默认 ``b''``）等价于不使用 AAD，Tag 语义与不带 AAD 完全一致。
         转发到 :meth:`encrypt_gcm`（单一核心），不因缺省 AAD 走独立分支。
 
-        ``iv`` 默认 ``None``（随机 IV）；固定 IV 仅用于可复现场景。
+        ``iv`` 默认 ``None``（随机 IV）；``iv=None`` 或 ``iv=b''`` → 随机 12 字节，
+        其它长度抛 ``ValueError``（消息含 ``12 bytes``）。固定 IV 仅用于可复现场景。
         """
         return SM4Util.encrypt_gcm(key, plaintext, iv=iv, to_base64=False, aad=aad)
 
@@ -528,7 +535,8 @@ class SM4Util:
         ``aad`` 不传（默认 ``b''``）等价于不使用 AAD，Tag 语义与不带 AAD 完全一致。
         转发到 :meth:`encrypt_gcm`（单一核心），不因缺省 AAD 走独立分支。
 
-        ``iv`` 默认 ``None``（随机 IV）；固定 IV 仅用于可复现场景。
+        ``iv`` 默认 ``None``（随机 IV）；``iv=None`` 或 ``iv=b''`` → 随机 12 字节，
+        其它长度抛 ``ValueError``（消息含 ``12 bytes``）。固定 IV 仅用于可复现场景。
         """
         return SM4Util.encrypt_gcm(key, plaintext, iv=iv, to_base64=True, aad=aad)
 
@@ -573,6 +581,9 @@ class SM4Util:
 
         固定 IV 仅用于可复现场景（已知答案测试、跨语言夹具、老报文互通）；生产调用方
         必须省略，同一密钥重复使用 IV 会同时摧毁 GCM 的机密性与真实性。
+
+        1.9.2 统一规则 R1：``iv=None`` 或 ``iv=b''`` → 随机 12 字节 IV；
+        其它长度抛 ``ValueError``（消息含 ``12 bytes``）。
         """
         if to_base64:
             return SM4Util.encrypt_gcm_string_with_iv_base64(
@@ -589,7 +600,8 @@ class SM4Util:
         ``aad`` 不传（默认 ``b''``）等价于不使用 AAD，Tag 语义与不带 AAD 完全一致。
         转发到 :meth:`encrypt_gcm`（单一核心），不因缺省 AAD 走独立分支。
 
-        ``iv`` 默认 ``None``（随机 IV）；固定 IV 仅用于可复现场景。
+        ``iv`` 默认 ``None``（随机 IV）；``iv=None`` 或 ``iv=b''`` → 随机 12 字节，
+        其它长度抛 ``ValueError``（消息含 ``12 bytes``）。固定 IV 仅用于可复现场景。
         """
         return SM4Util.encrypt_gcm(key, plain_text.encode('utf-8'), iv=iv,
                                    to_base64=False, aad=aad)
@@ -603,7 +615,8 @@ class SM4Util:
         ``aad`` 不传（默认 ``b''``）等价于不使用 AAD，Tag 语义与不带 AAD 完全一致。
         转发到 :meth:`encrypt_gcm`（单一核心），不因缺省 AAD 走独立分支。
 
-        ``iv`` 默认 ``None``（随机 IV）；固定 IV 仅用于可复现场景。
+        ``iv`` 默认 ``None``（随机 IV）；``iv=None`` 或 ``iv=b''`` → 随机 12 字节，
+        其它长度抛 ``ValueError``（消息含 ``12 bytes``）。固定 IV 仅用于可复现场景。
         """
         return SM4Util.encrypt_gcm(key, plain_text.encode('utf-8'), iv=iv,
                                    to_base64=True, aad=aad)

@@ -36,6 +36,15 @@
   #define CROSSMOOL_DEPRECATED(msg)
 #endif
 
+/* CROSSMOOL_DEPRECATED_MSG(msg) 是同一机制的可读别名（1.9.2）
+ *
+ * 语义与 CROSSMOOL_DEPRECATED 完全一致，只是把"带消息"这件事写进名字，
+ * 让新加的弃用标注读起来更直白：
+ *   CROSSMOOL_API CROSSMOOL_DEPRECATED_MSG("...") int foo(...);
+ * 同样受 CROSSMOOL_ALLOW_DEPRECATED 控制。
+ */
+#define CROSSMOOL_DEPRECATED_MSG(msg) CROSSMOOL_DEPRECATED(msg)
+
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -20,7 +20,7 @@
 #include "crossmool.h"
 
 #define PROBE_LANG    "c"
-#define PROBE_VERSION "1.9.1"
+#define PROBE_VERSION "1.9.2"
 
 /* Fixed inputs shared by every language implementation. */
 static const char MSG[] = "Hello, 这是跨语言国密互通性测试数据";

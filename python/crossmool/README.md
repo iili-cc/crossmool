@@ -10,7 +10,15 @@ Cross-language SM2/SM3/SM4 cryptographic utilities. The Python implementation is
 - Hex and Base64 encodings supported throughout.
 - Guaranteed cross-language interop (simplified Chinese, traditional Chinese and English Unicode input).
 
-> **1.9.1（当前）**：无 API、无行为变化；只是 `__version__` / `pyproject.toml` 推进到 `1.9.1`。1.9.0 的关键字专用 `iv` 与 `b''` 报错语义原样保留。
+> **1.9.2（当前）**：无新增公开函数、无参数顺序变化，但有**一处行为变更**——6 个带 `iv` 形参的 GCM 入口（`encrypt_gcm`、`encrypt_gcm_hex`、`encrypt_gcm_base64`、`encrypt_gcm_string`、`encrypt_gcm_string_with_iv`、`encrypt_gcm_string_with_iv_base64`）在 `iv=None` **或 `iv=b''`** 时都生成随机 12 字节 IV（1.9.1 及更早：`b''` 抛 `ValueError`）；`iv` 非空且不是 12 字节仍抛 `ValueError('SM4 GCM IV must be 12 bytes')`。IV 始终随密文输出，线格式不变。依赖 `gmssl` 保持 3.2.2。
+
+## 1.9.2 变更（`iv=b''` 等同随机 IV）
+
+1.9.2 不改任何函数名、参数顺序、异常类型与线格式，只统一了一处空值口径。
+
+1. **`iv=b''` 现在等同 `iv=None`（行为变更）**：所有带 `iv` 形参的 GCM 入口在 IV 为空（`None` 或长度 0 的 `bytes`）时生成随机 12 字节 IV；1.9.1 及更早，`None` 是随机、`b''` 却抛 `ValueError`——同一个"没给 IV"的意图得到两个结果，也和另外 7 种语言不一致。
+2. **非 12 字节仍报错**：`iv` 非空且长度 ≠ 12 时照旧抛 `ValueError('SM4 GCM IV must be 12 bytes')`，不静默补齐、不截断。IV 一律随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` 不变。
+3. **依赖与用例**：`gmssl` 保持 3.2.2 未变（审计口径见 [userdoc/1.9.2-cve-audit.md](../../userdoc/1.9.2-cve-audit.md)）；用例数 155 → 163（`pytest -q`），新增用例覆盖 `iv=b''` 语义与负向长度。
 
 ## 1.9.0 变更（`encrypt_gcm_string` 增加关键字专用 `iv`）
 
@@ -47,7 +55,7 @@ Cross-language SM2/SM3/SM4 cryptographic utilities. The Python implementation is
 ## Installation
 
 ```bash
-pip install crossmool==1.9.1
+pip install crossmool==1.9.2
 ```
 
 Requires Python 3.8+.
@@ -272,11 +280,16 @@ pytest -q
 
 ## 变更记录
 
+### 1.9.2
+
+- **行为变更**：`iv=b''`（空 `bytes`）现在与 `iv=None` 一样生成随机 12 字节 IV（1.9.1 及更早抛 `ValueError`）；非空非 12 字节仍抛 `ValueError('SM4 GCM IV must be 12 bytes')`。
+- 公开函数名、参数顺序、异常类型与线格式不变；`gmssl` 保持 3.2.2。本轮实测 163 项用例全绿（1.9.1 为 155 项）。
+
 ### 1.9.1
 
 - 打包/门禁补丁：`__version__` 与 `pyproject.toml` 推进到 `1.9.1`；公开函数、参数顺序、异常类型与线格式一律不变。
 - `testcase/` 改为「只收能重跑门禁的最小集」，版本/漂移/互通矩阵三道门禁首次进入源码管理。
-- 1.9.0 的 `iv` 语义不变：`iv=None` → 随机 12 字节；显式 `b''` 仍抛 `ValueError`（不静默降级为随机）。
+- 1.9.0 的 `iv` 语义当时为：`iv=None` → 随机 12 字节；显式 `b''` 抛 `ValueError`（该点在 1.9.2 已改为随机 IV）。
 
 ### 1.9.0
 

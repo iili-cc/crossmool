@@ -58,7 +58,7 @@ def empty_plaintext_rejected():
 
 def produce():
     ref = {
-        "meta": {"lang": "python", "version": "1.9.1"},
+        "meta": {"lang": "python", "version": "1.9.2"},
         "sm3": {"digest_hex": SM3Util.digest_to_hex(DATA)},
         "sm3_hmac": {"hmac_hex": SM3Util.hmac_to_str(HMAC_KEY, DATA, False)},
         "sm2_encrypt": {"cipher_hex": SM2Util.encrypt_to_hex(K["sm2_enc_pub"], DATA)},

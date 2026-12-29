@@ -35,7 +35,7 @@ public final class interop_java {
     private static final String MSG = "Hello, \u8fd9\u662f\u8de8\u8bed\u8a00\u56fd\u5bc6\u4e92\u901a\u6027\u6d4b\u8bd5\u6570\u636e";
 
     private static final String LANG = "java";
-    private static final String VERSION = "1.9.1";
+    private static final String VERSION = "1.9.2";
 
     /** Fixed constants of the interop contract; never regenerate them per run. */
     private static final Map<String, String> K = new LinkedHashMap<>();

@@ -2,6 +2,7 @@
 #define SM2UTIL_H
 
 #include "crossmool_config.h"
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -144,6 +145,29 @@ public:
     static std::string sign(const std::string& privateKey, const std::string& content, bool toBase64 = false);
 
     /**
+     * 已删除（1.9.2）：拦下 sign(key, content, {}) 这类写法。
+     *
+     * 原因：本类的两个三参 sign 重载参数个数完全相同：
+     *   sign(privateKey, content, const std::string& charset = "UTF-8") -> vector<unsigned char>
+     *   sign(privateKey, content, bool toBase64 = false)                -> std::string
+     * 写 `SM2Util::sign(key, content, {})` 时，`{}` 既能构造 std::string（空
+     * charset），也能初始化 bool（false）；MSVC 实测静默选中 **bool 重载**
+     * （{} → bool 是标准转换，优先于构造 std::string 的用户自定义转换）。
+     * 后果不是报错，而是**返回类型从 std::vector<unsigned char> 悄悄变成
+     * std::string**，于是 signToHex 之类的后续处理、局部变量、比较逻辑全部
+     * 按另一套语义走，编译还照样通过。
+     * 1.9.2 把 `{}` 从静默绑定变成编译期错误（initializer_list 精确匹配优先），
+     * 与 SM4Util.h 的既定做法一致。
+     *
+     * 正确写法：要字节签名（DER）就写 sign(key, content) 或
+     *           sign(key, content, "UTF-8")；要 Base64 文本就写
+     *           sign(key, content, true)；要 Hex 用 signToHex。
+     */
+    static std::vector<unsigned char> sign(const std::string& privateKey,
+                                           const std::string& content,
+                                           std::initializer_list<int> ambiguousBraces) = delete;
+
+    /**
      * Verify signature for byte array content with public key (raw bytes)
      *
      * 1.8.0 canonical order: (publicKey, content, signature) —— the signature
@@ -167,6 +191,19 @@ public:
      * —— both keys form the leading key group (encrypt key first, then sign key).
      */
     static CiphertextSignaturePair encryptSign(const std::string& encPublicKey, const std::string& signPrivateKey, const std::string& content, bool toBase64 = false);
+
+    /**
+     * 已删除（1.9.2）：拦下 encryptSign(encPub, signPriv, content, {}) 这类写法。
+     *
+     * 原因：末参是 bool toBase64，本函数只有一个候选，`{}` 会静默绑定成
+     * false——既不报错，也读不出调用方意图（是否想传别的编码 / 空数据）。
+     * 1.9.2 把 `{}` 从静默绑定变成编译期错误；想用 Hex 输出直接省略末参，
+     * 想用 Base64 显式写 encryptSign(encPub, signPriv, content, true)。
+     */
+    static CiphertextSignaturePair encryptSign(const std::string& encPublicKey,
+                                               const std::string& signPrivateKey,
+                                               const std::string& content,
+                                               std::initializer_list<int> ambiguousBraces) = delete;
 
     /**
      * Verify signature and decrypt content

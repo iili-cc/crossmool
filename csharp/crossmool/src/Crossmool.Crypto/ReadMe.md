@@ -36,14 +36,14 @@
 ## 安装
 
 ```bash
-dotnet add package Crossmool.Crypto --version 1.9.1
+dotnet add package Crossmool.Crypto --version 1.9.2
 ```
 
 或在 `.csproj` 里：
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Crossmool.Crypto" Version="1.9.1" />
+  <PackageReference Include="Crossmool.Crypto" Version="1.9.2" />
 </ItemGroup>
 ```
 
@@ -111,6 +111,19 @@ string openedPlain  = SM4Util.DecryptGcmToString(key, sealedCipher, aad);
 ```
 
 > `byte[] aad` 是**原始字节**，`string aad` 是**UTF-8 字面量**，两者不要混用。
+
+### IV 传空值是什么意思（1.9.2 统一，行为变更）
+
+带 IV 形参的两个重载——`SM4Util.EncryptGcmWithIV(key, plaintext, iv)` 与 `EncryptGcmWithIV(key, plaintext, iv, aad, toBase64)`——`iv` 传 `null` 或 `Array.Empty<byte>()`（长度 0）时，**由库生成随机 12 字节 IV**；`iv` 非空但不是 12 字节时抛 `ArgumentException("GCM IV must be 12 bytes")`。IV 一律随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` 不变。
+
+| `iv` 实参 | 1.9.2 行为 | 1.9.1 及更早 |
+|---|---|---|
+| `null` | 生成随机 12 字节 IV | 抛 `ArgumentNullException` |
+| `Array.Empty<byte>()`（长度 0） | 生成随机 12 字节 IV | 抛 `ArgumentException("GCM IV must be 12 bytes")` |
+| 长度恰为 12 | 原样使用 | 原样使用 |
+| 非空且 ≠12 | 抛 `ArgumentException("GCM IV must be 12 bytes")` | 抛 `ArgumentException`（措辞相同） |
+
+影响面：只影响"本来就传空 IV"的调用点。**固定 IV 复现向量（含 AAD 版）与不传 IV 的入口行为完全不变**；生产环境的安全要求不变——要随机 IV 就直接用不带 `iv` 形参的重载（`EncryptGcm` / `EncryptGcmString` / `EncryptGcmHex`）。
 
 **AAD 默认不用。** 只有「上下文不随密文一起传输、但接收方能用同样规则确定性重算、且需要防止
 重放或把该上下文绑到密文」时才带 AAD（典型：报文头里的 `orderId`、协议版本号）；拿不准就调不带
@@ -182,7 +195,8 @@ System.Console.WriteLine($"{text} | {Encoding.UTF8.GetString(back)} | {ecb} | {e
 
 ## 变更记录
 
-- **1.9.1**：**无 API、无行为变化。** `<Version>` 推进到 `1.9.1`；1.9.0 的 `toBase64` 默认值与 `in string?` 消歧原样保留。本轮实测 150 项测试全绿。
+- **1.9.2**：**无新增公开成员、无参数顺序变化，有 1 处行为变更 + 依赖升级。**（1）**IV 空值语义统一（行为变更）**：`EncryptGcmWithIV` 的两个重载在 `iv` 为 `null` 或 `Array.Empty<byte>()` 时改为**生成随机 12 字节 IV**（此前 `null` 抛 `ArgumentNullException`、空数组抛 `ArgumentException`），非空非 12 字节仍抛 `ArgumentException("GCM IV must be 12 bytes")`；IV 输出与线格式不变，详见上文「IV 传空值是什么意思」。（2）HMAC 密钥长度：`SM3Util.generateHmacKey` / `generateHmacKeyToStr` 本就要求 `>= 32` 字节，1.9.2 只补文档与回归用例，行为未变。（3）依赖：`BouncyCastle.Cryptography` 2.6.2 → 2.7.0（OSV 中 2.6.2 无 CVE 记录，属例行跟进；审计口径见 [userdoc/1.9.2-cve-audit.md](../../../../userdoc/1.9.2-cve-audit.md)）。本轮实测 152 项测试全绿。
+- **1.9.1**：**无 API、无行为变化。** `<Version>` 推进到 `1.9.1`；1.9.0 的 `toBase64` 默认值与 `in string?` 消歧原样保留。当时实测 150 项测试全绿。
 - **1.9.0**：**只降低 SM4-GCM 调用摩擦，方法名/参数顺序/线格式/异常类型全部不变。**（1）全部带 AAD 的加密重载（`EncryptGcm(key, plain, aad[, toBase64])`、`EncryptGcmWithIV(key, plain, iv, aad[, toBase64])`、`EncryptGcmString(key, text, aad[, toBase64])`）的末位 `toBase64` 补默认值 `false`，只想给 AAD 时不必再写 `, false`；`EncryptGcm(key, plain, null)` / `EncryptGcmWithIV(key, plain, iv, null)` 从 CS1503 变为可编译（= 无 AAD）。（2）`DecryptGcmToString(key, ct, null)` 从 **CS0121 二义** 变为唯一解析（= 无 AAD）：UTF-8 AAD 重载的形参加了 `in` 修饰（`in string?`，只读引用），重载解析在"同参数类型、一个按值一个按 `in`"的两个候选之间优先按值传入的那个，裸 `null` 于是只解析到 `byte[]?` 重载；既有 `"aad"`／`string` 变量／字符串表达式／`(string?)null` 调用无需修改（`in` 形参照样接收字面量与表达式，按值传入，调用点不必写 `in`），UTF-8 编码与 Tag 语义不变，空 AAD 与不带 AAD 的密文仍逐字节相同。本轮实测 150 项测试全绿。
 - **1.8.0**：**破坏性：仅参数顺序。** 全部 SM2/SM3 公开成员改为**密钥在前、数据在后、签名在原文之后**；SM4-GCM 的 AAD 重载改为 `(key, plaintext[, iv], aad, toBase64)`（1.7.0 里 `aad` 排在 `toBase64` 之后）。方法名、重载数量、返回类型、异常类型与全部线格式不变；1.7.x 与 1.8.0 的密文/签名逐字节一致。迁移表见 [userdoc/1.8.0-release-notes.md](../../../../userdoc/1.8.0-release-notes.md)，规范见 [userdoc/1.9.0-canonical-api.md](../../../../userdoc/1.9.0-canonical-api.md)。
 - **1.7.0**：SM4-GCM 新增**可选 AAD**。AAD 只进 Tag、不进线格式（仍是 `Hex(IV‖CT‖Tag)`），不带 AAD 的输出与旧接口逐字节相同。

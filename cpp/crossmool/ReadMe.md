@@ -11,7 +11,37 @@ produced by one language can be consumed by another.
 - SM4: GCM with a 96-bit IV and a 128-bit tag, wire format `Hex(IV||CT||Tag)`.
 - SM3/HMAC-SM3: 32-byte digest.
 
-> **1.9.1 (current)**: no API change. C++ is byte-identical to 1.9.0 — the only edits live in `CROSSMOOL_CPP_VERSION` (`"1.9.1"`) and the test that pins it. Relink only if you were already relinking for 1.9.0.
+> **1.9.2 (current)**: no public type, function name, argument order, exception type or wire format changes. Two things move: (1) an empty `iv` now means "random IV" in the four explicit-IV entry points (behaviour change — `std::vector<unsigned char>{}` used to throw), and (2) five brace-ambiguity holes outside `SM4Util` are closed at compile time with `= delete`d overloads. Dependency: GmSSL stays as vendored source (no version coordinate; the 1.9.2 CVE audit did not cover it).
+
+## 1.9.2 changes (IV empty-value unification + brace traps outside SM4Util)
+
+1.9.2 keeps the 1.8.0/1.9.0 surface: same names, same argument order, same exception types, same wire format `Hex|Base64(IV[12]||CT||Tag[16])`.
+
+### 1. Empty `iv` = random IV (behaviour change)
+
+The entries that take an `iv` — `encryptGcmWithIv(key, input, iv[, toBase64])` and `encryptGcmWithAad(key, input, iv[, aad][, toBase64])` — now treat an **empty** `std::vector<unsigned char>` IV as "let the library generate a random 12-byte IV"; a non-empty IV that is not exactly 12 bytes throws `std::invalid_argument("SM4 GCM IV must be 12 bytes (96 bits)")`. 1.9.1 and earlier threw on the empty vector instead. The IV is always emitted with the ciphertext, so the wire format `Hex|Base64(IV[12]||CT||Tag[16])` is unchanged; only callers that were *relying on the exception* for an empty IV are affected. Fixed 12-byte IVs (vector reproduction, legacy interop) and the entries without an `iv` parameter (`encryptGcm`, `encryptGcmString`, …) behave exactly as before.
+
+### 2. Brace traps closed outside `SM4Util` (compile-time, new in 1.9.2)
+
+`f({})` used to bind silently to an `int`/`bool` parameter. 1.9.2 adds five `= delete`d `std::initializer_list<int>` overloads, so the call is now a compile error (MSVC: `error C2280: 尝试引用已删除的函数`) instead of a silently wrong overload:
+
+| Member | What `{}` used to bind to |
+|---|---|
+| `SM3Util::generateHmacKey({})` | `int keyLengthInBytes` |
+| `SM3Util::generateHmacKeyToStr({})` | `int keyLengthInBytes` |
+| `SM3Util::digestToStr("abc", {})` | `bool toBase64` (the parameters were effectively swapped in meaning) |
+| `SM2Util::sign(key, content, {})` | `bool toBase64` — the call used to compile and **change return type** from `std::vector<unsigned char>` to `std::string` |
+| `SM2Util::encryptSign(..., {})` | `bool toBase64` |
+
+This is compile-time protection, not runtime validation: there is no behaviour change at run time, and normal usage (explicit `int`/`bool` arguments, or omitting them) is unaffected. The same mechanism was already applied to `SM4Util` in 1.9.0.
+
+### 3. HMAC key length
+
+`SM3Util::generateHmacKey` / `generateHmacKeyToStr` already rejected `keyLengthInBytes < 32`; 1.9.2 only adds documentation and regression tests. No behaviour change.
+
+### 4. Dependency
+
+GmSSL is vendored source here — there is no version coordinate to bump, and the 1.9.2 CVE audit **did not cover it** (recorded as such in [userdoc/1.9.2-cve-audit.md](../../userdoc/1.9.2-cve-audit.md)). Nothing was upgraded or patched in this release.
 
 ## 1.9.0 changes（header-only: brace disambiguation + version macro）
 

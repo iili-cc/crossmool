@@ -29,15 +29,15 @@
 
 ## 安装
 
-> **1.9.1（当前）**：无 API、无行为变化，只有版本号推进与打包/门禁治理；1.9.0 的 GCM 易用性修复（AAD 末位 `toBase64` 默认值、`in string?` 消歧）原样保留。
+> **1.9.2（当前）**：无新增公开成员、无参数顺序变化，但有 **1 处行为变更**——带 IV 形参的 `SM4Util.EncryptGcmWithIV(key, plaintext, iv)` 与带 AAD 的 `EncryptGcmWithIV(key, plaintext, iv, aad, toBase64)`，IV 传 `null` 或 `Array.Empty<byte>()` 现在**生成随机 12 字节 IV**（1.9.1 及更早：`null` 抛 `ArgumentNullException`）；IV 非空且不是 12 字节仍抛 `ArgumentException("GCM IV must be 12 bytes")`。IV 始终随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` 不变。另有依赖升级（`BouncyCastle.Cryptography` 2.6.2 → 2.7.0）。1.9.0 的 GCM 易用性修复（AAD 末位 `toBase64` 默认值、`in string?` 消歧）原样保留。
 
 ```bash
-dotnet add package Crossmool.Crypto --version 1.9.1
+dotnet add package Crossmool.Crypto --version 1.9.2
 ```
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Crossmool.Crypto" Version="1.9.1" />
+  <PackageReference Include="Crossmool.Crypto" Version="1.9.2" />
 </ItemGroup>
 ```
 
@@ -185,8 +185,8 @@ internal static class LegacySm4
 ```bash
 cd csharp/crossmool
 dotnet build -c Release
-dotnet test  -c Release          # 150 个用例
-dotnet pack  -c Release -o ../../.artifacts     # 产出 Crossmool.Crypto.1.9.1.nupkg
+dotnet test  -c Release          # 152 个用例
+dotnet pack  -c Release -o ../../.artifacts     # 产出 Crossmool.Crypto.1.9.2.nupkg
 ```
 
 ## 本地验证包的做法（不推 nuget.org 也能试）
@@ -201,10 +201,12 @@ dotnet pack  -c Release -o ../../.artifacts     # 产出 Crossmool.Crypto.1.9.1.
 </configuration>
 ```
 
-然后 `dotnet add package Crossmool.Crypto --version 1.9.1` 即可，示例代码与线上包完全一致。
+然后 `dotnet add package Crossmool.Crypto --version 1.9.2` 即可，示例代码与线上包完全一致。
 
 ## 变更记录
 
+- **1.9.2**：**无新增公开成员、无参数顺序变化，有 1 处行为变更 + 依赖升级。**（1）**IV 空值语义统一（行为变更）**：`SM4Util.EncryptGcmWithIV(key, plaintext, iv)` 与 `EncryptGcmWithIV(key, plaintext, iv, aad, toBase64)` 的 `iv` 传 `null` 或 `Array.Empty<byte>()` 时，现在**生成随机 12 字节 IV**——1.9.1 及更早 `null` 抛 `ArgumentNullException`；`iv` 非空且不是 12 字节仍抛 `ArgumentException("GCM IV must be 12 bytes")`。IV 一律随密文输出，线格式 `Hex|Base64(IV[12]‖CT‖Tag[16])` **不变**。影响面：只影响"本来就传空 IV"的调用点，正常传 12 字节固定 IV（复现向量/老报文互通）与不传 IV 的入口行为完全不变。（2）HMAC 密钥长度：`SM3Util.generateHmacKey` / `generateHmacKeyToStr` 本就要求 `>= 32` 字节，1.9.2 只补文档与回归用例，行为未变。（3）依赖：`BouncyCastle.Cryptography` 2.6.2 → 2.7.0（OSV 中 2.6.2 无 CVE 记录，属例行跟进；审计口径见 [userdoc/1.9.2-cve-audit.md](../../userdoc/1.9.2-cve-audit.md)）。本轮实测 152 项测试全绿。
+- **1.9.1**：打包与门禁治理，公开 API 零变化（版本号推进、`testcase/` 入库、C 示例所有权改用 `crossmool_free()`）。
 - **1.9.0**：**只降低 GCM 调用摩擦，方法名/参数顺序/线格式/异常类型全部不变。**（1）全部带 AAD 的 SM4-GCM 加密重载（`EncryptGcm(key, plain, aad[, toBase64])`、`EncryptGcmWithIV(key, plain, iv, aad[, toBase64])`、`EncryptGcmString(key, text, aad[, toBase64])`）的末位 `toBase64` 补默认值 `false`：只想给 AAD 时不必再写 `, false`，`EncryptGcm(key, plain, null)` / `EncryptGcmWithIV(key, plain, iv, null)` 从 CS1503 变为可编译（= 无 AAD）。（2）`DecryptGcmToString(byte[] key, string ct, null)` 从 **CS0121 二义** 变为唯一解析（= 无 AAD）：UTF-8 AAD 那个重载的形参加了 `in` 修饰（`in string?`，只读引用），重载解析在"同参数类型、一个按值一个按 `in`"的两个候选之间优先按值传入的那个，于是裸 `null` 只解析到 `byte[]?` 重载；既有 `"aad"`／`string` 变量／字符串表达式／`(string?)null` 调用一行都不用改（`in` 形参照旧可以接收字面量与表达式，按值传入，调用点不必写 `in`），UTF-8 编码与 Tag 语义不变。空 AAD 与不带 AAD 的密文仍逐字节相同。本轮实测 150 项测试全绿。
 - **1.8.0**：**破坏性：仅参数顺序。** 全部 SM2/SM3 公开成员改为**密钥在前、数据在后、签名在原文之后**；SM4-GCM 的 AAD 重载改为 `(key, plaintext[, iv], aad, toBase64)`。方法名、重载数量、返回类型、异常类型与全部线格式不变；1.7.x 与 1.8.0 的密文/签名逐字节一致。迁移表见 [userdoc/1.8.0-release-notes.md](../../userdoc/1.8.0-release-notes.md)。
 - **1.7.0**：SM4-GCM 新增**可选 AAD**（8 个重载：`EncryptGcm` / `EncryptGcmWithIV` / `EncryptGcmHex` / `EncryptGcmString`（`byte[]? aad` 与 `string? aad`）与 `DecryptGcm` / `DecryptGcmFromHex` / `DecryptGcmToString`）。AAD 只进 Tag、不进线格式（仍是 `Hex(IV‖CT‖Tag)`），不带 AAD 的输出与旧接口逐字节相同，AAD 不一致抛 `CryptographicException`。详见 [userdoc/1.7.0-release-notes.md](../../userdoc/1.7.0-release-notes.md) §4.1。

@@ -387,6 +387,45 @@ void test_security_150() {
     }
     TEST("encryptGcmWithIv rejects bad iv length", iv_rejected);
 
+    /* 1.9.2 R1：空 IV（空 vector / 长度 0）不再是「长度错误」，而是「不指定 IV」
+     * → 库内部随机生成 12 字节 IV；IV 仍然写在密文最前面，线格式不变。 */
+    std::string empty_iv_ct1, empty_iv_ct2;
+    bool empty_iv_ok = false;
+    bool empty_iv_prefix = false;
+    bool empty_iv_differs = false;
+    try {
+        empty_iv_ct1 = SM4Util::encryptGcmWithIv(sm4_key, sm4_input, std::vector<unsigned char>());
+        empty_iv_ct2 = SM4Util::encryptGcmWithIv(sm4_key, sm4_input, std::vector<unsigned char>());
+
+        /* 输出 = Hex(IV(12) ‖ CT ‖ Tag(16))：前 24 个 hex 字符就是 12 字节 IV */
+        auto iv_prefix1 = HexUtil::decodeHexStr(empty_iv_ct1.substr(0, 24));
+        empty_iv_prefix = iv_prefix1.size() == 12 &&
+                          empty_iv_ct1.size() == (12 + sm4_input.size() + 16) * 2;
+        empty_iv_differs = empty_iv_ct1 != empty_iv_ct2;
+
+        auto pt1 = SM4Util::decryptGcm(sm4_key, empty_iv_ct1);
+        auto pt2 = SM4Util::decryptGcm(sm4_key, empty_iv_ct2);
+        empty_iv_ok = (pt1 == sm4_input) && (pt2 == sm4_input);
+    } catch (const std::exception&) {
+        empty_iv_ok = empty_iv_prefix = empty_iv_differs = false;
+    }
+    TEST("empty iv -> random 12-byte iv prefixed (hex 24 chars)", empty_iv_prefix);
+    TEST("empty iv differs between two calls", empty_iv_differs);
+    TEST("empty iv roundtrip decrypts", empty_iv_ok);
+
+    /* 空 IV 规则同样适用于带 AAD 的入口（含「不传 AAD」的四参重载） */
+    bool empty_iv_aad_ok = false;
+    try {
+        const std::string aadText = "aad-for-empty-iv";
+        std::vector<unsigned char> aadBytes(aadText.begin(), aadText.end());
+        std::string ct = SM4Util::encryptGcmWithAad(sm4_key, sm4_input, std::vector<unsigned char>(), aadBytes);
+        empty_iv_aad_ok = SM4Util::decryptGcmWithAad(sm4_key, ct, aadBytes) == sm4_input &&
+                          HexUtil::decodeHexStr(ct.substr(0, 24)).size() == 12;
+    } catch (const std::exception&) {
+        empty_iv_aad_ok = false;
+    }
+    TEST("empty iv with aad -> random iv + roundtrip", empty_iv_aad_ok);
+
     bool key_rejected = false;
     try {
         SM4Util::encryptGcmWithIv(std::vector<unsigned char>(8, 0), sm4_input, sm4_iv);
@@ -1043,14 +1082,15 @@ void test_sm4_brace_aad_forwarding() {
 }
 
 /* 8) 构建版本：头文件版本宏必须与 CMakeLists 的 project(VERSION) 一致。
-      CMake 把 1.9.0 写进 CMakeLists，这里钉住宏值，防止只改一处。 */
+      这里钉住三段宏与字符串，防止只改其中一处（1.9.1 就是只改了字符串，
+      PATCH 停在 1，断言却写死 0，直到 1.9.2 才暴露出来）。 */
 void test_build_version() {
     std::cout << "\n--- Build Version ---\n";
-    TEST("CROSSMOOL_CPP_VERSION == \"1.9.1\"", std::string(CROSSMOOL_CPP_VERSION) == "1.9.1");
+    TEST("CROSSMOOL_CPP_VERSION == \"1.9.2\"", std::string(CROSSMOOL_CPP_VERSION) == "1.9.2");
     TEST("版本宏三段与字符串一致",
          CROSSMOOL_CPP_VERSION_MAJOR == 1 &&
          CROSSMOOL_CPP_VERSION_MINOR == 9 &&
-         CROSSMOOL_CPP_VERSION_PATCH == 0);
+         CROSSMOOL_CPP_VERSION_PATCH == 2);
 }
 
 int main() {
