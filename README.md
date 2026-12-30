@@ -26,6 +26,8 @@ The first plan is to support Java, Python, JavaScript, Golang, Rust, C++, C, C#.
 7.  Rust supports 1.95.0 or upper.
 
 #### 使用说明
+> **新手先看 [userdoc/1.10.0-quickstart.md](userdoc/1.10.0-quickstart.md)**：8 种语言只有 7 个入口（keygen/encrypt/decrypt/digest/hmac/sign/verify），加密解密各 1 行，不用选模式、不用管 Hex/Base64、不用管跨语言。
+
 Please read the /userdoc/public_function_split_by_functions.md
 
 非对称算法SM2：

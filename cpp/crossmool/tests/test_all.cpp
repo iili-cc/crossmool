@@ -387,7 +387,7 @@ void test_security_150() {
     }
     TEST("encryptGcmWithIv rejects bad iv length", iv_rejected);
 
-    /* 1.9.3 R1：空 IV（空 vector / 长度 0）不再是「长度错误」，而是「不指定 IV」
+    /* 1.10.0 R1：空 IV（空 vector / 长度 0）不再是「长度错误」，而是「不指定 IV」
      * → 库内部随机生成 12 字节 IV；IV 仍然写在密文最前面，线格式不变。 */
     std::string empty_iv_ct1, empty_iv_ct2;
     bool empty_iv_ok = false;
@@ -1083,14 +1083,14 @@ void test_sm4_brace_aad_forwarding() {
 
 /* 8) 构建版本：头文件版本宏必须与 CMakeLists 的 project(VERSION) 一致。
       这里钉住三段宏与字符串，防止只改其中一处（1.9.1 就是只改了字符串，
-      PATCH 停在 1，断言却写死 0，直到 1.9.3 才暴露出来）。 */
+      PATCH 停在 1，断言却写死 0，直到 1.10.0 才暴露出来）。 */
 void test_build_version() {
     std::cout << "\n--- Build Version ---\n";
-    TEST("CROSSMOOL_CPP_VERSION == \"1.9.3\"", std::string(CROSSMOOL_CPP_VERSION) == "1.9.3");
+    TEST("CROSSMOOL_CPP_VERSION == \"1.10.0\"", std::string(CROSSMOOL_CPP_VERSION) == "1.10.0");
     TEST("版本宏三段与字符串一致",
          CROSSMOOL_CPP_VERSION_MAJOR == 1 &&
-         CROSSMOOL_CPP_VERSION_MINOR == 9 &&
-         CROSSMOOL_CPP_VERSION_PATCH == 3);
+         CROSSMOOL_CPP_VERSION_MINOR == 10 &&
+         CROSSMOOL_CPP_VERSION_PATCH == 0);
 }
 
 int main() {

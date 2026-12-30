@@ -14,12 +14,12 @@ namespace Crossmool.Crypto.Tests
     /// </summary>
     public class VersionTests
     {
-        private const string ExpectedReleaseVersion = "1.9.3";
+        private const string ExpectedReleaseVersion = "1.10.0";
 
         [Fact]
         public void InformationalVersion_MatchesReleaseVersion()
         {
-            // <Version> 1.9.3 → AssemblyInformationalVersion "1.9.3"（带源码信息时形如 "1.9.3+<sha>"）
+            // <Version> 1.10.0 → AssemblyInformationalVersion "1.10.0"（带源码信息时形如 "1.10.0+<sha>"）
             var informational = typeof(SM4Util).Assembly
                 .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
 

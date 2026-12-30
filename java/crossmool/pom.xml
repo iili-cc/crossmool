@@ -6,7 +6,7 @@
 
 	<groupId>cc.iili.tools</groupId>
 	<artifactId>crossmool</artifactId>
-	<version>1.9.3</version>
+	<version>1.10.0</version>
 	<packaging>jar</packaging>
 	<name>crossmool</name>
 	<description>crossmool</description>

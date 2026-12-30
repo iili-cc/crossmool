@@ -3,10 +3,10 @@
 
 // Library version — keep in sync with project(crossmool-cpp VERSION ...) in
 // CMakeLists.txt. Consumers can print it at runtime without linking a symbol.
-#define CROSSMOOL_CPP_VERSION "1.9.3"
+#define CROSSMOOL_CPP_VERSION "1.10.0"
 #define CROSSMOOL_CPP_VERSION_MAJOR 1
-#define CROSSMOOL_CPP_VERSION_MINOR 9
-#define CROSSMOOL_CPP_VERSION_PATCH 3
+#define CROSSMOOL_CPP_VERSION_MINOR 10
+#define CROSSMOOL_CPP_VERSION_PATCH 0
 
 // DLL export / import control
 #ifdef _MSC_VER

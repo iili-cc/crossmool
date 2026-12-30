@@ -20,7 +20,7 @@
 #include "crossmool.h"
 
 #define PROBE_LANG    "c"
-#define PROBE_VERSION "1.9.3"
+#define PROBE_VERSION "1.10.0"
 
 /* Fixed inputs shared by every language implementation. */
 static const char MSG[] = "Hello, 这是跨语言国密互通性测试数据";
@@ -288,7 +288,7 @@ typedef struct {
 static int decrypt_matches(const char* cipher_hex, const unsigned char* msg, size_t msg_len);
 
 /*
- * 1.9.3: crossmool_sm2_verify_bytes() was deleted (its 1 = valid / 0 = invalid
+ * 1.10.0: crossmool_sm2_verify_bytes() was deleted (its 1 = valid / 0 = invalid
  * convention collides with CROSSMOOL_SUCCESS == 0, i.e. fail-open). The probe
  * messages are fixed UTF-8 payloads without embedded NUL bytes, so a
  * NUL-terminated copy can go through crossmool_sm2_verify_ex(), whose "charset

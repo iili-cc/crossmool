@@ -1,5 +1,11 @@
 # crossmool (Go)
 
+> **1.10.0 新增：傻瓜式 7 入口门面（Seal）** —— `keygen` / `encrypt` / `decrypt` / `digest` / `hmac` / `sign` / `verify`，8 种语言名字与参数顺序完全一致；默认 SM4-GCM + 随机 12 字节 IV + 小写 Hex，跨语言直接互通，不用选模式、不用管编码。
+>
+> 用法（8 语言并排）：[quickstart](../../userdoc/1.10.0-quickstart.md) · 行为契约：[contract](../../userdoc/1.10.0-seal-facade-contract.md) · 本版变化：[release notes](../../userdoc/1.10.0-release-notes.md)
+>
+> 本文以下章节描述的**细粒度 API 全部保留**（1.10.0 无破坏性变更、无线格式变化）；新项目建议直接用上面 7 个入口。
+
 A GM (国密) toolkit for Go: SM2 (encrypt/decrypt, sign/verify, encrypt+sign),
 SM3 (digest, HMAC) and SM4 (GCM). Canonical wire formats are shared with the
 Java, Python, JavaScript, C#, Rust, C, C++ and C# bindings, so data produced by

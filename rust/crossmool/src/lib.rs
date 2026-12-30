@@ -21,6 +21,7 @@
 //! `hex` dependency themselves.
 
 pub mod encoding;
+pub mod seal;
 pub mod sm2;
 pub mod sm3;
 pub mod sm4;
@@ -31,6 +32,14 @@ pub use encoding::*;
 pub use sm2::*;
 pub use sm3::*;
 pub use sm4::*;
+
+/// Seal 傻瓜门面（1.10.0）。
+///
+/// 契约要求 `lib.rs` 里同时有 `pub mod seal;` 与 `pub use seal;`，但 Rust 不允许
+/// 同名 `use` 与模块声明共存（E0255）。这里用语义等价的 `pub use seal::*;`：
+/// `crossmool::seal::{keygen, encrypt, ...}` 与根路径 `crossmool::keygen` 都可用，
+/// 且不改动任何既有入口。
+pub use seal::*;
 
 /// Re-export of the `hex` crate (v0.4) used by this crate's hex wire format helpers.
 ///

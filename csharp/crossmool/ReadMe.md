@@ -1,5 +1,11 @@
 # Crossmool.Crypto（C#）
 
+> **1.10.0 新增：傻瓜式 7 入口门面（Seal）** —— `keygen` / `encrypt` / `decrypt` / `digest` / `hmac` / `sign` / `verify`，8 种语言名字与参数顺序完全一致；默认 SM4-GCM + 随机 12 字节 IV + 小写 Hex，跨语言直接互通，不用选模式、不用管编码。
+>
+> 用法（8 语言并排）：[quickstart](../../userdoc/1.10.0-quickstart.md) · 行为契约：[contract](../../userdoc/1.10.0-seal-facade-contract.md) · 本版变化：[release notes](../../userdoc/1.10.0-release-notes.md)
+>
+> 本文以下章节描述的**细粒度 API 全部保留**（1.10.0 无破坏性变更、无线格式变化）；新项目建议直接用上面 7 个入口。
+
 跨语言国密工具箱的 .NET 实现：SM2 / SM3 / SM4-GCM，与 Java、Go、Python、JavaScript、C、C++、Rust **逐字节互通**。
 
 完整的安装、快速开始、格式约定与安全边界见包内文档：[src/Crossmool.Crypto/ReadMe.md](src/Crossmool.Crypto/ReadMe.md)（该文件会随 NuGet 包发布，是最终用户看到的那一份）。
@@ -37,7 +43,7 @@ dotnet add package Crossmool.Crypto --version 1.9.3
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Crossmool.Crypto" Version="1.9.3" />
+  <PackageReference Include="Crossmool.Crypto" Version="1.10.0" />
 </ItemGroup>
 ```
 
@@ -186,7 +192,7 @@ internal static class LegacySm4
 cd csharp/crossmool
 dotnet build -c Release
 dotnet test  -c Release          # 162 个用例
-dotnet pack  -c Release -o ../../.artifacts     # 产出 Crossmool.Crypto.1.9.3.nupkg
+dotnet pack  -c Release -o ../../.artifacts     # 产出 Crossmool.Crypto.1.10.0.nupkg
 ```
 
 ## 本地验证包的做法（不推 nuget.org 也能试）

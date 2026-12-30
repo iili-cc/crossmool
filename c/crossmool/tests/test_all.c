@@ -11,7 +11,7 @@
 #define CROSSMOOL_ALLOW_DEPRECATED
 #include "crossmool.h"
 
-/* 1.9.3：把「运行时链接的 GmSSL 到底是哪一版」变成测试日志里可观测的事实，
+/* 1.10.0：把「运行时链接的 GmSSL 到底是哪一版」变成测试日志里可观测的事实，
  * 而不是文档里的一句声明。GmSSL 由 gmssl_install 前缀（或 -DGMSSL_ROOT）提供，
  * 其 version.h 与动态库必须来自同一份安装。 */
 #include <gmssl/version.h>
@@ -113,7 +113,7 @@ static void test_util(void) {
     const char* ver = crossmool_version();
     TEST("version not null", ver != NULL);
     TEST("version is 1.9.0",
-         ver != NULL && strcmp(ver, CROSSMOOL_VERSION_STRING) == 0 && strcmp(ver, "1.9.3") == 0);
+         ver != NULL && strcmp(ver, CROSSMOOL_VERSION_STRING) == 0 && strcmp(ver, "1.10.0") == 0);
 
     /* error_string */
     TEST("error_string(0)", strcmp(crossmool_error_string(0), "Success") == 0);
@@ -425,7 +425,7 @@ static void test_sm2_sign_verify(void) {
     TEST("sign", crossmool_sm2_sign(kp->private_key_hex, msg, NULL, &sig_hex) == CROSSMOOL_SUCCESS);
     TEST("sig not null", sig_hex != NULL);
 
-    /* 1.9.3: crossmool_sm2_verify() 已删除（1.9.2 只加了告警，没解决 fail-open）——它的 0 表示"签名无效"，
+    /* 1.10.0: crossmool_sm2_verify() 已删除（1.9.2 只加了告警，没解决 fail-open）——它的 0 表示"签名无效"，
      * 与库统一约定 CROSSMOOL_SUCCESS == 0 撞车（fail-open）。改用 _verify_ex：
      * 返回 0 表示"验签已执行"，有效/无效走出参。断言意图保持不变。 */
     int vr_valid = -1;
@@ -455,7 +455,7 @@ static void test_sm2_sign_verify(void) {
                            NULL, &sig_b64) == CROSSMOOL_SUCCESS);
     crossmool_free(sig_b64);
 
-    /* verify_bytes 已删除，1.9.3 改用 _verify_ex，断言意图不变 */
+    /* verify_bytes 已删除，1.10.0 改用 _verify_ex，断言意图不变 */
     vr_valid = -1;
     vr_rc = crossmool_sm2_verify_ex(kp->public_key_hex, msg, NULL, sig_hex, &vr_valid);
     TEST("verify_bytes pass", vr_rc == CROSSMOOL_SUCCESS && vr_valid == 1);
@@ -478,7 +478,7 @@ static void test_sm2_sign_verify(void) {
          crossmool_sm2_verify_ex("not-a-key", msg, NULL, sig_hex, &valid) < 0);
     TEST("verify_ex bad key leaves verdict 0", valid == 0);
 
-    /* 1.9.3 新增：证明 0 不再等于"签名无效"。
+    /* 1.10.0 新增：证明 0 不再等于"签名无效"。
      * 旧接口在签名无效时返回 0，而 0 又是 CROSSMOOL_SUCCESS，于是
      * `if (rc == CROSSMOOL_SUCCESS)` 会把无效签名读成通过（fail-open）。
      * 现在 _verify_ex 在签名无效时同样返回 CROSSMOOL_SUCCESS(0)，但结论只在
@@ -487,8 +487,8 @@ static void test_sm2_sign_verify(void) {
     int inv_valid = -1;
     inv_rc = crossmool_sm2_verify_ex(kp->public_key_hex, "Wrong message", NULL,
                                      sig_hex, &inv_valid);
-    TEST("1.9.3 verify_ex invalid sig returns SUCCESS", inv_rc == CROSSMOOL_SUCCESS);
-    TEST("1.9.3 verify_ex invalid sig verdict is 0", inv_valid == 0);
+    TEST("1.10.0 verify_ex invalid sig returns SUCCESS", inv_rc == CROSSMOOL_SUCCESS);
+    TEST("1.10.0 verify_ex invalid sig verdict is 0", inv_valid == 0);
 
     crossmool_free(sig_hex);
     crossmool_sm2_keypair_free(kp);
@@ -526,9 +526,9 @@ static void test_sm2_encrypt_sign_combo(void) {
         pair->ciphertext_hex, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
         NULL, &wrong_result);
     TEST("verify_decrypt fail (wrong sig)", ret != CROSSMOOL_SUCCESS);
-    /* 1.9.3 新增：签名无效必须是 CROSSMOOL_ERR_SIGN_VERIFY（非 0），
+    /* 1.10.0 新增：签名无效必须是 CROSSMOOL_ERR_SIGN_VERIFY（非 0），
      * 不能再出现"验签失败返回 0 = SUCCESS"的歧义。 */
-    TEST("1.9.3 verify_decrypt invalid sig returns SIGN_VERIFY",
+    TEST("1.10.0 verify_decrypt invalid sig returns SIGN_VERIFY",
          ret == CROSSMOOL_ERR_SIGN_VERIFY);
 
     crossmool_sm2_cipher_sig_pair_free(pair);
@@ -650,7 +650,7 @@ static void test_sm3_hmac(void) {
     TEST("generate_hmac_key", crossmool_sm3_generate_hmac_key(32, &gen_key) == CROSSMOOL_SUCCESS);
     crossmool_free(gen_key);
 
-    /* 1.9.3 R2：随机 HMAC 密钥最小长度 32（与 C++/C#/Java/JS/Python/Rust 对齐）。
+    /* 1.10.0 R2：随机 HMAC 密钥最小长度 32（与 C++/C#/Java/JS/Python/Rust 对齐）。
      * 0 与 1..31 一律 CROSSMOOL_ERR_INVALID_PARAM，32 成功。 */
     unsigned char* short_key = NULL;
     TEST("generate_hmac_key(0) rejected",
@@ -1491,7 +1491,7 @@ static void test_sm4_gcm_aad_facade(void) {
 }
 
 /* ================================================================
- * 1.9.3 R1：四个带 IV 的 GCM 入口，iv == NULL → 库内随机 12 字节 IV
+ * 1.10.0 R1：四个带 IV 的 GCM 入口，iv == NULL → 库内随机 12 字节 IV
  *
  * 断言口径：
  *  1) 传 NULL iv 返回 CROSSMOOL_SUCCESS（旧版这里是 INVALID_PARAM）；
@@ -1499,7 +1499,7 @@ static void test_sm4_gcm_aad_facade(void) {
  *  3) 从密文头部取出的 IV 是 12 字节，且两次调用互不相同（真随机）。
  * ================================================================ */
 static void test_gcm_null_iv_192(void) {
-    printf("\n--- SM4-GCM NULL IV Tests (1.9.3 R1) ---\n");
+    printf("\n--- SM4-GCM NULL IV Tests (1.10.0 R1) ---\n");
 
     unsigned char key[CROSSMOOL_SM4_KEY_SIZE];
     const unsigned char plain[] = "NULL IV means random 12-byte IV";
@@ -1682,16 +1682,16 @@ static void test_gcm_null_iv_192(void) {
 }
 
 /* ================================================================
- * 1.9.3：库分配缓冲区的所有权回归
+ * 1.10.0：库分配缓冲区的所有权回归
  * 库内分配的指针必须用 crossmool_free() 释放（跨 CRT 安全）；这里断言
  * (a) crossmool_free(NULL) 是安全 no-op，
  * (b) 反复 allocate / crossmool_free 不崩、不漏（库不再引用已释放的指针）。
  * ================================================================ */
 static void test_crossmool_free_ownership(void) {
-    printf("\n--- crossmool_free Ownership Tests (1.9.3) ---\n");
+    printf("\n--- crossmool_free Ownership Tests (1.10.0) ---\n");
 
     crossmool_free(NULL);
-    TEST("1.9.3 crossmool_free(NULL) is a safe no-op", 1);
+    TEST("1.10.0 crossmool_free(NULL) is a safe no-op", 1);
 
     int rounds_ok = 1;
     for (int i = 0; i < 1000; i++) {
@@ -1710,11 +1710,11 @@ static void test_crossmool_free_ownership(void) {
         }
         crossmool_free(key);
     }
-    TEST("1.9.3 1000 allocate/crossmool_free rounds survive", rounds_ok);
+    TEST("1.10.0 1000 allocate/crossmool_free rounds survive", rounds_ok);
 }
 
 /* ================================================================
- * GmSSL 依赖版本硬门槛（1.9.3）
+ * GmSSL 依赖版本硬门槛（1.10.0）
  * 阈值 30101 == GmSSL 3.1.1，即本版审计与验证所依据的坐标。
  * 用例失败说明构建链拿到的 GmSSL 旧于审计基线，升级或换前缀前
  * 不应视作「只是一条测试红了」。
@@ -1731,7 +1731,7 @@ static void test_gmssl_version(void) {
     printf("  [INFO] runtime gmssl_version_str() = \"%s\"\n",
            runtime_str != NULL ? runtime_str : "(null)");
 
-    TEST("1.9.3 gmssl_version_num() >= 30101", runtime_num >= 30101);
+    TEST("1.10.0 gmssl_version_num() >= 30101", runtime_num >= 30101);
 }
 
 int main(void) {

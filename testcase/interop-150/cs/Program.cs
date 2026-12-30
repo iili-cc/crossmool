@@ -30,7 +30,7 @@ internal static class Program
     private const string Msg = "Hello, \u8fd9\u662f\u8de8\u8bed\u8a00\u56fd\u5bc6\u4e92\u901a\u6027\u6d4b\u8bd5\u6570\u636e";
 
     private const string Lang = "csharp";
-    private const string FallbackVersion = "1.9.3";
+    private const string FallbackVersion = "1.10.0";
 
     /// <summary>Fixed constants of the interop contract; never regenerate them per run.</summary>
     private const string Sm2EncPriv = "b273ef43c6866dd2c8b8a0303748e45dd135573ddb001a47141ff8f20f2a9b03";

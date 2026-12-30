@@ -52,7 +52,7 @@ set(CROSSMOOL_C_HEADER_VERSION "${CMAKE_MATCH_1}")
 set(CROSSMOOL_C_HEADER_TRIPLE "")
 foreach(_cmp_part MAJOR MINOR PATCH)
     string(REGEX MATCH "[0-9]+" _cmp_digits "${CROSSMOOL_C_DEF_CROSSMOOL_VERSION_${_cmp_part}}")
-    if(NOT _cmp_digits)
+    if("${_cmp_digits}" STREQUAL "")
         message(FATAL_ERROR
             "Version gate: ${CROSSMOOL_C_VERSION_HEADER} defines CROSSMOOL_VERSION_${_cmp_part} "
             "without an integer value ('${CROSSMOOL_C_DEF_CROSSMOOL_VERSION_${_cmp_part}}').")
@@ -161,6 +161,8 @@ add_library(crossmool
     src/sm2.c
     src/sm3.c
     src/sm4.c
+    # 1.10.0：Seal 傻瓜门面（纯增量，只是 1.9.3 入口的转发层）
+    src/seal.c
 )
 # 设置库的别名
 add_library(crossmool::crossmool ALIAS crossmool)
@@ -307,7 +309,7 @@ message(STATUS "  Tests: ${BUILD_TESTS}")
 message(STATUS "  Samples: ${BUILD_SAMPLES}")
 
 # ---------------------------------------------------------------------------
-# Perf / stress smoke (1.9.3): order-of-magnitude regression gate.
+# Perf / stress smoke (1.10.0): order-of-magnitude regression gate.
 # Deliberately NOT registered with add_test(): it runs 20k-100k crypto rounds,
 # which would slow every ordinary `ctest` run. It is still buildable directly:
 #   cmake --build <build-dir> --config Release --target perf_smoke

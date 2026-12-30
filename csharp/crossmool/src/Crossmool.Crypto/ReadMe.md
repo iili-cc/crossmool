@@ -1,5 +1,11 @@
 # Crossmool.Crypto
 
+> **1.10.0 新增：傻瓜式 7 入口门面（Seal）** —— `keygen` / `encrypt` / `decrypt` / `digest` / `hmac` / `sign` / `verify`，8 种语言名字与参数顺序完全一致；默认 SM4-GCM + 随机 12 字节 IV + 小写 Hex，跨语言直接互通，不用选模式、不用管编码。
+>
+> 用法（8 语言并排）：[quickstart](../../../../userdoc/1.10.0-quickstart.md) · 行为契约：[contract](../../../../userdoc/1.10.0-seal-facade-contract.md) · 本版变化：[release notes](../../../../userdoc/1.10.0-release-notes.md)
+>
+> 本文以下章节描述的**细粒度 API 全部保留**（1.10.0 无破坏性变更、无线格式变化）；新项目建议直接用上面 7 个入口。
+
 跨语言国密工具箱的 .NET 实现：SM2 / SM3 / SM4（GCM），与 Java、Go、Python、JS、C、C++、Rust 七个实现**逐字节互通**。
 
 - 密钥/密文/签名/摘要全部是**可直接存库、可直接跨服务传输**的字符串（HEX 默认，Base64 可选）
@@ -43,7 +49,7 @@ dotnet add package Crossmool.Crypto --version 1.9.3
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Crossmool.Crypto" Version="1.9.3" />
+  <PackageReference Include="Crossmool.Crypto" Version="1.10.0" />
 </ItemGroup>
 ```
 

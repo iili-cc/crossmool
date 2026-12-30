@@ -55,7 +55,7 @@ set(CROSSMOOL_CPP_HEADER_VERSION "${CMAKE_MATCH_1}")
 set(CROSSMOOL_CPP_HEADER_TRIPLE "")
 foreach(_cmp_part MAJOR MINOR PATCH)
     string(REGEX MATCH "[0-9]+" _cmp_digits "${CROSSMOOL_CPP_DEF_CROSSMOOL_CPP_VERSION_${_cmp_part}}")
-    if(NOT _cmp_digits)
+    if("${_cmp_digits}" STREQUAL "")
         message(FATAL_ERROR
             "Version gate: ${CROSSMOOL_CPP_CONFIG_HEADER} defines "
             "CROSSMOOL_CPP_VERSION_${_cmp_part} without an integer value "
@@ -159,6 +159,7 @@ add_library(crossmool
     src/SM2Util.cpp
     src/SM3Util.cpp
     src/SM4Util.cpp
+    src/seal.cpp
 )
 
 target_include_directories(crossmool PUBLIC
@@ -201,6 +202,19 @@ if(BUILD_TESTS)
                 "${GMSSL_DLL_PATH}"
                 "$<TARGET_FILE_DIR:crossmool_test>"
             COMMENT "Copy gmssl.dll for crossmool_test")
+    endif()
+
+    # 1.10.0 Seal 傻瓜门面（userdoc/1.10.0-seal-facade-contract.md）单列一个
+    # 可执行文件 + 一条 ctest，既有 test_all 的计数与断言一个都不动。
+    add_executable(crossmool_test_seal tests/test_seal.cpp)
+    target_link_libraries(crossmool_test_seal PRIVATE crossmool)
+    set(GMSSL_DLL_PATH_SEAL "${GMSSL_SIBLING_DIR}/bin/gmssl.dll")
+    if(EXISTS "${GMSSL_DLL_PATH_SEAL}")
+        add_custom_command(TARGET crossmool_test_seal POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${GMSSL_DLL_PATH_SEAL}"
+                "$<TARGET_FILE_DIR:crossmool_test_seal>"
+            COMMENT "Copy gmssl.dll for crossmool_test_seal")
     endif()
 endif()
 
@@ -295,10 +309,11 @@ endif()
 if(BUILD_TESTS)
     enable_testing()
     add_test(NAME crossmool_test COMMAND crossmool_test)
+    add_test(NAME crossmool_test_seal COMMAND crossmool_test_seal)
 endif()
 
 # ---------------------------------------------------------------------------
-# Perf / stress smoke (1.9.3): order-of-magnitude regression gate.
+# Perf / stress smoke (1.10.0): order-of-magnitude regression gate.
 # Deliberately NOT registered with add_test(): it runs 20k-100k crypto rounds,
 # which would slow every ordinary `ctest` run. Build it explicitly:
 #   cmake --build <build-dir> --config Release --target perf_smoke

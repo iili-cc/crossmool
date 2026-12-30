@@ -168,7 +168,7 @@ func TestSM4_GCMAuthTypedError(t *testing.T) {
 // TestVersionReports190 keeps the probe's meta.version derivable from the
 // library constant so the vector stamp cannot drift from the release.
 func TestVersionReports190(t *testing.T) {
-	if Version != "1.9.3" {
+	if Version != "1.10.0" {
 		t.Fatalf("Version = %q, want 1.9.0", Version)
 	}
 }
